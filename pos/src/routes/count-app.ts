@@ -13,7 +13,9 @@
 import { Hono, type Context } from 'hono';
 import { all, newId, now, one, stmt } from '../../../src/db';
 import { body, fail } from '../../../src/http';
-import { loadBusiness } from '../util';
+import { clock, loadBusiness, type Business } from '../util';
+import { shiftDayAt } from '../billing';
+import { addDays } from '../../../src/time';
 import type { AppEnv } from '../types';
 import { currentServer, type Access, type Server } from './serve';
 import { approveCount, backCount, countOf, countOut, groupsOf, itemsAll, saveLines, sendCount, type Actor, type CountRow, type List } from './stock-counts';
@@ -26,6 +28,14 @@ export const mayCount = (kind: string, access: Access[]) =>
 const counts = (s: Server) => s.access.includes('bar_count') || s.access.includes('kitchen_count');
 const approves = (s: Server) => s.access.includes('approve_counts');
 const actor = (s: Server): Actor => ({ staff: null, server: s.id });
+// A count shows in the Staff app for a week after its business day (owner, 28 Nov 2026). It is never deleted: it stays in
+// the database and on the PC. The business day is the shift day it was started in (a count at 12:30 am, before day close,
+// is the night before).
+const WEEK_DAYS = 7;
+const MS_DAY = 86_400_000;
+const dayOf = (b: Business, at: number) => shiftDayAt(at, b.shift_start_hour);
+/** The first business day still shown in the Staff app. */
+const shownFrom = (b: Business) => addDays(clock(b).shiftDay, -WEEK_DAYS);
 
 async function person(c: Context<AppEnv>) {
   const s = await currentServer(c);
@@ -57,21 +67,35 @@ countAppRoutes.get('/count/me', async (c) => {
   const lists = await all<List & { store: string; kind: string }>(db, `SELECT l.id, l.store_id, l.name, l.categories, l.off_items, l.on_items, st.name AS store, st.kind
     FROM count_lists l JOIN stock_stores st ON st.id = l.store_id WHERE l.business_id = ? ORDER BY l.created_at`, bid);
   const items = await itemsAll(db, bid);
+  const b = await loadBusiness(db, bid);
+  const from = shownFrom(b);
+  const since = now() - (WEEK_DAYS + 2) * MS_DAY;   // a little wider than a week; each count's business day decides
   const rowsOf = `(SELECT count(*) FROM stock_count_lines x WHERE x.count_id = k.id)`;
   const mine = await all(db, `SELECT k.id, k.status, k.note, k.created_at AS createdAt, k.sent_at AS sentAt, l.name AS list, ${rowsOf} AS rows,
       (SELECT count(*) FROM stock_count_lines x WHERE x.count_id = k.id AND x.recount = 1) AS again
     FROM stock_counts k LEFT JOIN count_lists l ON l.id = k.list_id
-    WHERE k.business_id = ? AND k.by_server = ? AND (k.status IN ('draft', 'sent_back') OR (k.status = 'waiting' AND k.sent_at > ?)) ORDER BY k.created_at DESC LIMIT 20`,
-    bid, s.id, now() - 3 * 86_400_000);
+    WHERE k.business_id = ? AND k.by_server = ? AND k.status IN ('draft', 'sent_back', 'waiting') AND k.created_at > ? ORDER BY k.created_at DESC LIMIT 30`,
+    bid, s.id, since);
   const waiting = approves(s) ? await all(db, `SELECT k.id, k.created_at AS createdAt, k.sent_at AS sentAt, k.mode, l.name AS list, st.name AS store,
       coalesce(sf.name, sv.name) AS byName, ${rowsOf} AS rows
     FROM stock_counts k JOIN stock_stores st ON st.id = k.store_id LEFT JOIN count_lists l ON l.id = k.list_id
     LEFT JOIN staff sf ON sf.id = k.by_staff LEFT JOIN servers sv ON sv.id = k.by_server
-    WHERE k.business_id = ? AND k.status = 'waiting' ORDER BY k.sent_at DESC LIMIT 30`, bid) : [];
+    WHERE k.business_id = ? AND k.status = 'waiting' AND k.created_at > ? ORDER BY k.sent_at DESC LIMIT 30`, bid, since) : [];
+  // Each list's latest count in the week (anyone's, not dropped), for "Last counted Fri 27 Nov, by Anil · approved".
+  const last = await all<{ list_id: string; created_at: number; status: string; byName: string | null }>(db, `SELECT k.list_id, k.created_at, k.status, coalesce(sf.name, sv.name) AS byName
+    FROM stock_counts k LEFT JOIN staff sf ON sf.id = k.by_staff LEFT JOIN servers sv ON sv.id = k.by_server
+    WHERE k.business_id = ? AND k.status <> 'dropped' AND k.created_at > ? ORDER BY k.created_at DESC`, bid, since);
+  const inWeek = <T extends { createdAt?: number; created_at?: number }>(r: T) => dayOf(b, (r.createdAt ?? r.created_at)!) >= from;
+  const withDay = <T extends { createdAt: number }>(r: T) => ({ ...r, day: dayOf(b, r.createdAt) });
   return c.json({
     person: { name: s.name, access: s.access }, business: s.businessName, now: now(),
-    lists: lists.filter((l) => mayCount(l.kind, s.access)).map((l) => ({ id: l.id, name: l.name, store: l.store, items: groupsOf(l, items).reduce((n, g) => n + g.items.length, 0) })),
-    mine, waiting,
+    today: clock(b).shiftDay, weekFrom: from,
+    lists: lists.filter((l) => mayCount(l.kind, s.access)).map((l) => {
+      const x = last.find((k) => k.list_id === l.id && inWeek(k));
+      return { id: l.id, name: l.name, store: l.store, items: groupsOf(l, items).reduce((n, g) => n + g.items.length, 0),
+        last: x ? { day: dayOf(b, x.created_at), at: x.created_at, status: x.status, by: x.byName } : null };
+    }),
+    mine: (mine as { createdAt: number }[]).filter(inWeek).map(withDay), waiting: (waiting as { createdAt: number }[]).filter(inWeek).map(withDay),
   });
 });
 
@@ -85,9 +109,11 @@ countAppRoutes.post('/count/start', async (c) => {
     : null;
   if (!l) fail(404, 'Count list not found.');
   if (!mayCount(l.kind, s.access)) fail(403, 'You are not set up to count this list. Ask the owner.');
-  const open = await one<{ id: string }>(db, "SELECT id FROM stock_counts WHERE business_id = ? AND by_server = ? AND list_id = ? AND status IN ('draft', 'sent_back') ORDER BY created_at DESC LIMIT 1",
+  // Carry on with an open count only if it still shows in the app (its business day is within the week).
+  const b = await loadBusiness(db, s.businessId);
+  const open = await one<{ id: string; created_at: number }>(db, "SELECT id, created_at FROM stock_counts WHERE business_id = ? AND by_server = ? AND list_id = ? AND status IN ('draft', 'sent_back') ORDER BY created_at DESC LIMIT 1",
     s.businessId, s.id, l.id);
-  if (open) return c.json({ id: open.id });
+  if (open && dayOf(b, open.created_at) >= shownFrom(b)) return c.json({ id: open.id });
   const id = newId();
   await stmt(db, "INSERT INTO stock_counts (id, business_id, store_id, list_id, mode, counted_at, by_server, created_at) VALUES (?, ?, ?, ?, 'live', NULL, ?, ?)",
     id, s.businessId, l.store_id, l.id, s.id, now()).run();
@@ -97,7 +123,8 @@ countAppRoutes.post('/count/start', async (c) => {
 countAppRoutes.get('/count/counts/:id', async (c) => {
   const s = await person(c);
   const k = await countFor(c, s, c.req.param('id'));
-  return c.json({ ...(await countOut(c.env.DB, s.businessId, k)), mine: k.by_server === s.id, canApprove: approves(s) && k.status === 'waiting' });
+  const b = await loadBusiness(c.env.DB, s.businessId);
+  return c.json({ ...(await countOut(c.env.DB, s.businessId, k)), day: dayOf(b, k.created_at), now: now(), mine: k.by_server === s.id, canApprove: approves(s) && k.status === 'waiting' });
 });
 
 // Rows as they are typed. The phone sends each row with the time it was typed, and sends again what the Wi-Fi dropped.

@@ -137,4 +137,32 @@ describe('Bar Count app', () => {
     await ok(owner.put(`${B}/servers/${id}`, { active: false }));
     expect((await ramesh.get('/count/me')).status).toBe(401);
   });
+  it('dates each count by its business day and shows it in the app for a week', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 10, 28, 19, 0));   // 12:30 am on 29 Nov in India: still Saturday 28 Nov's business
+    const s = await business();
+    const { B, owner, ok, businessId } = s;
+    await ok(owner.post(`${B}/servers`, { name: 'Ramesh', phone: '9800022205', pin: '551177', access: ['bar_count', 'approve_counts'] }));
+    const ramesh = await phone(businessId, '9800022205', '551177');
+    const before = await ok(ramesh.get('/count/me'));
+    expect(before.lists.find((l: any) => l.id === s.bar).last).toBeNull();            // "Not counted in the last week"
+    const id = (await ok(ramesh.post('/count/start', { listId: s.bar }))).id;
+    await ok(ramesh.put(`/count/counts/${id}`, { lines: [{ itemId: s.beer, place1: 48, place2: 0 }] }));
+    await ok(ramesh.post(`/count/counts/${id}/send`, {}));
+    const me = await ok(ramesh.get('/count/me'));
+    expect(me.mine[0]).toMatchObject({ id, day: '2026-11-28', status: 'waiting' });
+    expect(me.waiting[0]).toMatchObject({ id, day: '2026-11-28' });
+    expect(me.lists.find((l: any) => l.id === s.bar).last).toMatchObject({ day: '2026-11-28', by: 'Ramesh', status: 'waiting' });
+    expect((await ok(ramesh.get(`/count/counts/${id}`))).day).toBe('2026-11-28');
+
+    // A week on it has left the app (sign in again: sign-ins end at day close), but not the database (the PC lists every
+    // count not yet approved, whatever its age).
+    vi.setSystemTime(Date.UTC(2026, 11, 6, 9, 0));
+    const again = await phone(businessId, '9800022205', '551177');
+    const later = await ok(again.get('/count/me'));
+    expect(later.mine).toEqual([]);
+    expect(later.waiting).toEqual([]);
+    expect(later.lists.find((l: any) => l.id === s.bar).last).toBeNull();
+    expect((await q('SELECT status FROM stock_counts WHERE id = ?', id))[0].status).toBe('waiting');
+  });
 });

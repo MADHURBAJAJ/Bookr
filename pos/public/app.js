@@ -7491,23 +7491,29 @@ function paintCount() {
     return;
   }
   const statusOf = { draft: ['warn', 'Not sent yet'], sent_back: ['bad', 'Sent back: count again'], waiting: ['ok', 'With the owner'] };
+  // Each count under its business day (owner, 28 Nov 2026): "Bar count · Sat 28 Nov", even when started after midnight.
+  const lastWord = { draft: 'not sent yet', sent_back: 'sent back', waiting: 'waiting for approval', approved: 'approved' };
   root.innerHTML = asHtml(html`<main class="sv">${top(`Bar Count · ${me?.person.name ?? ''}`, true)}<div class="sv-body">
     <div class="row between"><b>${me.business}</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : dateTime(me.now)}</span></div>
     ${sv.err ? html`<p class="sv-err" role="alert">${sv.err}</p>` : ''}
     ${me.mine.length ? html`<h3 style="margin:0">Your counts</h3>${me.mine.map((k) => html`<button class="ca-card ${k.status}" type="button" data-act="caOpen" data-id="${k.id}" ${k.status === 'waiting' ? 'disabled' : ''}>
-      <span class="row between"><b>${k.list ?? 'Count'}</b><span class="status ${statusOf[k.status][0]}">${statusOf[k.status][1]}</span></span>
-      <span class="small quiet">Started ${dateTime(k.createdAt)} · ${plural(k.rows, 'row')} counted${k.again ? ` · ${plural(k.again, 'item')} to count again` : ''}</span>
+      <span class="row between"><b>${k.list ?? 'Count'} · ${caDay(k.day)}</b><span class="status ${statusOf[k.status][0]}">${statusOf[k.status][1]}</span></span>
+      <span class="small quiet">Started ${time(k.createdAt)} · ${plural(k.rows, 'row')} counted${k.again ? ` · ${plural(k.again, 'item')} to count again` : ''}</span>
       ${k.note ? html`<span class="small">Owner: ${k.note}</span>` : ''}</button>`)}` : ''}
     ${me.lists.length ? html`<h3 style="margin:0">Start a count</h3>${me.lists.map((l) => html`<button class="ca-card" type="button" data-act="caStart" data-id="${l.id}">
-      <span><b>${l.name}</b></span><span class="small quiet">${l.store} · ${plural(l.items, 'item')}</span></button>`)}`
+      <span><b>${l.name}</b></span><span class="small quiet">${l.store} · ${plural(l.items, 'item')}</span>
+      <span class="small">${l.last ? `Last counted ${caDay(l.last.day)}${l.last.by ? `, by ${l.last.by}` : ''} · ${lastWord[l.last.status] ?? l.last.status}` : 'Not counted in the last week'}</span></button>`)}`
       : me.person.access.some((a) => a.endsWith('_count')) ? html`<p class="quiet">No count list yet. The manager makes one in Stock › Count.</p>` : ''}
     ${me.person.access.includes('approve_counts') ? html`<h3 style="margin:0">Waiting for approval</h3>${me.waiting.length ? me.waiting.map((k) => html`<button class="ca-card" type="button" data-act="caCheck" data-id="${k.id}">
-      <span class="row between"><b>${k.list ?? k.store}</b><span class="small">${plural(k.rows, 'row')}</span></span>
-      <span class="small quiet">By ${k.byName ?? '—'} · sent ${dateTime(k.sentAt)}</span></button>`) : html`<p class="quiet">Nothing waiting.</p>`}
+      <span class="row between"><b>${k.list ?? k.store} · ${caDay(k.day)}</b><span class="small">${plural(k.rows, 'row')}</span></span>
+      <span class="small quiet">By ${k.byName ?? '—'} · sent ${time(k.sentAt)}</span></button>`) : html`<p class="quiet">Nothing waiting.</p>`}
       <p class="small quiet">A count left waiting stops nothing: the next count and the day close go ahead.</p>` : ''}
+    <p class="small quiet">Counts show here for a week. Older ones stay on the PC.</p>
   </div></main>`);
 }
 
+/** A business day as "Sat 28 Nov". */
+const caDay = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d ?? '') ? new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(',', '') : '');
 /** What a row's typed boxes add up to (units), null when nothing is typed, NaN when a box is not a whole number. */
 function caTotal(r) {
   const v = ui.sv.vals[r.id] ?? {}; const a = caUnits(r, v.w1, v.l1); const b = caUnits(r, v.w2, v.l2);
@@ -7546,7 +7552,7 @@ function paintCountSheet(top) {
   const open = (r) => html`<div class="ca-item ${fin(r) ? 'done' : ''} ${r.recount && !fin(r) ? 'again' : ''}" data-row="${r.id}">
       <div class="row between"><b>${r.name}</b>${r.recount && !fin(r) ? html`<span class="status warn">count again</span>` : q ? html`<span class="small quiet">${r.category}</span>` : ''}</div>
       <div class="ca-places">${box(r, 1)}${box(r, 2)}</div>
-      <div class="row between small"><span class="quiet ${r.inHand ? '' : 'ca-zero'}">In hand ${packText(r.inHand, r)}</span><span>Counted <b data-total="${r.id}">${totalText(r)}</b></span></div>
+      <div class="row between small"><span class="quiet ${r.inHand ? '' : 'ca-zero'}">In hand ${packText(r.inHand, r)}${sv.sold?.[r.id] && !fin(r) ? html` <span class="ca-sold">(${packText(sv.sold[r.id], r)} sold since)</span>` : ''}</span><span>Counted <b data-total="${r.id}">${totalText(r)}</b></span></div>
       <div class="row between small"><span data-diff="${r.id}">${caDiff(r, caTotal(r))}</span><button class="btn sm" type="button" data-act="caDone" data-id="${r.id}">Done ✓</button></div></div>`;
   const slim = (r) => (sv.openFin === r.id ? open(r) : html`<button class="ca-item done ca-slim" type="button" data-act="caReopen" data-id="${r.id}">
       <span class="row between"><b>${r.name}</b>${caDiff(r, caTotal(r))}</span>
@@ -7572,6 +7578,7 @@ function paintCountSheet(top) {
     ${k.status === 'sent_back' ? html`<div class="msg warn" style="display:block">Sent back by the owner${k.note ? `: ${k.note}` : ''}. Count the rows marked "count again".</div>` : ''}
     <input class="in" id="caQ" type="search" placeholder="Search an item" value="${sv.q}" aria-label="Search an item">
     ${q ? '' : html`<div class="ca-catbar"><button class="ca-catbtn" type="button" data-act="caGrid" aria-expanded="${sv.grid ? 'true' : 'false'}"><span id="caCatName">${sv.cat} · ${cd} of ${ct}</span><span>${sv.grid ? 'Close ▴' : 'Categories ▾'}</span></button>
+      <div class="ca-asof">${sv.stale ? `No Wi-Fi: in hand as of ${time(sv.asOf)}` : `In hand as of ${time(sv.asOf)} · updated each time you change category`}</div>
       ${sv.grid ? html`<div class="ca-grid">${cats.map((c) => { const [d, t] = catCount(c); return html`<button type="button" class="ca-gc ${c === sv.cat ? 'on' : ''} ${d === t ? 'full' : ''}" data-act="caCat" data-c="${c}"><b>${c}</b><span class="small">${d === t ? 'All counted ✓' : `${d} of ${t}`}</span></button>`; })}</div>` : ''}</div>`}
     ${body}
   </div>
@@ -7626,7 +7633,7 @@ async function caLoad(id, screen) {
   const fin = {};
   for (const r of sv.ck.groups.flatMap((g) => g.items)) if (r.counted !== null && !r.recount) fin[r.id] = r.at ?? 0;
   for (const l of Object.values(caQueueOf(id))) if (!l.clear) fin[l.itemId] = l.typedAt;
-  Object.assign(sv, { screen, q: '', err: null, again: {}, fin, openFin: null, grid: false });
+  Object.assign(sv, { screen, q: '', err: null, again: {}, fin, openFin: null, grid: false, asOf: sv.ck.now ?? Date.now(), stale: false, sold: {} });
   paintCount();
   if (screen === 'count') caFlush();
 }
@@ -7634,7 +7641,33 @@ actions.caStart = async (d) => { try { const r = await serveCall('POST', '/count
 actions.caOpen = async (d) => caLoad(d.id, 'count').catch((e) => { ui.sv.err = e.message; paintCount(); });
 actions.caCheck = async (d) => caLoad(d.id, 'check').catch((e) => { ui.sv.err = e.message; paintCount(); });
 actions.caHome = async () => { const sv = ui.sv; if (sv.ck && sv.screen === 'count') await caFlush(); Object.assign(sv, { ck: null, screen: 'home', err: null }); paintCount(); await sv.tick(); };
-actions.caCat = (d) => { caSettle(); Object.assign(ui.sv, { cat: d.c, grid: false, openFin: null }); paintCount(); window.scrollTo(0, 0); };
+actions.caCat = async (d) => { caSettle(); Object.assign(ui.sv, { cat: d.c, grid: false, openFin: null }); paintCount(); window.scrollTo(0, 0); await caRefresh(); };
+/**
+ * In hand is fetched again each time the category changes (owner, 28 Nov 2026): the bar is open while they count. A row not
+ * yet finished whose stock went down says how much was sold since. Finished rows keep the stock from when they were typed.
+ */
+async function caRefresh() {
+  const sv = ui.sv; if (!sv?.ck) return;
+  const id = sv.ck.count.id;
+  await caFlush();
+  try {
+    const fresh = await serveCall('GET', `/count/counts/${id}`);
+    if (ui.sv !== sv || sv.ck?.count.id !== id || sv.screen !== 'count') return;
+    const before = new Map(sv.ck.groups.flatMap((g) => g.items).map((r) => [r.id, r.inHand]));
+    const sold = {};
+    for (const r of fresh.groups.flatMap((g) => g.items)) {
+      const b = before.get(r.id);
+      // Sold since the count began showing it: kept across refreshes, added to when more goes.
+      const was = sv.sold?.[r.id] ?? 0; const more = b !== undefined && b > r.inHand ? b - r.inHand : 0;
+      if (sv.fin[r.id] === undefined && was + more > 0) sold[r.id] = was + more;
+    }
+    Object.assign(sv, { ck: fresh, asOf: fresh.now ?? Date.now(), stale: false, sold });
+  } catch { sv.stale = true; }
+  // Drawn again without losing the box being typed in.
+  const a = document.activeElement; const keep = a?.dataset?.ca ? { ca: a.dataset.ca, k: a.dataset.k, at: a.selectionStart } : null;
+  paintCount();
+  if (keep) { const n = document.querySelector(`[data-ca="${keep.ca}"][data-k="${keep.k}"]`); n?.focus(); try { n?.setSelectionRange(keep.at, keep.at); } catch { /* numeric boxes */ } }
+}
 actions.caGrid = () => { ui.sv.grid = !ui.sv.grid; paintCount(); };
 actions.caReopen = (d) => { ui.sv.openFin = d.id; paintCount(); document.querySelector(`[data-row="${d.id}"] input`)?.focus(); };
 actions.caDone = (d) => {
