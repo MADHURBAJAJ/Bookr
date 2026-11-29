@@ -5,6 +5,15 @@
 import { all, now, stmt, type DB } from '../../src/db';
 import type { Env } from './types';
 
+/** Message kinds added 29 Nov 2026 (bills for reconciliation): kept until Bookr stores them, never dropped as rejected. */
+const NEW_KINDS = new Set(['bill_open', 'bill_changed']);
+/** A message a Bookr from before 29 Nov 2026 cannot store yet: the new kinds, and a shift closed with no drawer count. */
+const waitsForBookr = (m: { kind: string; body: string }) => {
+  if (NEW_KINDS.has(m.kind)) return true;
+  if (m.kind !== 'shift_closed') return false;
+  try { return (JSON.parse(m.body) as { drawerCounted?: unknown }).drawerCounted === false; } catch { return false; }
+};
+
 export interface SendResult { sent: number; rejected: number; waiting: number; error?: string }
 
 /**
@@ -34,7 +43,8 @@ export async function sendOutbox(env: Env, businessId: string, fetcher: typeof f
   const key = link?.key ?? null;
   const base = env.BOOKR_URL?.replace(/\/+$/, '');
   const rows = await all<{ id: string; kind: string; body: string }>(db,
-    'SELECT id, kind, body FROM outbox WHERE business_id = ? AND sent_at IS NULL ORDER BY created_at, rowid LIMIT 50', businessId);
+    // Messages waiting for a newer Bookr go after the rest, so they never hold the others up.
+    "SELECT id, kind, body FROM outbox WHERE business_id = ? AND sent_at IS NULL ORDER BY coalesce(last_error LIKE 'Waiting for Bookr%', 0), created_at, rowid LIMIT 50", businessId);
   if (!rows.length) return { sent: 0, rejected: 0, waiting: 0 };
   const waiting = async () => (await all<{ n: number }>(db, 'SELECT count(*) AS n FROM outbox WHERE business_id = ? AND sent_at IS NULL', businessId))[0].n;
   if (!key || !base) return { sent: 0, rejected: 0, waiting: await waiting(), error: 'Bookr is not connected yet (BOOKR_URL and BOOKR_KEYS).' };
@@ -60,6 +70,8 @@ export async function sendOutbox(env: Env, businessId: string, fetcher: typeof f
   for (const r of answer.results ?? []) {
     if (!rows.some((x) => x.id === r.id)) continue;
     if (r.result === 'stored' || r.result === 'duplicate') { sent++; updates.push(stmt(db, 'UPDATE outbox SET sent_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?', t, r.id)); }
+    // New kinds (29 Nov 2026) wait for a Bookr that stores them: rejected, they stay queued and go again later.
+    else if (waitsForBookr(rows.find((x) => x.id === r.id)!)) updates.push(stmt(db, 'UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?', `Waiting for Bookr: ${String(r.error ?? '').slice(0, 230)}`, r.id));
     else { rejected++; updates.push(stmt(db, 'UPDATE outbox SET sent_at = ?, attempts = attempts + 1, last_error = ? WHERE id = ?', t, `Rejected by Bookr: ${String(r.error ?? '').slice(0, 250)}`, r.id)); }
   }
   if (updates.length) await db.batch(updates);

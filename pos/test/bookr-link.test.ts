@@ -122,3 +122,19 @@ describe('POS to Bookr', () => {
     expect(linked).toMatchObject({ sent: 1, rejected: 0, waiting: 0 });
   });
 });
+
+describe('new message kinds before Bookr stores them (29 Nov 2026)', () => {
+  it('keeps a bill_changed queued while Bookr does not take it, and still sends everything else', async () => {
+    const { bid, s, env } = await connected();
+    const { bill } = await billed(s, [['Masala Chai', 1]]);
+    await s.ok(s.counter.post(`${s.B}/bills/${bill.id}/reprint`, { reason: 'Guest copy' }));
+    await s.ok(s.counter.post(`${s.B}/settlements`, { billIds: [bill.id], payments: [{ mode: 'cash', amount: String(bill.totalPaise / 100) }] }));
+    await sendOutbox(env as never, bid, toBookr);
+    const rows = await q("SELECT kind, sent_at, last_error FROM outbox WHERE business_id = ? AND kind IN ('bill_changed', 'bill_settled')", bid);
+    expect(rows.find((r: any) => r.kind === 'bill_settled').sent_at).toBeTruthy();
+    const changed = rows.find((r: any) => r.kind === 'bill_changed');
+    // This Bookr does not store bill_changed yet: it stays queued, marked waiting, never dropped as rejected.
+    expect(changed).toMatchObject({ sent_at: null });
+    expect(changed.last_error).toMatch(/^Waiting for Bookr/);
+  });
+});

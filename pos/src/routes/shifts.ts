@@ -24,6 +24,63 @@ shiftRoutes.use(`${B}/*`, requireStaff);
 
 const NOTES = ['2000', '500', '200', '100', '50', '20', '10'];
 
+/** The modes a bill is paid in, each always present in modeTotalsPaise (0 when none). */
+const BILL_MODES = ['cash', 'upi', 'card', 'room', 'credit', 'comp', 'advance'] as const;
+/**
+ * What Bookr needs to call a shift reconciled (owner, 29 Nov 2026; from shift day 27 Nov POS bills are Bookr's sale side):
+ * the bills printed, settled and voided in the shift, the total paid per mode, and every bill printed but not settled when
+ * the shift closed (as at `asOf`, the close), so Bookr can check it has every bill.
+ */
+export async function reconOf(db: DB, bid: string, day: string, startHour: number, asOf: number) {
+  const start = Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10), startHour) - 19_800_000;
+  const end = start + 86_400_000;
+  const settled = await all<{ bill_no: string }>(db, `SELECT DISTINCT b.bill_no FROM allocations a JOIN payments p ON p.id = a.payment_id
+    JOIN settlements s ON s.id = p.settlement_id JOIN bills b ON b.id = a.bill_id WHERE p.business_id = ? AND p.shift_day = ? AND s.kind = 'bills' ORDER BY b.bill_no`, bid, day);
+  const voided = await all<{ bill_no: string }>(db, "SELECT bill_no FROM bills WHERE business_id = ? AND status = 'void' AND void_at >= ? AND void_at < ? ORDER BY bill_no", bid, start, end);
+  const printed = await one<{ n: number }>(db, 'SELECT count(*) AS n FROM bills WHERE business_id = ? AND shift_day = ?', bid, day);
+  const modes = await all<{ mode: string; paise: number }>(db, `SELECT p.mode, sum(p.amount_paise) AS paise FROM payments p JOIN settlements s ON s.id = p.settlement_id
+    WHERE p.business_id = ? AND p.shift_day = ? AND s.kind = 'bills' GROUP BY p.mode`, bid, day);
+  const open = await all<{ billId: string; billNo: string; printedAt: number; totalPaise: number; billShiftDay: string; place: string; guest: string | null }>(db,
+    `SELECT b.id AS billId, b.bill_no AS billNo, b.printed_at AS printedAt, b.total_paise AS totalPaise, b.shift_day AS billShiftDay, o.place, coalesce(b.guest_name, o.guest_name) AS guest
+      FROM bills b JOIN orders o ON o.id = b.order_id WHERE b.business_id = ? AND b.printed_at <= ? AND (b.settled_at IS NULL OR b.settled_at > ?) AND (b.void_at IS NULL OR b.void_at > ?)
+      ORDER BY b.printed_at`, bid, asOf, asOf, asOf);
+  return {
+    billsPrinted: printed?.n ?? 0, billsSettled: settled.length, settledBillNos: settled.map((x) => x.bill_no), billsVoided: voided.length, voidedBillNos: voided.map((x) => x.bill_no),
+    modeTotalsPaise: Object.fromEntries(BILL_MODES.map((m) => [m, modes.find((x) => x.mode === m)?.paise ?? 0])) as Record<(typeof BILL_MODES)[number], number>,
+    openBills: open,
+  };
+}
+/**
+ * Bookr's messages for a shift's close (29 Nov 2026): shift_closed with the reconciliation fields, and one bill_open per
+ * bill still printed but not settled. Every close sends them, counted or not, by hand or by itself at the shift's hour.
+ */
+export async function closeMessages(db: DB, bid: string, day: string, startHour: number, closedAt: number, base: Record<string, unknown>) {
+  const r = await reconOf(db, bid, day, startHour, closedAt);
+  return [
+    stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'shift_closed', ?, ?)", newId(), bid, JSON.stringify({ shiftDay: day, closedAt, ...base, ...r }), closedAt),
+    ...r.openBills.map((b) => stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'bill_open', ?, ?)", newId(), bid,
+      JSON.stringify({ ...b, asOfShiftDay: day, asOf: closedAt }), closedAt)),
+  ];
+}
+/**
+ * Shifts closed with nothing sent to Bookr (29 Nov 2026: before this, a close with no drawer count, or one made by itself
+ * at the shift's hour, sent nothing), from shift day 27 Nov, when POS bills became Bookr's sale side: sent now, as at their
+ * close. Runs with the cron; a shift already sent is never sent twice.
+ */
+export const RECON_FROM = '2026-11-27';
+export async function sendMissedCloses(db: DB): Promise<number> {
+  const rows = await all<{ business_id: string; shift_day: string; closed_at: number; auto: number; totals: string; start: number; name: string | null }>(db, `SELECT x.business_id, x.shift_day, x.closed_at, x.auto, x.totals,
+      b.shift_start_hour AS start, s.name FROM shift_closes x JOIN businesses b ON b.id = x.business_id LEFT JOIN staff s ON s.id = x.closed_by
+    WHERE x.shift_day >= ? AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.business_id = x.business_id AND o.kind = 'shift_closed' AND json_extract(o.body, '$.shiftDay') = x.shift_day)
+    ORDER BY x.shift_day LIMIT 20`, RECON_FROM);
+  for (const x of rows) {
+    const totals = JSON.parse(x.totals) as Record<string, unknown>;
+    await db.batch(await closeMessages(db, x.business_id, x.shift_day, x.start, x.closed_at,
+      { closedBy: x.name, auto: !!x.auto, drawerCounted: false, sentLate: true, ...totals }));
+  }
+  return rows.length;
+}
+
 export async function shiftSummary(db: DB, bid: string, day: string, tabAgeDays: number, startHour = 8) {
   const byMode = await all<{ mode: string; n: number; paise: number }>(db, `SELECT p.mode, count(*) AS n, sum(p.amount_paise) AS paise
     FROM payments p JOIN settlements s ON s.id = p.settlement_id WHERE p.business_id = ? AND p.shift_day = ? AND s.kind = 'bills' GROUP BY p.mode ORDER BY p.mode`, bid, day);
@@ -170,7 +227,9 @@ shiftRoutes.post(`${B}/shifts/:day/close`, requireAction('shift.close'), async (
     try {
       await db.batch([stmt(db, `INSERT INTO shift_closes (id, business_id, shift_day, opening_float_paise, counted, counted_paise, expected_paise, difference_paise,
         difference_reason, totals, closed_by, closed_at, counted_at, auto) VALUES (?, ?, ?, 0, '{}', 0, ?, 0, NULL, ?, ?, ?, NULL, 0)`,
-        newId(), bid, day, s.cashInPaise - s.cashOutPaise, JSON.stringify(totals), me.id, t)]);
+        newId(), bid, day, s.cashInPaise - s.cashOutPaise, JSON.stringify(totals), me.id, t),
+        // To Bookr too (29 Nov 2026): the bills and the money of the shift, the drawer not counted.
+        ...(await closeMessages(db, bid, day, bizOf(c).shift_start_hour, t, { closedBy: me.name, auto: false, drawerCounted: false, expectedCashPaise: s.cashInPaise - s.cashOutPaise, ...totals }))]);
     } catch (e) {
       if (isUniqueViolation(e)) fail(409, 'This shift is already closed.');
       throw e;
@@ -202,10 +261,8 @@ shiftRoutes.post(`${B}/shifts/:day/close`, requireAction('shift.close'), async (
       stmt(db, `INSERT INTO shift_closes (id, business_id, shift_day, opening_float_paise, counted, counted_paise, expected_paise, difference_paise,
         difference_reason, totals, closed_by, closed_at, counted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         newId(), bid, day, opening, JSON.stringify(counted), countedPaise, expected, diff, reason, JSON.stringify(totals), me.id, t, t),
-      stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'shift_closed', ?, ?)", newId(), bid, JSON.stringify({
-        shiftDay: day, closedAt: t, closedBy: me.name, openingFloatPaise: opening, countedPaise, expectedPaise: expected, differencePaise: diff,
-        differenceReason: reason, counted, ...totals,
-      }), t),
+      ...(await closeMessages(db, bid, day, bizOf(c).shift_start_hour, t, { closedBy: me.name, auto: false, drawerCounted: true, openingFloatPaise: opening, countedPaise,
+        expectedPaise: expected, differencePaise: diff, differenceReason: reason, counted, ...totals })),
     ]);
   } catch (e) {
     if (isUniqueViolation(e)) fail(409, 'This shift is already closed.');
@@ -269,7 +326,9 @@ export async function autoCloseAll(db: DB, t = now()) {
     try {
       await db.batch([stmt(db, `INSERT INTO shift_closes (id, business_id, shift_day, opening_float_paise, counted, counted_paise, expected_paise, difference_paise,
         difference_reason, totals, closed_by, closed_at, counted_at, auto) VALUES (?, ?, ?, 0, '{}', 0, ?, 0, NULL, ?, NULL, ?, NULL, 1)`,
-        newId(), b.id, prev, s.cashInPaise - s.cashOutPaise, JSON.stringify(totals), t)]);
+        newId(), b.id, prev, s.cashInPaise - s.cashOutPaise, JSON.stringify(totals), t),
+        // To Bookr too (29 Nov 2026): closed by itself at the shift's hour, the drawer not counted.
+        ...(await closeMessages(db, b.id, prev, b.shift_start_hour, t, { closedBy: null, auto: true, drawerCounted: false, expectedCashPaise: s.cashInPaise - s.cashOutPaise, ...totals }))]);
       closed++;
     } catch (e) {
       if (!isUniqueViolation(e)) throw e;   // closed by hand meanwhile
