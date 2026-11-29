@@ -966,6 +966,40 @@ actions.glSet = async (d) => {
   flash = { kind: 'ok', text: d.id ? 'Linked: their check-out waits for this table, and paying offers their room bill.' : 'Unlinked.' };
   rerender();
 };
+/**
+ * Move an open order to another table, room or bed (29 Nov 2026), when it was taken on the wrong one: nothing goes to the
+ * kitchen again and nothing is cancelled. Free places only; on a room or bed it becomes the staying guest's.
+ */
+function moveBox(o) {
+  if (o.kind !== 'table' || (o.status !== 'open' && o.status !== 'tab') || !can('orders.edit')) return '';
+  if (!ui.mvOpen) return html`<div class="small" style="padding:0 16px 8px"><button class="btn sm ghost" type="button" data-act="mvAsk">Wrong table? Move it</button></div>`;
+  const q = String(ui.mvQ ?? '').trim().toLowerCase();
+  const busy = new Set((ui.mvBusy ?? []).map((x) => x.toLowerCase()));
+  const free = (ui.mvPlaces ?? []).filter((p) => p.name.toLowerCase() !== o.place.toLowerCase() && !busy.has(p.name.toLowerCase()) && !/· whole$/.test(p.name));
+  const list = (q ? free.filter((p) => `${p.name} ${p.guest ?? ''}`.toLowerCase().includes(q)) : free.filter((p) => p.guest)).slice(0, 8);
+  return html`<div class="panel" style="margin:0 16px 10px;padding:10px"><div class="row" style="justify-content:space-between"><strong class="small">Move ${o.place} to</strong><button class="btn sm ghost" type="button" data-act="mvNo">Cancel</button></div>
+    <input class="in" data-model="mvQ" data-live value="${ui.mvQ ?? ''}" placeholder="Type a table, room or guest" autofocus>
+    <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">${list.map((p) => html`<button class="btn sm" type="button" style="text-align:left" data-act="mvGo" data-id="${p.name}">${p.name}${p.guest ? ` · ${p.guest}` : ''}</button>`)}
+      ${list.length ? '' : html`<span class="small quiet">${q ? 'No free table or room matches.' : 'Type 2 or 3 letters of the table, room or guest.'}</span>`}</div>
+    <p class="small quiet" style="margin:6px 0 0">Everything moves: items, KOTs, served marks. Nothing goes to the kitchen again. On a room or bed it goes on that guest's bill.</p></div>`;
+}
+actions.mvAsk = async () => {
+  const [{ orders, sections }] = await Promise.all([api('GET', B() + '/orders'), load('stays')]);
+  const guestOf = (name) => (cache.stays ?? []).find((st) => roomKeyOf(roomShow(st.room)) === roomKeyOf(name))?.guestName ?? null;
+  ui.mvPlaces = (sections ?? []).filter((x) => x.kind !== 'nc' || isMgr()).flatMap((x) => (x.tables ?? []).map((t) => ({ name: t, guest: x.kind === 'rooms' || x.kind === 'dorms' ? guestOf(t) : null })));
+  ui.mvBusy = (orders ?? []).filter((x) => x.kind === 'table' && x.id !== ui.order.id).map((x) => x.place);
+  ui.mvOpen = true; ui.mvQ = ''; rerender();
+};
+actions.mvNo = () => { ui.mvOpen = false; rerender(); };
+actions.mvGo = async (d) => {
+  const from = ui.order.place;
+  if (!confirm(`Move this order from ${from} to ${d.id}?`)) return;
+  const r = await api('POST', `${B()}/orders/${ui.order.id}/move`, { place: d.id });
+  ui.mvOpen = false;
+  ui.order = (await api('GET', `${B()}/orders/${ui.order.id}`)).order; ui.guest = ui.order.guest;
+  flash = { kind: 'ok', text: `Moved from ${from} to ${r.place}${r.guest ? ` (${r.guest})` : ''}. Nothing was sent to the kitchen again.` };
+  rerender();
+};
 function guestLine(o) {
   const g = ui.guest ?? { name: o.guestName, phone: o.guestPhone, visits: 0 };
   return html`<form class="guestedit"><div class="grid2">
@@ -1065,7 +1099,7 @@ async function orderScreen(id) {
         <div class="tk-head"><div><p class="tiny quiet" style="font-weight:700">${KIND_TEXT[o.kind] ?? o.kind}${o.status === 'tab' ? ` · tab since ${dayName(o.openedShiftDay)}` : ''}</p><h2>${o.place}</h2>
             <p class="quiet small">opened ${time(o.openedAt)}</p></div>
           <a class="btn" href="#/">Tables</a></div>
-        ${guestLine(o)}${guestLinkBox(o)}
+        ${guestLine(o)}${guestLinkBox(o)}${moveBox(o)}
         <div class="tk-body">
           ${errorBox()}
           ${ui.kotDone ? html`<div class="msg ok" role="status">${ui.kotDone}</div>` : ''}
