@@ -4282,6 +4282,7 @@ async function roomsReportTab(head, from, to) {
       ${kpi('Nights sold', String(r.occupancy.rooms.sold + r.occupancy.beds.sold), `of ${r.occupancy.rooms.available + r.occupancy.beds.available} available${r.occupancy.upTo < r.to ? ` · up to ${dayName(r.occupancy.upTo)}` : ''}`)}</div>` : ''}
     <div class="kpis">${kpi('Room invoices', String(t.invoices))}${kpi('Room nights', String(t.nights))}${kpi('Room sales (before GST)', rs(t.taxablePaise))}${kpi('GST on rooms', rs(t.gstPaise))}${kpi('No-show charges kept', rs(t.noShowPaise))}</div>
     <p class="small quiet">Occupancy counts the guests who stayed each night, rooms and dorm beds together. ADR is room revenue before GST per night sold, as earned each night (see Room revenue by day). RevPAR is ADR × occupancy. Room invoices are made at check-out.</p>
+    ${ui.rrNight ? roomNightPanel(ui.rrNight) : ''}
     ${r.byDay?.days?.length ? roomRevenueTable(r.byDay, t.taxablePaise) : ''}
     <section class="panel" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h2>Room invoices</h2>${r.invoices.length ? html`<button class="btn" type="button" data-act="roomsCsv">Download (CSV)</button>` : ''}</div>
       <div class="scroll"><table class="t"><thead><tr><th>Invoice</th><th>Day</th><th>Guest / company</th><th>Room</th><th class="num">Nights</th><th>Rate</th><th class="num">Value</th><th class="num">GST</th><th class="num">Total</th></tr></thead><tbody>
@@ -4301,15 +4302,83 @@ function roomRevenueTable(rv, invoicedTaxable) {
   const T = rv.totals;
   const tot = (k) => rs(T[k]);
   return html`<section class="panel" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h2>Room revenue by day</h2><button class="btn" type="button" data-act="revCsv">Download (CSV)</button></div>
-    <p class="small quiet">What each night earned: each stay's room rent split equally over its nights, guests in house counted up to ${dayName(rv.upTo)}. Advances and payments are not revenue and are not here. Extra charges and discounts count on the day they were added.</p>
+    <p class="small quiet">Tap a date to see each room that night and how it was paid. What each night earned: each stay's room rent split equally over its nights, guests in house counted up to ${dayName(rv.upTo)}. Advances and payments are not revenue and are not here. Extra charges and discounts count on the day they were added.</p>
     <div class="scroll"><table class="t"><thead><tr><th>Date</th><th class="num">Rooms</th><th class="num">Beds</th><th class="num">Rooms revenue</th><th class="num">Beds revenue</th><th class="num">Before GST</th><th class="num">GST</th><th class="num">With GST</th><th class="num">ADR</th><th class="num">Occupancy</th></tr></thead><tbody>
-      ${rv.days.map((d) => html`<tr><td>${dayName(d.day)}${d.notInvoicedPaise ? html`<div class="small quiet">${rs(d.notInvoicedPaise)} not invoiced yet</div>` : ''}${d.unknownNights ? html`<div class="small" style="color:var(--warn)">${plural(d.unknownNights, 'night')} rent not known</div>` : ''}${d.noShowPaise ? html`<div class="small quiet">+ ${rs(d.noShowPaise)} no-show kept</div>` : ''}</td>
+      ${rv.days.map((d) => html`<tr class="${ui.rrNight?.day === d.day ? 'rr-on' : ''}"><td><button type="button" class="linkbtn" data-act="rrNight" data-d="${d.day}" title="See each room and how it was paid">${dayName(d.day)}</button>${d.notInvoicedPaise ? html`<div class="small quiet">${rs(d.notInvoicedPaise)} not invoiced yet</div>` : ''}${d.unknownNights ? html`<div class="small" style="color:var(--warn)">${plural(d.unknownNights, 'night')} rent not known</div>` : ''}${d.noShowPaise ? html`<div class="small quiet">+ ${rs(d.noShowPaise)} no-show kept</div>` : ''}</td>
         <td class="num">${d.roomsSold}</td><td class="num">${d.bedsSold}</td><td class="num">${rs(d.roomsPaise)}</td><td class="num">${rs(d.bedsPaise)}</td>
         <td class="num">${rs(d.taxablePaise)}</td><td class="num">${rs(d.gstPaise)}</td><td class="num"><strong>${rs(d.grossPaise)}</strong></td><td class="num">${d.adrPaise == null ? '—' : rs(d.adrPaise)}</td><td class="num">${d.occupancyPct == null ? '—' : `${d.occupancyPct}%`}</td></tr>`)}
       <tr style="font-weight:700"><td>Total</td><td class="num">${T.roomsSold}</td><td class="num">${T.bedsSold}</td><td class="num">${tot('roomsPaise')}</td><td class="num">${tot('bedsPaise')}</td><td class="num">${tot('taxablePaise')}</td><td class="num">${tot('gstPaise')}</td><td class="num">${tot('grossPaise')}</td><td></td><td></td></tr>
     </tbody></table></div>
     <div class="small quiet" style="margin-top:6px">${T.notInvoicedPaise ? `${rs(T.notInvoicedPaise)} of it is from guests not checked out yet (invoiced at check-out). ` : ''}${T.unknownNights ? `${plural(T.unknownNights, 'night')} from before the POS have no known rent. ` : ''}${T.noShowPaise ? `No-show charges kept: ${rs(T.noShowPaise)}. ` : ''}Room invoices in these dates (made at check-out, before GST): ${rs(invoicedTaxable)}.</div></section>`;
 }
+// ----- Reports › Rooms: one night's rooms and how each was paid (29 Nov 2026)
+const RN_KIND = { ota: ['Prepaid to OTA', 'guest paid the booking site · payout to you due'], adv: ['Advance', 'to the booking team before arrival'],
+  desk: ['Paid at desk', 'at reception'], moved: ['Moved to another bill', 'on credit or another guest\'s bill'], due: ['Not paid yet', 'still to take'] };
+actions.rrNight = async (d) => {
+  if (ui.rrNight?.day === d.d) { ui.rrNight = null; rerender(); return; }
+  ui.rrNight = await api('GET', `${B()}/reports/rooms/night?day=${d.d}`);
+  ui.rrView = ui.rrView ?? 'book'; ui.rrF = 'all';
+  rerender();
+  document.getElementById('rrNight')?.scrollIntoView({ block: 'start' });
+};
+actions.rrClose = () => { ui.rrNight = null; rerender(); };
+actions.rrPick = (d) => { ui[d.k] = d.v; rerender(); };
+function roomNightPanel(n) {
+  const bk = n.bookings;
+  const slept = (b) => b.units.filter((u) => u.slept).length;
+  const total = bk.reduce((t, b) => t + (b.unknown ? 0 : b.nightPaise), 0);
+  const sum = (k) => bk.reduce((t, b) => t + b.covered.filter((c) => c.kind === k).reduce((x, c) => x + c.paise, 0), 0);
+  const due = bk.reduce((t, b) => t + b.leftPaise, 0);
+  const parts = [['ota', sum('ota')], ['adv', sum('adv')], ['desk', sum('desk')], ['moved', sum('moved')], ['due', due]].filter(([k, v]) => v > 0 || k !== 'moved');
+  const unknown = bk.filter((b) => b.unknown);
+  const pct = (v) => (total ? `${Math.round((v * 1000) / total) / 10}%` : '');
+  const allUnits = n.layout.reduce((t, x) => t + x.units.length, 0);
+  const paidBy = (b, k = 1) => (b.unknown ? html`<span class="rn-pill unk"><b>Rent not known</b></span>`
+    : html`${b.covered.map((c) => html`<span class="rn-pill ${c.kind}"><b>${rs(Math.round(c.paise / k))}</b><span>${k > 1 ? RN_KIND[c.kind][0] : `${c.label}${c.at ? ` · ${dateTime(c.at)}` : c.kind === 'ota' && b.bookedAt ? ` · booked ${dayName(b.bookedAt.slice(0, 10))}` : ''}${c.kind === 'ota' ? ' · payout due' : ''}`}</span></span>`)}${b.leftPaise ? html`<span class="rn-pill due"><b>${rs(Math.round(b.leftPaise / k))}</b><span>not paid yet</span></span>` : ''}`);
+  const early = (b) => (b.leftEarly ? html`<div class="small" style="color:var(--warn)"><b>Empty</b> · left ${dateTime(b.leftEarly)} · night paid, kept</div>` : '');
+  const F = ui.rrF ?? 'all';
+  const fbk = bk.filter((b) => F === 'all' || (F === 'ota' ? b.via !== 'Direct' && b.via !== 'Walk-in' : F === 'direct' ? b.via === 'Direct' || b.via === 'Walk-in' : b.leftPaise || b.unknown || b.stayLeftPaise));
+  const byBooking = html`<div class="row between" style="flex-wrap:wrap;gap:8px"><b>${plural(fbk.length, 'booking')}</b><div class="chips">${[['all', 'All'], ['ota', 'OTA'], ['direct', 'Direct'], ['open', 'Not fully paid']].map(([v, t]) => html`<button type="button" class="chip" aria-pressed="${F === v}" data-act="rrPick" data-k="rrF" data-v="${v}">${t}</button>`)}</div></div>
+    <div class="scroll"><table class="t"><thead><tr><th>Room / beds</th><th>Guest</th><th>Booked via</th><th>Stay</th><th class="num">Rent this night</th><th>Paid by · when</th><th class="num">Left to take</th></tr></thead><tbody>
+      ${fbk.map((b) => html`<tr><td><b>${b.units.map((u) => u.name).join(', ')}</b>${b.units.length > 1 ? html`<div class="small quiet">${b.units.length} together</div>` : ''}</td>
+        <td>${b.guest}${early(b)}</td><td>${b.via}</td><td class="small">${dayName(b.checkIn)} → ${dayName(addDaysIso(b.lastNight, 1))}${b.nightNo ? html`<div class="quiet">night ${b.nightNo} of ${b.nights}</div>` : ''}</td>
+        <td class="num">${b.unknown ? '—' : rs(b.nightPaise)}${b.unknown ? '' : html`<div class="small quiet">${rs(b.rentPaise)} whole stay</div>`}</td>
+        <td><div class="rn-pay">${paidBy(b)}</div>${b.stayLeftPaise && !b.unknown ? html`<div class="small quiet">Whole stay: ${rs(b.stayLeftPaise)} still to take</div>` : ''}</td>
+        <td class="num">${b.unknown ? '?' : b.leftPaise ? rs(b.leftPaise) : '—'}</td></tr>`)}
+      ${fbk.length ? '' : html`<tr><td colspan="7" class="quiet">Nothing here.</td></tr>`}</tbody>
+      <tfoot><tr style="font-weight:700"><td colspan="4">Total</td><td class="num">${rs(fbk.reduce((t, b) => t + (b.unknown ? 0 : b.nightPaise), 0))}</td><td></td><td class="num">${rs(fbk.reduce((t, b) => t + b.leftPaise, 0))}</td></tr></tfoot></table></div>`;
+  const unitBk = {};
+  for (const b of bk) for (const u of b.units) unitBk[u.name] = { b, u };
+  const RF = ui.rrRF ?? 'all';
+  const isSlept = (name) => unitBk[name]?.u.slept;
+  const byRoom = html`<div class="row between" style="flex-wrap:wrap;gap:8px"><b>${bk.reduce((t, b) => t + slept(b), 0)} of ${allUnits} rooms and beds slept in</b><div class="chips">${[['all', 'All'], ['rooms', 'Private rooms'], ['dorms', 'Dorm beds'], ['empty', 'Empty']].map(([v, t]) => html`<button type="button" class="chip" aria-pressed="${RF === v}" data-act="rrPick" data-k="rrRF" data-v="${v}">${t}</button>`)}</div></div>
+    <div class="scroll"><table class="t"><thead><tr><th>Room / bed</th><th>Guest</th><th>Booked via</th><th class="num">Rent this night</th><th>Paid by</th><th class="num">Left to take</th></tr></thead><tbody>
+      ${n.layout.filter((x) => RF === 'all' || RF === 'empty' || x.kind === RF).map((sec) => {
+        const units = sec.units.filter((u) => RF !== 'empty' || !isSlept(u));
+        if (!units.length) return '';
+        const secRent = sec.units.reduce((t, u) => t + (unitBk[u] && !unitBk[u].b.unknown ? unitBk[u].b.nightPaise / unitBk[u].b.units.length : 0), 0);
+        return html`<tr class="rn-sec"><td colspan="6"><b>${sec.name}</b> <span class="small quiet">· ${sec.kind === 'dorms' ? 'dorm beds' : 'private rooms'} · ${sec.units.filter(isSlept).length} of ${sec.units.length} slept in · ${rs(Math.round(secRent))}</span></td></tr>
+          ${units.map((name) => { const x = unitBk[name]; if (!x) return html`<tr class="rn-empty"><td><b>${name}</b></td><td colspan="5" class="quiet">Empty</td></tr>`;
+            const k = x.b.units.length;
+            return html`<tr><td><b>${name}</b></td><td>${x.b.guest}${k > 1 ? html`<div class="small quiet">with ${x.b.units.filter((u) => u.name !== name).map((u) => u.name).join(', ')}</div>` : ''}${x.u.slept ? '' : early(x.b)}</td><td>${x.b.via}</td>
+              <td class="num">${x.b.unknown ? '—' : rs(Math.round(x.b.nightPaise / k))}</td><td><div class="rn-pay row">${paidBy(x.b, k)}</div></td><td class="num">${x.b.unknown ? '?' : x.b.leftPaise ? rs(Math.round(x.b.leftPaise / k)) : '—'}</td></tr>`; })}`;
+      })}</tbody></table></div>
+    <p class="small quiet" style="margin:0">A booking with several rooms or beds is split equally between them.</p>`;
+  const look = bk.filter((b) => b.unknown || b.leftPaise || b.stayLeftPaise || b.leftEarly);
+  return html`<section class="panel rn" id="rrNight" style="margin-top:16px">
+    <div class="row between"><h2 style="margin:0">Night of ${dayName(n.day)}: each room and how it was paid</h2><button class="btn ghost" type="button" data-act="rrClose">Close</button></div>
+    <div class="kpis">${kpi('Rent for the night', rs(total), `${bk.reduce((t, b) => t + slept(b), 0)} rooms and beds slept in · ${plural(bk.length, 'booking')}`)}
+      ${parts.map(([k, v]) => kpi(RN_KIND[k][0], rs(v), `${pct(v)} · ${RN_KIND[k][1]}`, k === 'due' && v ? 'bad' : ''))}
+      ${kpi('Rent not known', String(unknown.length), unknown.map((b) => b.units.map((u) => u.name).join(', ')).join('; ') || 'none', unknown.length ? 'warn' : '')}</div>
+    <div class="rn-bar" aria-hidden="true">${parts.map(([k, v]) => html`<span class="${k}" style="width:${total ? (v * 100) / total : 0}%"></span>`)}</div>
+    <p class="small quiet" style="margin:0">Each booking's rent is split over its nights; the money that came first pays the first nights. Rent is with GST, as on the bill. "Prepaid to OTA" is money the guest paid the booking site: the site pays you later, less its commission. Deposits are not rent. Under ₹5 is rounding; a rent under ₹100 a night (like ₹1 in Djubo) is "not known".</p>
+    <div class="segs"><button type="button" class="chip" aria-pressed="${(ui.rrView ?? 'book') === 'book'}" data-act="rrPick" data-k="rrView" data-v="book">By booking</button><button type="button" class="chip" aria-pressed="${ui.rrView === 'room'}" data-act="rrPick" data-k="rrView" data-v="room">By room</button></div>
+    ${ui.rrView === 'room' ? byRoom : byBooking}
+    ${look.length ? html`<div class="msg warn" style="display:block"><b>Needs a look</b><ul class="small" style="margin:6px 0 0;padding-left:18px">${look.map((b) => html`<li><b>${b.units.map((u) => u.name).join(', ')} · ${b.guest}:</b>
+      ${b.unknown ? ' rent not known (a stand-in amount in Djubo).' : ''}${b.leftPaise ? ` ${rs(b.leftPaise)} of this night not paid.` : ''}${b.stayLeftPaise && !b.unknown ? ` Whole stay ${rs(b.stayLeftPaise)} still to take.` : ''}${b.leftEarly ? ` Left ${dateTime(b.leftEarly)}: the room was empty, the night was paid.` : ''}</li>`)}</ul></div>` : ''}
+  </section>`;
+}
+const addDaysIso = (d, n) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
 actions.revCsv = () => downloadCsv(`room-revenue-${ui.roomsRep.from}-to-${ui.roomsRep.to}.csv`, [['Date', 'Rooms sold', 'Beds sold', 'Rooms revenue', 'Beds revenue', 'Before GST', 'GST', 'With GST', 'ADR', 'Occupancy %', 'Not invoiced yet', 'Nights rent not known', 'No-show kept'],
   ...ui.roomsRep.byDay.days.map((d) => [d.day, d.roomsSold, d.bedsSold, rupees(d.roomsPaise), rupees(d.bedsPaise), rupees(d.taxablePaise), rupees(d.gstPaise), rupees(d.grossPaise), d.adrPaise == null ? '' : rupees(d.adrPaise), d.occupancyPct ?? '', rupees(d.notInvoicedPaise), d.unknownNights, rupees(d.noShowPaise)])]);
 actions.roomsCsv = () => downloadCsv(`room-invoices-${ui.roomsRep.from}-to-${ui.roomsRep.to}.csv`, [['Invoice', 'Shift day', 'Guest', 'Company', 'GSTIN', 'Room', 'Check-in', 'Check-out', 'Nights', 'GST rate', 'Value', 'CGST', 'SGST', 'Total'],

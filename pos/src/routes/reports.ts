@@ -9,7 +9,7 @@ import { can } from '../permissions';
 import { clock, bizOf, loadBusiness, type Business } from '../util';
 import { billNo, billTaxRows, creditNoteNo, fyOf, type TaxRow } from '../billing';
 import type { AppEnv } from '../types';
-import { occupancy, roomRevenueByDay } from './frontdesk';
+import { occupancy, roomNight, roomRevenueByDay } from './frontdesk';
 import { drawersOfDay } from './drawers';
 import { cancelledReceipts } from './receipt-cancels';
 import { deskAll } from '../rooms';
@@ -485,6 +485,14 @@ reportRoutes.get(`${B}/reports/gstr1`, requireAction('reports.view'), async (c) 
       totalPaise: inv.reduce((t, x) => t + x.total_paise, 0) - cns.reduce((t, x) => t + x.total_paise, 0) };
   }).filter(Boolean);
   return c.json({ month, entities: out, rooms: roomOut });
+});
+
+// One night's rooms and their money (29 Nov 2026): each booking that held a room or bed that night, its rent for the night,
+// and which money paid it (prepaid to the OTA, advance, desk, or not yet). Owner and managers, as every report.
+reportRoutes.get(`${B}/reports/rooms/night`, requireAction('reports.view'), async (c) => {
+  const day = c.req.query('day') ?? '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail(400, 'Pick a night.');
+  return c.json(await roomNight(c.env.DB, bizOf(c), day));
 });
 
 // Room sales for shifts from..to (25 Nov 2026): each room invoice (rent, GST), room credit notes, no-show charges kept,

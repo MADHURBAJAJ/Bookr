@@ -67,80 +67,108 @@ export async function occupancy(db: DB, b: Business, from: string, to: string, t
   return { days, upTo: last, rooms: part(rooms.length, sold.rooms), beds: part(beds.length, sold.beds) };
 }
 
+/** A business's sellable rooms and beds, and the units a stay's room name fills (a dorm's "whole" fills every bed). */
+function unitMap(b: Business) {
+  const secs = roomsOf(b);
+  const rooms = secs.filter((x) => x.kind === 'rooms').flatMap((x) => x.rooms);
+  const beds = secs.filter((x) => x.kind === 'dorms').flatMap((x) => x.rooms);
+  const wholes: Record<string, string[]> = Object.assign({}, ...secs.map((x) => x.wholes));
+  const real = (r: string) => r.replace(/ \((past stay|left room)\)$/, '');
+  const unitsOf = (room: string) => {
+    const w = Object.entries(wholes).find(([k]) => flat(k) === flat(real(room)));
+    return w ? w[1] : [rooms.find((x) => flat(x) === flat(real(room))) ?? beds.find((x) => flat(x) === flat(real(room)))].filter((x): x is string => !!x);
+  };
+  return { secs, rooms, beds, unitsOf };
+}
+
+/**
+ * Rent entries that are really money (29 Nov 2026): before the POS some payments were typed in as minus rent ("PAID 25 NOV",
+ * "recd on 25th cash old pos", "Payment before 26"), and some of those were later undone ("Hand entry reversed…", "Undo rent
+ * off…"). They are payments, not a lower rent: rent leaves them out, and the money they stand for counts as paid.
+ */
+const RENT_PAID = /^(paid|recd|received|payment)\b/i;
+const RENT_PAID_UNDO = /^(hand entry reversed|undo rent off)/i;
+export const isRentMoney = (e: { amount_paise: number; note: string | null }) =>
+  (e.amount_paise < 0 && RENT_PAID.test((e.note ?? '').trim())) || (e.amount_paise > 0 && RENT_PAID_UNDO.test((e.note ?? '').trim()));
+
+interface StayRow { id: string; room: string; guest_name?: string; check_in: string; out: number | null; plan: string | null; group_stay_id: string | null; account_id: string | null; invoiced: number; unknown: number }
+const STAY_COLS = `s.id, s.room, s.guest_name, s.check_in, s.checked_out_at AS out, coalesce(s.check_out_plan, (SELECT max(k.check_out) FROM bookings k WHERE k.stay_id = s.id)) AS plan,
+  s.group_stay_id, (SELECT d.id FROM debtor_accounts d WHERE d.stay_id = s.id) AS account_id, EXISTS (SELECT 1 FROM room_invoices i WHERE i.stay_id = s.id) AS invoiced,
+  EXISTS (SELECT 1 FROM bookings k WHERE k.stay_id = s.id AND k.from_report = 1 AND k.amount_paise IS NULL) AS unknown`;
+const nightsOf = (a: string, z: string) => { const out: string[] = []; for (let d = a; d < z; d = addDays(d, 1)) out.push(d); return out.length ? out : [a]; };
+
+/**
+ * One stay's room rent night by night (with GST, as on the bill): a booking's rent over that booking's own dates, rent typed
+ * by hand over the stay's nights (an "extra night" over the last ones), other rent entries on the day they were added. The
+ * nights the guest stayed: to check-out, or (in house) to the planned day; at least one.
+ */
+async function stayRent(db: DB, b: Business, st: StayRow, today: string) {
+  // A guest who left the room with the bill open (27 Nov 2026) holds it no more from today.
+  const outDay = st.out == null ? (st.room.endsWith(' (left room)') ? today : null) : shiftDayAt(st.out, b.shift_start_hour);
+  const endAll = outDay ?? (st.plan && st.plan > st.check_in ? st.plan : addDays(today > st.check_in ? today : st.check_in, 1));
+  const end = endAll > st.check_in ? endAll : addDays(st.check_in, 1);
+  const stayNights = nightsOf(st.check_in, end);
+  const add = new Map<string, number>();
+  if (!st.account_id || st.group_stay_id) return { outDay, stayNights, add, total: 0 };
+  const spread = (amount: number, nights: string[]) => {
+    const base = Math.trunc(amount / nights.length);
+    nights.forEach((d, i) => add.set(d, (add.get(d) ?? 0) + base + (i === nights.length - 1 ? amount - base * nights.length : 0)));
+  };
+  const entries = (await all<{ amount_paise: number; booking_id: string | null; note: string | null; at: number }>(db,
+    "SELECT amount_paise, booking_id, note, at FROM debtor_entries WHERE account_id = ? AND kind = 'room_rent'", st.account_id)).filter((e) => !isRentMoney(e));
+  const unitsB = await bookingUnits(db, st.id);
+  for (const u of unitsB) {
+    const amt = entries.filter((e) => e.booking_id && u.ids.includes(e.booking_id)).reduce((x, e) => x + e.amount_paise, 0);
+    if (amt) spread(amt, u.bk.check_in && u.bk.check_out ? nightsOf(u.bk.check_in, u.bk.check_out) : stayNights);
+  }
+  const linked = new Set(unitsB.flatMap((u) => u.ids));
+  for (const e of entries.filter((x) => x.booking_id && !linked.has(x.booking_id))) spread(e.amount_paise, stayNights);
+  for (const e of entries.filter((x) => !x.booking_id)) {
+    const n = /(\d+)\s+extra nights?/i.exec(e.note ?? '');
+    if (n && /^(room rent|extra nights)/i.test(e.note ?? '')) spread(e.amount_paise, stayNights.slice(-Math.max(1, Number(n[1]))));
+    else if (/^(room rent|extra nights)/i.test(e.note ?? '')) spread(e.amount_paise, stayNights);
+    else { const d = shiftDayAt(e.at, b.shift_start_hour); spread(e.amount_paise, [d < st.check_in ? st.check_in : d]); }
+  }
+  return { outDay, stayNights, add, total: entries.reduce((x, e) => x + e.amount_paise, 0) };
+}
+
 /**
  * Room revenue earned night by night (25 Nov 2026): each stay's room rent spread equally over its nights, counted on each
  * night the guest stayed (in-house guests up to today), never advances or payments. A booking's rent over that booking's
  * own dates (an extension is a second booking); rent typed by hand over the stay's nights (an "extra night" over the last
  * ones); other charges and discounts on the day they were added. GST taken out at each stay's rate. No-show charges kept
  * count on the day they were kept. Nights of a stay from before the POS with no known rent are counted apart.
+ * Payments typed in as minus rent before the POS are payments, not less rent (29 Nov 2026).
  */
 export async function roomRevenueByDay(db: DB, b: Business, from: string, to: string, t = now()) {
   const today = clock(b, t).shiftDay;
   const last = to < today ? to : today;
   const days: string[] = [];
   for (let d = from; d <= last && days.length < 93; d = addDays(d, 1)) days.push(d);
-  const secs = roomsOf(b);
-  const rooms = secs.filter((x) => x.kind === 'rooms').flatMap((x) => x.rooms);
-  const beds = secs.filter((x) => x.kind === 'dorms').flatMap((x) => x.rooms);
-  const wholes: Record<string, string[]> = Object.assign({}, ...secs.map((x) => x.wholes));
+  const { rooms, beds, unitsOf } = unitMap(b);
   const startOf = (d: string) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10), b.shift_start_hour) - 19_800_000;
-  const real = (r: string) => r.replace(/ \((past stay|left room)\)$/, '');
-  const unitsOf = (room: string) => {
-    const w = Object.entries(wholes).find(([k]) => flat(k) === flat(real(room)));
-    return w ? w[1] : [rooms.find((x) => flat(x) === flat(real(room))) ?? beds.find((x) => flat(x) === flat(real(room)))].filter((x): x is string => !!x);
-  };
   const row = Object.fromEntries(days.map((d) => [d, { day: d, roomsSold: new Set<string>(), bedsSold: new Set<string>(), roomsPaise: 0, bedsPaise: 0, taxablePaise: 0,
     notInvoicedPaise: 0, unknownNights: 0, noShowPaise: 0 }]));
   const ent = await one<{ gst_registered: number }>(db, 'SELECT gst_registered FROM billing_entities WHERE business_id = ? AND active = 1 ORDER BY is_default DESC, created_at LIMIT 1', b.id);
-  const stays = days.length ? await all<{ id: string; room: string; check_in: string; out: number | null; plan: string | null; group_stay_id: string | null; account_id: string | null;
-    invoiced: number; unknown: number }>(db, `SELECT s.id, s.room, s.check_in, s.checked_out_at AS out, coalesce(s.check_out_plan, (SELECT max(k.check_out) FROM bookings k WHERE k.stay_id = s.id)) AS plan,
-      s.group_stay_id, (SELECT d.id FROM debtor_accounts d WHERE d.stay_id = s.id) AS account_id, EXISTS (SELECT 1 FROM room_invoices i WHERE i.stay_id = s.id) AS invoiced,
-      EXISTS (SELECT 1 FROM bookings k WHERE k.stay_id = s.id AND k.from_report = 1 AND k.amount_paise IS NULL) AS unknown
-    FROM stays s WHERE s.business_id = ? AND s.check_in <= ? AND (s.checked_out_at IS NULL OR s.checked_out_at >= ?)`, b.id, last, startOf(from)) : [];
+  const stays = days.length ? await all<StayRow>(db, `SELECT ${STAY_COLS} FROM stays s WHERE s.business_id = ? AND s.check_in <= ? AND (s.checked_out_at IS NULL OR s.checked_out_at >= ?)`,
+    b.id, last, startOf(from)) : [];
   const members = new Map<string, number>();
   for (const st of stays) if (st.group_stay_id) members.set(st.group_stay_id, (members.get(st.group_stay_id) ?? 0) + 1);
   for (const st of stays) {
     const units = unitsOf(st.room);
-    // A guest who left the room with the bill open (27 Nov 2026) holds it no more from today.
-    const outDay = st.out == null ? (st.room.endsWith(' (left room)') ? today : null) : shiftDayAt(st.out, b.shift_start_hour);
-    // The nights the stay covers: to check-out, or (in house) to the planned day; at least one.
-    const endAll = outDay ?? (st.plan && st.plan > st.check_in ? st.plan : addDays(today > st.check_in ? today : st.check_in, 1));
-    const end = endAll > st.check_in ? endAll : addDays(st.check_in, 1);
-    const nightsOf = (a: string, z: string) => { const out: string[] = []; for (let d = a; d < z; d = addDays(d, 1)) out.push(d); return out.length ? out : [a]; };
-    const stayNights = nightsOf(st.check_in, end);
-    for (const d of stayNights) if (row[d]) for (const u of units) (rooms.includes(u) ? row[d].roomsSold : row[d].bedsSold).add(`${u}`);
+    const r = await stayRent(db, b, st, today);
+    for (const d of r.stayNights) if (row[d]) for (const u of units) (rooms.includes(u) ? row[d].roomsSold : row[d].bedsSold).add(`${u}`);
     if (st.group_stay_id || !st.account_id) continue;   // a group's other beds: the rent is on its first room's bill
     const isBed = units.length > 0 && units.every((u) => !rooms.includes(u));
-    const add = new Map<string, number>();
-    const spread = (amount: number, nights: string[]) => {
-      const base = Math.trunc(amount / nights.length);
-      nights.forEach((d, i) => add.set(d, (add.get(d) ?? 0) + base + (i === nights.length - 1 ? amount - base * nights.length : 0)));
-    };
-    const entries = await all<{ amount_paise: number; booking_id: string | null; note: string | null; at: number }>(db,
-      "SELECT amount_paise, booking_id, note, at FROM debtor_entries WHERE account_id = ? AND kind = 'room_rent'", st.account_id);
-    const unitsB = await bookingUnits(db, st.id);
-    for (const u of unitsB) {
-      const amt = entries.filter((e) => e.booking_id && u.ids.includes(e.booking_id)).reduce((x, e) => x + e.amount_paise, 0);
-      if (amt) spread(amt, u.bk.check_in && u.bk.check_out ? nightsOf(u.bk.check_in, u.bk.check_out) : stayNights);
-    }
-    const linked = new Set(unitsB.flatMap((u) => u.ids));
-    for (const e of entries.filter((x) => x.booking_id && !linked.has(x.booking_id))) spread(e.amount_paise, stayNights);
-    for (const e of entries.filter((x) => !x.booking_id)) {
-      const n = /(\d+)\s+extra nights?/i.exec(e.note ?? '');
-      if (n && /^(room rent|extra nights)/i.test(e.note ?? '')) spread(e.amount_paise, stayNights.slice(-Math.max(1, Number(n[1]))));
-      else if (/^(room rent|extra nights)/i.test(e.note ?? '')) spread(e.amount_paise, stayNights);
-      else { const d = shiftDayAt(e.at, b.shift_start_hour); spread(e.amount_paise, [d < st.check_in ? st.check_in : d]); }
-    }
-    const total = entries.reduce((x, e) => x + e.amount_paise, 0);
     const roomsInStay = 1 + (members.get(st.id) ?? 0);
-    const bp = roomTax(Math.max(0, total), Math.round(Math.max(0, total) / stayNights.length / roomsInStay), ent?.gst_registered === 1).bp;
-    if (st.unknown && total <= 0) for (const d of stayNights) if (row[d]) row[d].unknownNights += roomsInStay;
-    for (const [d, amt] of add) {
-      const r = row[d];
-      if (!r) continue;
-      if (isBed) r.bedsPaise += amt; else r.roomsPaise += amt;
-      r.taxablePaise += Math.round((amt * 10_000) / (10_000 + bp));
-      if (!st.invoiced) r.notInvoicedPaise += amt;
+    const bp = roomTax(Math.max(0, r.total), Math.round(Math.max(0, r.total) / r.stayNights.length / roomsInStay), ent?.gst_registered === 1).bp;
+    if (st.unknown && r.total <= 0) for (const d of r.stayNights) if (row[d]) row[d].unknownNights += roomsInStay;
+    for (const [d, amt] of r.add) {
+      const x = row[d];
+      if (!x) continue;
+      if (isBed) x.bedsPaise += amt; else x.roomsPaise += amt;
+      x.taxablePaise += Math.round((amt * 10_000) / (10_000 + bp));
+      if (!st.invoiced) x.notInvoicedPaise += amt;
     }
   }
   // No-show charges kept, on the day they were kept.
@@ -158,6 +186,128 @@ export async function roomRevenueByDay(db: DB, b: Business, from: string, to: st
   const sum = (k: keyof (typeof out)[number]) => out.reduce((x, r) => x + (Number(r[k]) || 0), 0);
   return { from, to, upTo: last, days: out, totals: { roomsSold: sum('roomsSold'), bedsSold: sum('bedsSold'), roomsPaise: sum('roomsPaise'), bedsPaise: sum('bedsPaise'),
     grossPaise: sum('grossPaise'), taxablePaise: sum('taxablePaise'), gstPaise: sum('gstPaise'), notInvoicedPaise: sum('notInvoicedPaise'), unknownNights: sum('unknownNights'), noShowPaise: sum('noShowPaise') } };
+}
+
+/** Where a booking came from, as people say it (29 Nov 2026): Djubo's channel first, else the mail's; none: a walk-in. */
+function viaName(channel: string | null | undefined, source: string | null | undefined) {
+  const c = (channel ?? '').trim();
+  if (/make\s*my\s*trip|\bmmt\b/i.test(c)) return 'MakeMyTrip';
+  if (/goibibo/i.test(c)) return 'Goibibo';
+  if (/cleartrip/i.test(c)) return 'Cleartrip';
+  if (/hostel\s*world/i.test(c)) return 'Hostelworld';
+  if (/booking\.com|booker/i.test(c)) return 'Booking.com';
+  if (/agoda/i.test(c)) return 'Agoda';
+  if (/^direct$/i.test(c)) return 'Direct';
+  if (c) return c.toLowerCase().replace(/\b\w/g, (x) => x.toUpperCase());
+  return source === 'mmt' ? 'MakeMyTrip' : source ? 'Direct' : 'Walk-in';
+}
+const MODE_NAME: Record<string, string> = { cash: 'cash', upi: 'UPI', card: 'card', bank: 'bank transfer' };
+/** Below this a night's rent per room or bed is a stand-in (₹1 in Djubo), not the real rent (29 Nov 2026). */
+const RENT_FLOOR_PAISE = 10_000;
+/** Gaps smaller than this (₹5) are rounding, not money owed (29 Nov 2026). */
+const ROUNDING_PAISE = 500;
+
+export interface NightMoney { kind: 'ota' | 'adv' | 'desk' | 'moved'; paise: number; label: string; at: number | null }
+/**
+ * The money on a stay's bill that can pay rent (29 Nov 2026), in the order it came: prepaid to the OTA and advances to the
+ * booking team (before arrival), then money taken at the desk by time (receipts, advances at the hotel, and payments typed
+ * in as minus rent before the POS), then balances moved to another bill. Deposits are not rent. A cancelled receipt and a
+ * refund take their money back (a refund from the newest). Food and other charges are left to whatever is over once the
+ * rent is paid.
+ */
+async function stayMoney(db: DB, accountId: string): Promise<NightMoney[]> {
+  const rows = await all<{ kind: string; amount_paise: number; note: string | null; at: number; mode: string | null; receipt_no: string | null }>(db,
+    `SELECT e.kind, e.amount_paise, e.note, e.at, p.mode, st.receipt_no FROM debtor_entries e LEFT JOIN payments p ON p.id = e.payment_id
+      LEFT JOIN settlements st ON st.id = p.settlement_id WHERE e.account_id = ? ORDER BY e.at, e.rowid`, accountId);
+  const ota = new Map<string, number>(); let adv = 0;
+  const desk: (NightMoney & { no: string | null; pre: boolean })[] = [];
+  const moved: NightMoney[] = [];
+  const takeBack = (paise: number, pick: (x: (typeof desk)[number]) => boolean) => {
+    let left = paise;
+    for (let i = desk.length - 1; i >= 0 && left > 0; i--) { const x = desk[i]; if (!pick(x)) continue; const k = Math.min(x.paise, left); x.paise -= k; left -= k; }
+    return left;
+  };
+  for (const e of rows) {
+    const note = (e.note ?? '').trim();
+    if (e.kind === 'prepaid') {
+      const o = /^paid to (.+)$/i.exec(note);
+      if (o && e.amount_paise < 0) ota.set(o[1], (ota.get(o[1]) ?? 0) - e.amount_paise);
+      else adv -= e.amount_paise;
+    } else if (e.kind === 'receipt' || e.kind === 'advance') {
+      if (e.amount_paise < 0) desk.push({ kind: 'desk', paise: -e.amount_paise, label: `Desk${e.mode ? ` · ${MODE_NAME[e.mode] ?? e.mode}` : ''}${e.receipt_no ? ` · ${e.receipt_no}` : ''}`, at: e.at, no: e.receipt_no, pre: false });
+      else { const left = e.receipt_no ? takeBack(e.amount_paise, (x) => x.no === e.receipt_no) : e.amount_paise; takeBack(left, () => true); }
+    } else if (e.kind === 'refund' && e.amount_paise > 0) takeBack(e.amount_paise, () => true);
+    else if (e.kind === 'room_rent' && isRentMoney(e)) {
+      if (e.amount_paise < 0) desk.push({ kind: 'desk', paise: -e.amount_paise, label: `Paid before the POS (${note})`, at: null, no: null, pre: true });
+      else { const left = takeBack(e.amount_paise, (x) => x.pre && x.paise === e.amount_paise); takeBack(left, (x) => x.pre); }
+    } else if (e.kind === 'transfer' && e.amount_paise < 0 && !/credit note/i.test(note)) {
+      moved.push({ kind: 'moved', paise: -e.amount_paise, label: note || 'Moved to another bill', at: e.at });
+    }
+  }
+  return [
+    ...[...ota].filter(([, v]) => v > 0).map(([name, v]): NightMoney => ({ kind: 'ota', paise: v, label: `Prepaid to ${viaName(name, null)}`, at: null })),
+    ...(adv > 0 ? [{ kind: 'adv' as const, paise: adv, label: 'Advance before arrival (booking team)', at: null }] : []),
+    ...desk.filter((x) => x.paise > 0).map(({ kind, paise, label, at }) => ({ kind, paise, label, at })),
+    ...moved,
+  ];
+}
+
+/**
+ * One night's rooms and their money (29 Nov 2026), for Reports › Rooms: every booking that held a room or bed that night
+ * (or had paid for it and left early), its rent for the night, and which money paid it. Money pays a stay's nights in order:
+ * the first money the first nights. Rent per room or bed below ₹100 is "not known"; gaps under ₹5 are rounding.
+ */
+export async function roomNight(db: DB, b: Business, day: string, t = now()) {
+  const today = clock(b, t).shiftDay;
+  const { secs, rooms, unitsOf } = unitMap(b);
+  const startOf = (d: string) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10), b.shift_start_hour) - 19_800_000;
+  const layout = secs.map((x) => ({ name: x.name, kind: x.kind, units: x.rooms }));
+  if (day > today) return { day, today, layout, bookings: [] };
+  const stays = await all<StayRow>(db, `SELECT ${STAY_COLS} FROM stays s WHERE s.business_id = ? AND s.check_in <= ? AND (s.checked_out_at IS NULL OR s.checked_out_at >= ?)`,
+    b.id, day, startOf(day));
+  const bookings = [];
+  for (const st of stays.filter((x) => !x.group_stay_id)) {
+    const r = await stayRent(db, b, st, today);
+    const nightPaise = r.add.get(day) ?? 0;
+    const slept = r.stayNights.includes(day);
+    if (!slept && nightPaise <= 0) continue;
+    const memberStays = stays.filter((m) => m.group_stay_id === st.id);
+    const units: { name: string; bed: boolean; slept: boolean }[] = [];
+    for (const m of [st, ...memberStays]) {
+      const mSlept = m === st ? slept : (await stayRent(db, b, m, today)).stayNights.includes(day);
+      for (const u of unitsOf(m.room)) if (!units.some((x) => x.name === u)) units.push({ name: u, bed: !rooms.includes(u), slept: mSlept });
+    }
+    if (!units.length) units.push({ name: st.room, bed: false, slept });
+    const bks = await bookingUnits(db, st.id);
+    const via = bks.length ? viaName(bks.find((x) => x.bk.source === 'djubo')?.bk.channel ?? bks[0].bk.channel, bks[0].bk.source) : 'Walk-in';
+    const bookedAt = (await one<{ a: string | null }>(db, 'SELECT min(booked_at) AS a FROM bookings WHERE stay_id = ?', st.id))?.a ?? null;
+    const money = st.account_id ? await stayMoney(db, st.account_id) : [];
+    // The nights' rent in order, and where this night sits in it; money covers the nights in the order it came.
+    const nights = [...r.add].filter(([, v]) => v > 0).sort(([a], [z]) => a.localeCompare(z));
+    let pos = 0, start = 0;
+    for (const [d, v] of nights) { if (d === day) { start = pos; break; } pos += v; }
+    const end = start + Math.max(0, nightPaise);
+    const covered: NightMoney[] = [];
+    let at = 0;
+    for (const m of money) {
+      const take = Math.min(at + m.paise, end) - Math.max(at, start);
+      if (take > 0) covered.push({ ...m, paise: take });
+      at += m.paise;
+    }
+    const rentAll = nights.reduce((x, [, v]) => x + v, 0);
+    const paidAll = money.reduce((x, m) => x + m.paise, 0);
+    const unknown = nightPaise / units.length < RENT_FLOOR_PAISE;
+    const leftPaise = unknown ? 0 : Math.max(0, nightPaise - covered.reduce((x, m) => x + m.paise, 0));
+    const stayLeft = Math.max(0, rentAll - paidAll);
+    bookings.push({
+      stayId: st.id, guest: st.guest_name ?? '', via, bookedAt, checkIn: st.check_in, nightNo: r.stayNights.indexOf(day) + 1 || null, nights: r.stayNights.length,
+      lastNight: r.stayNights[r.stayNights.length - 1], units, nightPaise, rentPaise: rentAll, covered: unknown ? [] : covered,
+      leftPaise: leftPaise < ROUNDING_PAISE ? 0 : leftPaise, stayLeftPaise: stayLeft < ROUNDING_PAISE ? 0 : stayLeft, unknown,
+      leftEarly: !slept && r.outDay != null ? st.out : null,
+    });
+  }
+  bookings.sort((a, z) => a.units[0].name.localeCompare(z.units[0].name, 'en', { numeric: true }));
+  return { day, today, layout, bookings };
 }
 
 export interface Bar { room: string; from: string; to: string; kind: 'occ' | 'arr' | 'hold' | 'pos' | 'ooo'; label: string; ref: { type: string; id: string };

@@ -1283,3 +1283,16 @@ body.st-on .sv { padding-bottom: 110px; }
 .ca-asof { font-size: 12px; color: var(--quiet); padding: 6px 2px 0; }
 .ca-sold { color: var(--warn); font-weight: 650; }
 .kr-items { min-width: 160px; } .kr-items div { white-space: nowrap; }
+
+/* Reports › Rooms: one night's rooms and how each was paid (29 Nov 2026). */
+.rn { display: grid; gap: 12px; }
+.rn-bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--rule); }
+.rn-bar span { display: block; height: 100%; }
+.rn-bar .ota { background: var(--stay); } .rn-bar .adv { background: var(--tab); } .rn-bar .desk { background: var(--go); } .rn-bar .moved { background: var(--quiet); } .rn-bar .due { background: var(--bad); }
+.rn-pay { display: grid; gap: 4px; } .rn-pay.row { display: flex; flex-wrap: wrap; gap: 4px; }
+.rn-pill { display: inline-flex; gap: 6px; align-items: baseline; border-radius: 6px; padding: 2px 8px; font-size: 12.5px; width: fit-content; max-width: 100%; }
+.rn-pill b { font-variant-numeric: tabular-nums; } .rn-pill span { color: var(--ink); opacity: .85; }
+.rn-pill.ota { background: var(--stay-tint); color: var(--stay); } .rn-pill.adv { background: var(--tab-tint); color: var(--tab); } .rn-pill.desk { background: var(--go-tint); color: var(--go); }
+.rn-pill.moved { background: var(--rule); color: var(--quiet); } .rn-pill.due { background: var(--bad-tint); color: var(--bad); } .rn-pill.unk { background: var(--warn-tint); color: var(--warn); }
+tr.rn-sec td { background: var(--rule); } tr.rn-empty td { color: var(--quiet); padding-top: 4px; padding-bottom: 4px; }
+tr.rr-on td { background: var(--pri-tint); }
