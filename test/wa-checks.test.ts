@@ -154,6 +154,29 @@ describe('ticks and questions', () => {
     expect((await checks()).map((c) => [c.scenario, c.note])).toEqual(expect.arrayContaining([[24, 'UPI ₹2,350 matched to 2 bills: C261128008 + C261128009']]));
   });
 
+  it('proof with no POS bill (29 Nov 2026): asks about a card slip and a bill photo the POS lacks; a cash bill needs no note', async () => {
+    await settled('C261128020', 469, at(13, 11), [['cash', 469]]);
+    const card = await add({ kind: 'card', amount: 1975, sent: at(12, 54) });
+    const photo = await add({ kind: 'bill', amount: 700, billNo: '26112532', sent: at(15, 45) });
+    await checkShift(env.DB, bid, DAY, at(16, 10));
+    expect((await outbox()).filter((x) => x.kind === 'message').map((x) => [x.text, x.quote_id])).toEqual([
+      ['{poster} Card slip ₹1,975, 12:54 pm: ye kis bill ka hai? POS mein nahi mila. Reply: bill number.', card.msg],
+      ['{poster} Bill 26112532 · ₹700: POS mein nahi mila. Reply: POS ka bill number.', photo.msg]]);
+    expect((await checks()).some((c) => c.bill_no === 'C261128020')).toBe(false);
+  });
+
+  it('a receipt photo with the amount of a receipt of the hour that has no proof is listed to match, not asked', async () => {
+    const msg = crypto.randomUUID();
+    await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at) VALUES (${msg}, ${bid}, 'receipt', '{}', 'stored', ${Date.now()})`;
+    await sql`INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise, payment_total_paise, debtor_name, paid_at, shift_day)
+      VALUES ('l-rc1', ${bid}, ${msg}, NULL, 'pay-rc1', 'receipt', 'cash', 960000, 960000, 'Room 204 (test)', ${at(13, 39)}, ${DAY})`;
+    await add({ kind: 'bill', amount: 9600, billNo: 'RCPT/26-27/0048', sent: at(13, 42) });
+    await checkShift(env.DB, bid, DAY, at(14, 10));
+    expect((await outbox()).filter((x) => x.kind === 'message')).toEqual([]);
+    expect((await checks()).map((c) => [c.scenario, c.note, c.state])).toEqual([
+      [11, 'Bill photo RCPT/26-27/0048 ₹9,600 at 1:42 pm looks like the receipt at 1:39 pm', 'open']]);
+  });
+
   it('mode differs, failed payment, same UTR posted again, unreadable photo', async () => {
     await settled('C261128014', 860, at(22, 0), [['cash', 860]]);
     const upi = await add({ kind: 'upi', amount: 860, sent: at(22, 2), caption: 'C261128014', utr: '612345678212' });

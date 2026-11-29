@@ -57,6 +57,9 @@ export const MSG = {
   unreadable: () => `${POSTER}Ye screenshot padha nahi ja raha. Saaf screenshot bhejo.`,
   whichBill: (p: number, at: number, many: boolean) =>
     many ? `${POSTER}UPI ${rs(p)}, ${clock(at)}: ye kin bills ka hai? Reply: bill numbers.` : `${POSTER}UPI ${rs(p)}, ${clock(at)}: ye kis bill ka hai? Reply: bill number.`,
+  whichCard: (p: number | null, at: number) => `${POSTER}Card slip${p ? ` ${rs(p)}` : ''}, ${clock(at)}: ye kis bill ka hai? POS mein nahi mila. Reply: bill number.`,
+  notInPos: (no: string | null, p: number | null) =>
+    `${POSTER}${no ? `Bill ${no}` : 'Ye bill'}${p ? ` · ${rs(p)}` : ''}: POS mein nahi mila. Reply: POS ka bill number.`,
   mode: (bill: string, pos: string, photo: string, p: number | null, options: string) =>
     `${POSTER}Bill ${bill}: POS mein ${pos} hai, par ${photo === 'cash' ? `photo pe cash${p ? ` ${rs(p)}` : ''} likha hai` : `ye photo${p ? ` ${rs(p)} ka` : ''} ${photo === 'upi' ? 'UPI' : 'card slip'} hai`}. Sahi kya hai? Reply: ${options}.`,
   cancelled: (bill: string, p: number, at: number) => `Bill ${bill} · ${rs(p)} ${clock(at)} pe cancel hua. Reply: reason.`,
@@ -192,8 +195,25 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
   const waitingUpi = list.rows.filter((r) => r.state === 'settled' && r.issues.some((x) => x.type === 'missing' && x.mode === 'upi'));
   const coveredBy = new Map<string, string>();
   for (const x of list.extras) {
-    if (x.kind !== 'upi' || !x.amountPaise) continue;
     const item = byId.get(x.itemIds[0])!;
+    if (!item) continue;
+    // A card slip, or a bill photo the POS does not have (owner, 29 Nov 2026): asked in the group too. A bill photo whose
+    // amount is a POS bill or receipt of the hour with no proof is left for the accountant to match, not asked.
+    if (x.kind !== 'upi' || !x.amountPaise) {
+      if (bad.has(item.id) || !recent(x.sentAt) || t - x.sentAt < ASK_AFTER) continue;
+      const photoNo = item.kind === 'bill' ? item.billNo ?? null : null;
+      const fit = x.kind === 'bill' && x.amountPaise ? list.rows.find((r) => r.state === 'settled' && !r.proof.length && r.totalPaise === x.amountPaise
+        && Math.abs(settledAt(bills.find((y) => y.key === r.key)!) - x.sentAt) <= 60 * MIN) : undefined;
+      if (fit) {
+        checks.push({ topic: `photo:${item.id}`, scenario: 11, billNo: fit.billNo, itemId: item.id, diffPaise: null,
+          note: `Bill photo${photoNo ? ` ${photoNo}` : ''} ${rs(x.amountPaise!)} at ${clock(x.sentAt)} looks like ${fit.billNo ?? `the receipt at ${clock(fit.at)}`}`, flag: false });
+        continue;
+      }
+      checks.push({ topic: `which:${item.id}`, scenario: 11, billNo: null, itemId: item.id, diffPaise: null,
+        note: `${x.kind === 'card' ? 'Card slip' : `Bill photo${photoNo ? ` ${photoNo}` : ''}`}${x.amountPaise ? ` ${rs(x.amountPaise)}` : ''} at ${clock(x.sentAt)}: not in the POS`, flag: false,
+        ask: { text: x.kind === 'card' ? MSG.whichCard(x.amountPaise, item.docAt ?? x.sentAt) : MSG.notInPos(photoNo, x.amountPaise), quote: item.messageId, groupId: item.groupId } });
+      continue;
+    }
     const near = waitingUpi.filter((r) => { const b = bills.find((y) => y.key === r.key)!; return Math.abs(settledAt(b) - x.sentAt) <= 60 * MIN && !coveredBy.has(r.key); });
     const upiOf = (r: ProofRow) => r.modes.find((m) => m.mode === 'upi')?.amountPaise ?? 0;
     const fits: ProofRow[][] = [];
@@ -333,7 +353,7 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
   const fine: string[] = [];
   for (const r of list.rows) {
     if (r.status === 'matched' || coveredBy.has(r.key)) fine.push(`amount:${r.key}:upi`, `amount:${r.key}:card`, `amount:${r.key}:cash`, `mode:${r.key}`, `missing:${r.key}:upi`, `missing:${r.key}:card`);
-    for (const e of r.proof) fine.push(`which:${e.itemId}`);
+    for (const e of r.proof) fine.push(`which:${e.itemId}`, `photo:${e.itemId}`);
   }
   return { reacts: [...reacts].map(([messageId, groupId]) => ({ messageId, groupId })), checks, fine };
 }
@@ -555,14 +575,35 @@ export async function postGroupIds(db: DB): Promise<string[]> {
 // ----- the accountant's list
 
 export async function checksList(db: DB, bid: string, day: string) {
-  const rows = await all<{ id: string; scenario: number; bill_no: string | null; note: string; flag: number; state: string; asked_at: number | null; reminded_at: number | null;
-    answer_text: string | null; answer_json: string | null; answer_by: string | null; answered_at: number | null; closed_at: number | null; created_at: number; text: string | null }>(db,
-    `SELECT c.id, c.scenario, c.bill_no, c.note, c.flag, c.state, c.asked_at, c.reminded_at, c.answer_text, c.answer_json, c.answer_by, c.answered_at, c.closed_at, c.created_at,
+  const rows = await all<{ id: string; scenario: number; topic: string; bill_no: string | null; note: string; flag: number; state: string; diff_paise: number | null; asked_at: number | null; reminded_at: number | null;
+    answer_text: string | null; answer_json: string | null; answer_by: string | null; answered_at: number | null; closed_at: number | null; closed_by_name: string | null; created_at: number;
+    text: string | null; item_id: string | null; sender: string | null; sent_at: number | null }>(db,
+    `SELECT c.id, c.scenario, c.topic, c.bill_no, c.note, c.flag, c.state, c.diff_paise, c.asked_at, c.reminded_at, c.answer_text, c.answer_json, c.answer_by, c.answered_at, c.closed_at,
+       u.name AS closed_by_name, c.created_at, c.item_id, coalesce(i.sender_name, i.sender_number) AS sender, i.sent_at,
        (SELECT o.text FROM wa_outbox o WHERE o.check_id = c.id AND o.kind = 'message' ORDER BY o.created_at LIMIT 1) AS text
-     FROM wa_checks c WHERE c.business_id = ? AND c.shift_day = ? ORDER BY c.state = 'closed', c.flag DESC, c.created_at`, bid, day);
-  return rows.map((r) => ({ id: r.id, scenario: r.scenario, billNo: r.bill_no, note: r.note, flag: !!r.flag, state: r.state, askedAt: r.asked_at, remindedAt: r.reminded_at,
+     FROM wa_checks c LEFT JOIN wa_items i ON i.id = c.item_id LEFT JOIN users u ON u.id = c.closed_by
+     WHERE c.business_id = ? AND c.shift_day = ? ORDER BY c.state = 'closed', c.flag DESC, c.created_at`, bid, day);
+  return rows.map((r) => ({ id: r.id, scenario: r.scenario, kind: r.topic.split(':')[0], billNo: r.bill_no, note: r.note, flag: !!r.flag, state: r.state, diffPaise: r.diff_paise,
+    askedAt: r.asked_at, remindedAt: r.reminded_at, itemId: r.item_id, sender: r.sender, sentAt: r.sent_at,
     message: r.text?.replace(POSTER, '@') ?? null, answer: r.answer_json ? answerLine(JSON.parse(r.answer_json) as Answer, r.answer_by) : null, answerText: r.answer_text,
-    answeredAt: r.answered_at, closedAt: r.closed_at, createdAt: r.created_at }));
+    answeredAt: r.answered_at, closedAt: r.closed_at, closedBy: r.closed_by_name, createdAt: r.created_at }));
+}
+
+/** The figures at the top of the list: photos ticked in the shift, and paid bills that need no proof (room, credit, cash...). */
+export async function checksCounts(db: DB, bid: string, day: string) {
+  const [from, to] = shiftWindow(day, START_HOUR);
+  const ticked = (await one<{ n: number }>(db,
+    `SELECT count(*) AS n FROM wa_outbox o JOIN wa_items i ON i.wa_message_id = o.react_to_id
+     WHERE o.business_id = ? AND o.kind = 'react' AND o.status IN ('queued', 'sent') AND i.sent_at >= ? AND i.sent_at < ?`, bid, from, to))?.n ?? 0;
+  const bills = await loadShiftBills(db, bid, day);
+  const noProof = bills.filter((b) => b.tenders.length && b.tenders.every((x) => x.mode !== 'upi' && x.mode !== 'card')).length;
+  return { ticked, noProof };
+}
+
+/** The accountant has seen the shift's small differences (up to ₹50, already ticked). */
+export async function noteSmall(db: DB, bid: string, day: string, user: string, t = now()) {
+  const r = await stmt(db, `UPDATE wa_checks SET closed_by = ?, updated_at = ? WHERE business_id = ? AND shift_day = ? AND topic LIKE 'small:%' AND closed_by IS NULL`, user, t, bid, day).run();
+  return r.meta.changes;
 }
 
 export async function closeCheck(db: DB, bid: string, id: string, user: string, t = now()) {

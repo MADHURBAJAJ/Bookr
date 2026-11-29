@@ -44,7 +44,7 @@ describe('the payment proof list', () => {
     const r = await proofList(env as any, bid, a.shiftDay, 8, toBookr) as any;
     expect(r.error).toBeUndefined();
     expect(r.rows.map((x: any) => [x.billNo, x.status, x.missing])).toEqual([
-      [a.billNo, 'matched', []], [b.billNo, 'missing', ['No cash note']], [c.billNo, 'waiting', []]]);
+      [a.billNo, 'matched', []], [b.billNo, 'not_needed', []], [c.billNo, 'waiting', []]]);
     expect(r.extras.map((e: any) => e.what)).toEqual(['UPI ₹555, no POS bill']);
 
     // Bookr down: the bills still show, with why.

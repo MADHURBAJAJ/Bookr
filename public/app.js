@@ -252,6 +252,8 @@ const NAV = [
   { key: 'days', label: 'Days', needs: 'bank.link', group: 'Daily work', badge: 'days', when: (b) => !b.cashBooks },
   // WhatsApp inbox (approved 24 Nov 2026): guest payment photos and bills from the WhatsApp groups.
   { key: 'whatsapp', label: 'WhatsApp', needs: 'wa.review', group: 'Daily work', when: (b) => !b.cashBooks },
+  // Payment checks (approved 29 Nov 2026): what Bookr ticked and asked in the Guest payment group, for the accountant.
+  { key: 'paychecks', label: 'Payment checks', needs: 'wa.review', group: 'Daily work', when: (b) => !b.cashBooks },
   // Restaurant POS (approved 14 Nov 2026): its bills, receipts and shift closes, and Connect POS.
   { key: 'pos', label: 'POS', needs: 'sales.view', group: 'Daily work', when: (b) => !b.cashBooks },
   { key: 'reports', label: 'Reports', needs: 'reports.view', group: 'Books', screens: ['reports', 'funds', 'pending', 'statement', 'bills'] },
@@ -10699,6 +10701,93 @@ async function whatsappView(biz, query) {
   }));
 }
 
+/**
+ * Payment checks (approved 29 Nov 2026, mock with the 28 Nov shift). Bookr checks each POS bill against the proof in the
+ * Guest payment group, puts ✅ on what matches and asks staff in the group about the rest (src/waChecks.ts). Here the
+ * accountant sees, for one shift: what still waits for staff, what staff replied, proof the POS does not have, the
+ * small differences already ticked, and bills paid together. Done closes a check; nothing is booked from this page.
+ */
+const pcOpen = new Set();
+async function payChecksView(biz, dayArg) {
+  const nowShift = new Date(Date.now() + IST_MS - 8 * 3600e3).toISOString().slice(0, 10);
+  const day = dayArg ?? nowShift;
+  const d = await api('GET', `/businesses/${biz.id}/wa/checks?day=${day}`);
+  const C = d.checks;
+  const R = (p) => `₹${rs(p)}`;
+  const MISSING = [4, 5, 19, 23];
+  const chip = (c) => {
+    const k = c.kind, x = c.diffPaise;
+    if (k === 'amount') return x < 0 ? html`<span class="chip bad">Short ${R(-x)}</span>` : html`<span class="chip wait">Extra ${R(x)}</span>`;
+    if (k === 'missing') return html`<span class="chip bad">${c.scenario === 19 ? 'No card slip' : 'No proof'}</span>`;
+    if (k === 'photo') return html`<span class="chip info">Bill photo found</span>`;
+    const w = { mode: ['wait', 'Mode?'], old: ['wait', 'Old screenshot'], which: ['wait', 'Which bill?'], failed: ['bad', 'Failed payment'], sameutr: ['bad', 'Same UTR'],
+      unreadable: ['wait', "Can't read"], void: ['bad', 'Cancelled'], altered: ['bad', 'Changed after print'], reprint: ['mute', 'Reprint'], shiftshort: ['bad', 'Shift short'],
+      together: ['ok', 'Together'], small: ['ok', 'Within ₹50'] }[k] ?? ['mute', 'Check'];
+    return html`<span class="chip ${w[0]}">${w[1]}</span>`;
+  };
+  const when2 = (c) => [c.sender && c.sentAt ? `${c.sender} ${timeOf(c.sentAt)}` : '', c.askedAt ? `asked ${timeOf(c.askedAt)}` : '', c.remindedAt ? `reminded ${timeOf(c.remindedAt)}` : '']
+    .filter(Boolean).join(' · ');
+  const photo = (id) => html`<a class="btn plain wa-b" href="/api/businesses/${biz.id}/wa/items/${id}/file" target="_blank" rel="noopener">See photo</a>`;
+  const tile = ({ key, no, chips, line, ids, main, items = [], msg }) => html`<div class="pc-t" data-pc="${key}">
+    <div class="r1"><span class="mono">${no}</span>${chips}<span class="sp">${main ? html`<button type="button" class="btn plain wa-b" data-pcclose="${ids.join(',')}">${main}</button>` : ''}
+      ${items.length || msg ? html`<button type="button" class="btn plain wa-b" data-pcmore="${key}" aria-label="More">⋯</button>` : ''}</span></div>
+    <div class="r2">${line}</div>
+    ${pcOpen.has(key) ? html`<div class="more">${items.map(photo)}${msg ? html`<span class="tiny">Sent: “${msg}”</span>` : ''}</div>` : ''}
+    <div class="form-msg"></div></div>`;
+  const one = (c, main = 'Done') => tile({ key: c.id, no: c.billNo ?? (c.kind === 'which' || c.kind === 'photo' ? '' : 'Receipt'), ids: [c.id], main, items: c.itemId ? [c.itemId] : [], msg: c.message,
+    chips: html`${chip(c)}${c.state === 'answered' ? html`<span class="chip ok">Replied</span>` : ''}${c.flag ? html`<span class="chip info">For owner</span>` : ''}`,
+    line: html`${c.note}${when2(c) ? ` · ${when2(c)}` : ''}${c.answer ? html`<div>“${c.answerText ?? ''}” → ${c.answer}</div>` : ''}` });
+  const inPos = (c) => c.kind !== 'which' && c.kind !== 'photo';
+  const waiting = C.filter((c) => c.state === 'open' && inPos(c) && c.kind !== 'summary');
+  // Receipts with no proof go on one tile (as in the mock); each bill keeps its own.
+  const recNo = waiting.filter((c) => !c.billNo && MISSING.includes(c.scenario));
+  const waitTiles = [...waiting.filter((c) => !recNo.includes(c)).map((c) => one(c)),
+    ...(recNo.length > 1 ? [tile({ key: 'rec', no: `${recNo.length} receipts`, chips: html`<span class="chip bad">No proof</span>`, ids: recNo.map((c) => c.id), main: 'Done',
+      line: recNo.map((c) => c.note).join(' · ') })] : recNo.map((c) => one(c)))];
+  const replied = C.filter((c) => c.state === 'answered');
+  const notInPos = C.filter((c) => c.state !== 'closed' && !inPos(c));
+  const small = C.filter((c) => c.kind === 'small');
+  const together = C.filter((c) => c.kind === 'together');
+  const closed = C.filter((c) => c.state === 'closed' && !['small', 'together', 'summary'].includes(c.kind));
+  const short = small.filter((c) => c.diffPaise < 0).reduce((a, c) => a - c.diffPaise, 0), over = small.filter((c) => c.diffPaise > 0).reduce((a, c) => a + c.diffPaise, 0);
+  const unnoted = small.filter((c) => !c.closedBy);
+  const head = (t, n, extra = '') => html`<div class="pc-h">${t} <span class="chip">${n}</span>${extra}</div>`;
+  const prev = addDaysIso(day, -1), next = addDaysIso(day, 1);
+  render(shell(biz, 'paychecks', 'Payment checks', 'What Bookr ticked ✅ and asked in the Guest payment group for one shift (8 am to 8 am). Staff replies are kept here; nothing is booked from this page.', html`
+    <section class="card" style="gap:10px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <a class="btn plain wa-b" href="#/b/${biz.id}/paychecks/${prev}" aria-label="Shift before">◀</a><strong>${dayLabel(day)} shift</strong>
+        ${next <= nowShift ? html`<a class="btn plain wa-b" href="#/b/${biz.id}/paychecks/${next}" aria-label="Next shift">▶</a>` : ''}
+        ${day !== nowShift ? html`<a class="tiny" href="#/b/${biz.id}/paychecks">Today's shift</a>` : ''}</div>
+      <div class="pc-sum"><div><div class="tiny">Ticked ✅</div><div class="v">${d.ticked}</div></div><div><div class="tiny">Waiting for staff</div><div class="v">${waiting.length}</div></div>
+        <div><div class="tiny">Staff replied</div><div class="v">${replied.length}</div></div><div><div class="tiny">Not in the POS</div><div class="v">${notInPos.length}</div></div></div>
+      <div class="tiny">No proof needed: ${d.noProof} room, credit and cash bills · small shortages this shift ${R(short)} (flag at ₹100)</div>
+    </section>
+    <div id="pcmsg"></div>
+    ${waiting.length ? html`${head('Waiting for staff', waiting.length)}${waitTiles}` : ''}
+    ${replied.length ? html`${head('Staff replied', replied.length)}${replied.map((c) => one(c, 'Accept'))}` : ''}
+    ${notInPos.length ? html`${head('Not in the POS', notInPos.length)}${notInPos.map((c) => one(c, c.kind === 'photo' ? 'Match' : 'Done'))}` : ''}
+    ${small.length ? html`${head('Within ₹50 · ticked', small.length, unnoted.length ? html`<button type="button" class="btn plain wa-b" style="margin-left:auto" data-pcnoted>All noted</button>` : html`<span class="tiny" style="margin-left:auto">noted by ${small[0].closedBy}</span>`)}
+      <div class="pc-t">${small.map((c) => html`<div class="pc-ln"><span class="mono">${c.billNo ?? 'Receipt'}</span><span>${c.note}</span><span class="a ${c.diffPaise < 0 ? 'neg' : ''}">${c.diffPaise < 0 ? '−' : '+'}${R(Math.abs(c.diffPaise))}</span></div>`)}
+        <div class="pc-ln"><span class="tiny">short ${R(short)} · over ${R(over)}</span></div></div>` : ''}
+    ${together.length ? html`${head('Paid together · ticked', together.length)}${together.map((c) => html`<div class="pc-t"><div class="r1"><span class="mono">${c.billNo}</span>${chip(c)}</div><div class="r2">${c.note}</div></div>`)}` : ''}
+    ${closed.length ? html`${head('Done', closed.length)}<div class="pc-t">${closed.map((c) => html`<div class="pc-ln"><span class="mono">${c.billNo ?? ''}</span><span>${c.note}</span><span class="a tiny">${c.closedBy ? `by ${c.closedBy}` : 'proof came'}</span></div>`)}</div>` : ''}
+    ${C.length ? '' : html`<section class="card"><div class="note">Nothing checked for this shift yet. Checks start once Post checks is on for the Guest payment group (Settings → WhatsApp groups).</div></section>`}`));
+  app.querySelectorAll('[data-pcmore]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.pcmore; if (pcOpen.has(k)) pcOpen.delete(k); else pcOpen.add(k); payChecksView(biz, dayArg);
+  }));
+  app.querySelectorAll('[data-pcclose]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { for (const id of b.dataset.pcclose.split(',')) await api('POST', `/businesses/${biz.id}/wa/checks/${id}/close`, {}); await payChecksView(biz, dayArg); }
+    catch (err) { b.disabled = false; showError(b.closest('.pc-t').querySelector('.form-msg'), err); }
+  }));
+  app.querySelector('[data-pcnoted]')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    try { await api('POST', `/businesses/${biz.id}/wa/checks/noted`, { day }); await payChecksView(biz, dayArg); }
+    catch (err) { e.target.disabled = false; showError(app.querySelector('#pcmsg'), err); }
+  });
+}
+
 /** Settings → WhatsApp groups: which groups are read, each with a department and the head a confirmed item starts with. */
 async function waGroupsView(biz) {
   const d = await api('GET', `/businesses/${biz.id}/wa/groups`);
@@ -12700,6 +12789,7 @@ async function routeInner() {
       if (screen === 'loans') return biz.actions.includes('reports.view') ? loansView(biz) : go(home(biz));
       if (screen === 'days') return biz.actions.includes('bank.link') && !biz.cashBooks ? daysView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'whatsapp') return biz.actions.includes('wa.review') ? whatsappView(biz, query) : go(home(biz));
+      if (screen === 'paychecks') return biz.actions.includes('wa.review') && !biz.cashBooks ? payChecksView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'wagroups') return biz.actions.includes('wa.review') ? waGroupsView(biz) : go(home(biz));
       if (screen === 'pos') return posView(biz, query);
       if (item?.phase) return laterView(biz, screen);

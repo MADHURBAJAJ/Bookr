@@ -103,7 +103,7 @@ describe('GET /businesses/:id/pos/proof', () => {
     await add({ kind: 'upi', amount: 2497, sent: at(12, 3) });
     const r = await viewer.get(`/businesses/${bid}/pos/proof?day=2026-11-24`);
     expect(r.status).toBe(200);
-    expect(r.json.rows.map((x: any) => [x.billNo, x.kind, x.status])).toEqual([['C261124007', 'bill', 'matched'], [null, 'receipt', 'missing']]);
+    expect(r.json.rows.map((x: any) => [x.billNo, x.kind, x.status])).toEqual([['C261124007', 'bill', 'matched'], [null, 'receipt', 'not_needed']]);   // cash needs no note (29 Nov 2026)
   });
 });
 

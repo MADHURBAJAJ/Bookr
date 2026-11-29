@@ -83,7 +83,7 @@ describe('matchProof', () => {
       ['UPI screenshot ₹700 posted, settled as cash'],
       ['Discount ₹90 in caption, ₹50 on the bill'],
     ]);
-    expect(r.rows[1].missing).toEqual(['No cash note']);
+    expect(r.rows[1].missing).toEqual([]);   // cash needs no note (29 Nov 2026)
   });
 
   it('a split bill: cash in the caption and a UPI screenshot for the rest', () => {

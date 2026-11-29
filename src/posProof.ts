@@ -1,6 +1,6 @@
 // Payment proof list (approved 24 Nov 2026). Cashiers settle as usual; nothing at the counter waits on WhatsApp. In the
 // background each POS bill and receipt of the shift is matched to the proof staff post in the Guest payment group:
-// a UPI screenshot, a card machine slip, or for cash the bill photo captioned "cash...". The POS shows the result to
+// a UPI screenshot or a card machine slip; cash needs none (29 Nov 2026), though a cash amount in a caption is checked. The POS shows the result to
 // every cashier: matched, a difference (amount or mode), no proof yet; and the proof that fits no POS bill (extras).
 // Bookr only reads and compares: nothing here changes a bill, a payment or a WhatsApp item.
 
@@ -224,7 +224,7 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
         const need = modes.get(mode);
         if (mode === 'cash') {
           const notes = said('cash');
-          if (need && !notes.length) { missing.push('No cash note'); issues.push({ type: 'missing', mode }); }
+          // Cash needs no note or photo (owner, 29 Nov 2026); a cash amount written in a caption is still checked.
           const written = notes.filter((n) => n.amountPaise != null).reduce((s, n) => s + n.amountPaise!, 0);
           const all = together('cash', (p) => p.captions.some((c) => c.tenders.some((t) => t.mode === 'cash')));
           if (need && written && written !== all.need) {
@@ -267,7 +267,7 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
         issues.push({ type: 'discount', captionPaise: disc, billPaise: b.discountPaise });
       }
     }
-    const needsAny = [...modes.keys()].some((m) => NEEDS_PROOF.includes(m));
+    const needsAny = [...modes.keys()].some((m) => m !== 'cash' && NEEDS_PROOF.includes(m));
     const status: RowStatus = b.state === 'printed' ? 'waiting'
       : differences.length ? 'difference' : missing.length ? 'missing' : needsAny || proof.length ? 'matched' : 'not_needed';
     return { key: b.key, billNo: b.billNo, kind: b.kind, state: b.state, totalPaise: b.totalPaise, at: b.at, label: b.label,

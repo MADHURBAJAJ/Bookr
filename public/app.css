@@ -928,3 +928,16 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 .bill-view .btn.plain { color: #fff; border-color: #555; background: transparent; }
 @media print { .bill-view { display: none; } }
 .bill-view .btn.plain.bill-del { color: #F7A8A8; border-color: #7a3a3a; }
+
+/* Payment checks (approved 29 Nov 2026): one tile per check, one main button, the rest under ⋯. */
+.pc-sum { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.pc-sum div { background: var(--surface-2, #F6F7F9); border-radius: 8px; padding: 8px 12px; }
+.pc-sum .v { font-size: 20px; font-weight: 600; }
+.pc-h { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; font-weight: 600; }
+.pc-t { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: 0 0 8px; background: var(--card); }
+.pc-t .r1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pc-t .r1 .sp { margin-left: auto; display: flex; gap: 6px; }
+.pc-t .r2 { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.pc-t .more { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; }
+.pc-ln { display: flex; gap: 10px; font-size: 13px; padding: 5px 0; border-top: 1px solid var(--line-soft); }
+.pc-ln .a { margin-left: auto; }

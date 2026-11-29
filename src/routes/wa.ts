@@ -10,7 +10,7 @@ import { HeartbeatBody, heartbeat, ingest, IngestMeta, readGroupIds, secretOk, W
 import { runWaQueue } from '../waRead';
 import { noteLink } from '../waLink';
 import { PairError, pairByHand, unpair } from '../waPair';
-import { ackSend, checksList, closeCheck, nextSends, postGroupIds, runChecks } from '../waChecks';
+import { ackSend, checksCounts, checksList, closeCheck, nextSends, noteSmall, postGroupIds, runChecks } from '../waChecks';
 import { addGroup, confirmAgreeing, confirmItem, confirmPair, editGroup, editItem, groupsView, inbox, InboxError, itemFile, rejectItem,
   restoreItem, setPostChecks, TABS, type ItemEdit, type Tab } from '../waInbox';
 import { shiftDayOf } from '../time';
@@ -216,7 +216,13 @@ waInboxRoutes.delete(`${B}/pairs/:id`, requireRole('wa.review'), async (c) => {
 waInboxRoutes.get(`${B}/checks`, requireRole('wa.review'), async (c) => {
   const day = c.req.query('day') ?? shiftDayOf(Date.now());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail(400, 'day must be a date.');
-  return c.json({ day, checks: await checksList(c.env.DB, c.get('businessId'), day) });
+  return c.json({ day, checks: await checksList(c.env.DB, c.get('businessId'), day), ...await checksCounts(c.env.DB, c.get('businessId'), day) });
+});
+
+waInboxRoutes.post(`${B}/checks/noted`, requireRole('wa.review'), async (c) => {
+  const b = await body(c);
+  if (typeof b.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(b.day)) fail(400, 'day must be a date.');
+  return c.json({ noted: await noteSmall(c.env.DB, c.get('businessId'), b.day, c.get('user').id) });
 });
 
 waInboxRoutes.post(`${B}/checks/:id/close`, requireRole('wa.review'), async (c) => {
