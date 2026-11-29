@@ -624,6 +624,24 @@ orderRoutes.post(`${B}/orders/:id/bill`, requireAction('bills.print'), async (c)
   const offNo = offlineStep()?.billNo ?? null;
   const guest = text(data, 'guestName', 'Guest name', { optional: true, max: 80 }) ?? o.guest_name;
   const staffId = c.get('staff').id;
+  // Billed again after a void (29 Nov 2026): Bookr gets the old bill and amount, the new ones, what changed line by line,
+  // who and why (the void's reason). Only the first bill after the void: a printed bill is never changed in place.
+  const voided = await one<{ id: string; bill_no: string; total_paise: number; void_reason: string | null; void_at: number; void_by: string | null }>(c.env.DB,
+    `SELECT b.id, b.bill_no, b.total_paise, b.void_reason, b.void_at, s.name AS void_by FROM bills b LEFT JOIN staff s ON s.id = b.void_by
+      WHERE b.order_id = ? AND b.status = 'void' AND NOT EXISTS (SELECT 1 FROM bills x WHERE x.order_id = b.order_id AND x.status <> 'void' AND x.printed_at > b.void_at)
+      ORDER BY b.void_at DESC LIMIT 1`, o.id);
+  const lineChanges: { name: string; beforeQty: number; afterQty: number; beforePaise: number; afterPaise: number }[] = [];
+  if (voided) {
+    const before = await all<{ name: string; qty: number; amount_paise: number; discount_paise: number }>(c.env.DB,
+      'SELECT name, qty, amount_paise, discount_paise FROM bill_lines WHERE bill_id = ?', voided.id);
+    const key = (n: string) => n.trim().toLowerCase();
+    for (const name of [...new Map([...before.map((l) => l.name), ...ls.map((l) => l.name)].map((n) => [key(n), n])).values()]) {
+      const b0 = before.filter((l) => key(l.name) === key(name)); const a0 = ls.filter((l) => key(l.name) === key(name));
+      const x = { name, beforeQty: b0.reduce((t, l) => t + l.qty, 0), afterQty: a0.reduce((t, l) => t + l.qty, 0),
+        beforePaise: b0.reduce((t, l) => t + l.amount_paise - l.discount_paise, 0), afterPaise: a0.reduce((t, l) => t + l.qty * l.price_paise - (lineDisc.get(l.id) ?? 0), 0) };
+      if (x.beforeQty !== x.afterQty || x.beforePaise !== x.afterPaise) lineChanges.push(x);
+    }
+  }
   try {
     await c.env.DB.batch([
       stmt(c.env.DB, 'INSERT OR IGNORE INTO bill_series (entity_id, fy, next_no) VALUES (?, ?, 1)', e.id, fy),
@@ -657,11 +675,16 @@ orderRoutes.post(`${B}/orders/:id/bill`, requireAction('bills.print'), async (c)
         [lineDisc.size ? `Items: ${ls.filter((l) => lineDisc.has(l.id)).map((l) => `${l.name} ${freeItems.includes(l) ? 'free' : rs(lineDisc.get(l.id)!) + ' off'}`).join(', ')}` : '',
           approver ? `Approved by ${approver.name}` : ''].filter(Boolean).join(' · ') || null, staffId, shiftDay, t, id)] : []),
       ...(will !== was ? [event(c.env.DB, bid, 'limit_warning', e.name, year + totals.totalPaise, null, `${e.name} reached ${rs(year + totals.totalPaise)} billed in ${fy}`, staffId, shiftDay)] : []),
+      ...(voided ? [stmt(c.env.DB, `INSERT INTO outbox (id, business_id, kind, body, created_at) SELECT ?, ?, 'bill_changed', json_set(?, '$.billNo', bill_no), ? FROM bills WHERE id = ?`,
+        newId(), bid, JSON.stringify({ change: 'rebill', billId: id, billNo: null, beforeBillId: voided.id, beforeBillNo: voided.bill_no, beforePaise: voided.total_paise,
+          afterPaise: totals.totalPaise, discountPaise: totals.discountPaise, discountReason, lines: lineChanges, by: voided.void_by, at: voided.void_at, reason: voided.void_reason,
+          rebilledBy: c.get('staff').name, rebilledAt: t, shiftDay }), t, id)] : []),
     ]);
   } catch (err) {
     if (isTrigger(err, 'UNIQUE constraint failed')) fail(409, 'Another bill was printed at the same moment. Try again.');
     throw err;
   }
+  if (voided) sendSoon(c, bid);
   const warning = will === 'warn1' || will === 'warn2' ? `${e.name} has ${rs(year + totals.totalPaise)} billed in ${fy}${e.stop_paise ? `; it stops at ${rs(e.stop_paise)}` : ''}.` : null;
   return c.json({ bill: await billOut(c.env.DB, bid, id), warning }, 201);
 });
@@ -852,6 +875,11 @@ orderRoutes.post(`${B}/bills/:id/reprint`, requireAction('bills.print'), async (
   await c.env.DB.batch([
     stmt(c.env.DB, 'UPDATE bills SET print_count = print_count + 1 WHERE id = ?', id),
     event(c.env.DB, bid, 'reprint', bill.bill_no, bill.total_paise, reason, null, c.get('staff').id, clock(bizOf(c)).shiftDay),
+    // To Bookr (29 Nov 2026): a bill printed again, the same amount.
+    stmt(c.env.DB, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'bill_changed', ?, ?)", newId(), bid, JSON.stringify({
+      change: 'reprint', billId: id, billNo: bill.bill_no, beforeBillNo: bill.bill_no, beforePaise: bill.total_paise, afterPaise: bill.total_paise, lines: [],
+      by: c.get('staff').name, at: Date.now(), reason, shiftDay: clock(bizOf(c)).shiftDay }), Date.now()),
   ]);
+  sendSoon(c, bid);
   return c.json({ bill: await billOut(c.env.DB, bid, id) });
 });

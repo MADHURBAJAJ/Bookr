@@ -42,7 +42,12 @@ describe('shift rollover', () => {
     expect(row).toMatchObject({ auto: 1, counted_at: null });
     expect(JSON.parse(row.totals).carried.unpaidBills.map((b: any) => b.bill_no)).toEqual([open.billNo]);
     expect(await autoCloseAll(db, after8(day))).toBe(0);                // once only
-    expect((await q("SELECT count(*) AS n FROM outbox WHERE business_id = ? AND kind = 'shift_closed'", s.businessId))[0].n).toBe(0);
+    // To Bookr at once (29 Nov 2026): the shift's bills and money, the drawer not counted yet, and the bill left open.
+    const sent = await q("SELECT body FROM outbox WHERE business_id = ? AND kind = 'shift_closed'", s.businessId);
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0].body)).toMatchObject({ shiftDay: day, auto: true, drawerCounted: false, billsSettled: 1, billsVoided: 0,
+      openBills: [expect.objectContaining({ billNo: open.billNo, totalPaise: open.totalPaise })] });
+    expect((await q("SELECT count(*) AS n FROM outbox WHERE business_id = ? AND kind = 'bill_open'", s.businessId))[0].n).toBe(1);
     let daily = await ok(owner.get(`${B}/reports/daily-check?day=${day}`));
     expect(daily.shiftClose).toMatchObject({ countedAt: null, auto: true });
 
@@ -58,7 +63,8 @@ describe('shift rollover', () => {
     expect(r.json).toMatchObject({ code: 'count_differs', differencePaise: '-1000' });
     const c = await ok(counter.post(`${B}/drawer/count`, { counted: { loose: String(all) } }));
     expect(c).toMatchObject({ differencePaise: 0, expectedPaise: paid.totalPaise + open.totalPaise });
-    expect((await q("SELECT count(*) AS n FROM outbox WHERE business_id = ? AND kind = 'shift_closed'", s.businessId))[0].n).toBe(1);
+    // Counted later: a second shift_closed for the day, with the count (countedWithDrawer).
+    expect((await q("SELECT count(*) AS n FROM outbox WHERE business_id = ? AND kind = 'shift_closed' AND json_extract(body, '$.countedWithDrawer') IS NOT NULL", s.businessId))[0].n).toBe(1);
     daily = await ok(owner.get(`${B}/reports/daily-check?day=${day}`));
     expect(daily.shiftClose.countedAt).toBeGreaterThan(0);
     expect(daily.drawers.length).toBeGreaterThan(0);
