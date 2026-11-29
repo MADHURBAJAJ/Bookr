@@ -133,8 +133,8 @@ describe('new message kinds before Bookr stores them (29 Nov 2026)', () => {
     const rows = await q("SELECT kind, sent_at, last_error FROM outbox WHERE business_id = ? AND kind IN ('bill_changed', 'bill_settled')", bid);
     expect(rows.find((r: any) => r.kind === 'bill_settled').sent_at).toBeTruthy();
     const changed = rows.find((r: any) => r.kind === 'bill_changed');
-    // This Bookr does not store bill_changed yet: it stays queued, marked waiting, never dropped as rejected.
-    expect(changed).toMatchObject({ sent_at: null });
-    expect(changed.last_error).toMatch(/^Waiting for Bookr/);
+    // Not sent at all until BOOKR_RECON is on: a Bookr that rejected it would later answer "duplicate".
+    expect(changed).toMatchObject({ sent_at: null, last_error: null });
+    expect((await q("SELECT count(*) AS n FROM outbox WHERE business_id = ? AND sent_at IS NULL AND kind <> 'bill_changed'", bid))[0].n).toBe(0);
   });
 });
