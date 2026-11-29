@@ -129,12 +129,29 @@ describe('new message kinds before Bookr stores them (29 Nov 2026)', () => {
     const { bill } = await billed(s, [['Masala Chai', 1]]);
     await s.ok(s.counter.post(`${s.B}/bills/${bill.id}/reprint`, { reason: 'Guest copy' }));
     await s.ok(s.counter.post(`${s.B}/settlements`, { billIds: [bill.id], payments: [{ mode: 'cash', amount: String(bill.totalPaise / 100) }] }));
-    await sendOutbox(env as never, bid, toBookr);
+    await sendOutbox(env as never, bid, olderBookr);
     const rows = await q("SELECT kind, sent_at, last_error FROM outbox WHERE business_id = ? AND kind IN ('bill_changed', 'bill_settled')", bid);
     expect(rows.find((r: any) => r.kind === 'bill_settled').sent_at).toBeTruthy();
     const changed = rows.find((r: any) => r.kind === 'bill_changed');
-    // This Bookr does not store bill_changed yet: it stays queued, marked waiting, never dropped as rejected.
+    // An older Bookr does not store bill_changed: it stays queued, marked waiting, never dropped as rejected.
     expect(changed).toMatchObject({ sent_at: null });
     expect(changed.last_error).toMatch(/^Waiting for Bookr/);
+    // Once Bookr stores it, the waiting message goes.
+    await sendOutbox(env as never, bid, toBookr);
+    const after = await q("SELECT sent_at, last_error FROM outbox WHERE business_id = ? AND kind = 'bill_changed'", bid);
+    expect(after[0].sent_at).toBeTruthy();
+    expect(after[0].last_error).toBeNull();
+    const stored = await bookrSql`SELECT kind, change FROM pos_bill_events WHERE business_id = ${bid}`;
+    expect(stored).toEqual([expect.objectContaining({ kind: 'changed' })]);
   });
 });
+
+// A Bookr from before 29 Nov 2026: it refuses the new kinds and stores everything else.
+const olderBookr: typeof fetch = async (url, init) => {
+  const body = JSON.parse(String((init as RequestInit).body));
+  const isNew = (m: { kind: string }) => m.kind === 'bill_open' || m.kind === 'bill_changed';
+  const refused = body.messages.filter(isNew).map((m: { id: string; kind: string }) => ({ id: m.id, result: 'rejected', error: `kind ${m.kind} is not known.` }));
+  const res = await toBookr(url, { ...init, body: JSON.stringify({ ...body, messages: body.messages.filter((m: { kind: string }) => !isNew(m)) }) });
+  const answer = (await res.json()) as { results: unknown[] };
+  return new Response(JSON.stringify({ ...answer, results: [...answer.results, ...refused] }), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+};
