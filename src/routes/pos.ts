@@ -214,14 +214,16 @@ posRoutes.post('/pos/messages', async (c) => {
     const m = raw && typeof raw === 'object' ? (raw as Obj) : {};
     const id = typeof m.id === 'string' && isUuid(m.id) ? m.id : null;
     if (!id) { results.push({ id: String(m.id ?? ''), result: 'rejected', error: 'Message id must be a UUID.' }); continue; }
-    const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ?', id);
+    const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_event_messages WHERE id = ?', id, id);
     if (have) { results.push({ id, result: have.business_id === bid ? 'duplicate' : 'rejected', ...(have.business_id === bid ? {} : { error: 'Message id already used.' }) }); continue; }
     const kind = typeof m.kind === 'string' ? m.kind : '';
     const body = m.body && typeof m.body === 'object' ? (m.body as Obj) : null;
     const t = now();
+    // bill_open and bill_changed (29 Nov 2026) are kept in pos_event_messages; everything else in pos_messages.
+    const event = kind === 'bill_open' || kind === 'bill_changed';
     const save = (outcome: 'stored' | 'rejected', note: string | null) => stmt(db,
-      'INSERT INTO pos_messages (id, business_id, kind, body, outcome, note, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      id, bid, ['bill_settled', 'bill_void', 'receipt', 'shift_closed', 'drawer_out', 'credit_note', 'bill_open', 'bill_changed'].includes(kind) ? kind : 'bill_settled', JSON.stringify(body ?? {}), outcome, note, t);
+      `INSERT INTO ${event ? 'pos_event_messages' : 'pos_messages'} (id, business_id, kind, body, outcome, note, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      id, bid, event || ['bill_settled', 'bill_void', 'receipt', 'shift_closed', 'drawer_out', 'credit_note'].includes(kind) ? kind : 'bill_settled', JSON.stringify(body ?? {}), outcome, note, t);
     try {
       if (!body) throw new Bad('body is missing.');
       await db.batch([save('stored', null), ...(await file(db, bid, id, kind, body))]);
@@ -246,8 +248,9 @@ posRoutes.get('/businesses/:businessId/pos', requireRole('sales.view'), async (c
   const day = c.req.query('day') ?? shiftDayOf(now());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail(400, 'day must be a date.');
   const link = await one<{ created_at: number }>(db, 'SELECT created_at FROM pos_links WHERE business_id = ?', bid);
-  const last = await one<{ at: number | null }>(db, 'SELECT max(received_at) AS at FROM pos_messages WHERE business_id = ?', bid);
-  const rejected = await all(db, "SELECT id, kind, note, received_at AS receivedAt FROM pos_messages WHERE business_id = ? AND outcome = 'rejected' ORDER BY received_at DESC LIMIT 20", bid);
+  const last = await one<{ at: number | null }>(db, 'SELECT max(at) AS at FROM (SELECT max(received_at) AS at FROM pos_messages WHERE business_id = ? UNION ALL SELECT max(received_at) FROM pos_event_messages WHERE business_id = ?)', bid, bid);
+  const rejected = await all(db, `SELECT id, kind, note, received_at AS receivedAt FROM pos_messages WHERE business_id = ? AND outcome = 'rejected'
+    UNION ALL SELECT id, kind, note, received_at FROM pos_event_messages WHERE business_id = ? AND outcome = 'rejected' ORDER BY receivedAt DESC LIMIT 20`, bid, bid);
   const bills = await all<Record<string, unknown> & { id: string }>(db, `SELECT id, bill_no AS billNo, entity_name AS entityName, gst_registered AS gstRegistered, place,
       guest_name AS guestName, settled_at AS settledAt, gross_paise AS grossPaise, discount_paise AS discountPaise, discount_reason AS discountReason,
       cgst_paise + sgst_paise AS gstPaise, total_paise AS totalPaise, paid_together AS paidTogether,

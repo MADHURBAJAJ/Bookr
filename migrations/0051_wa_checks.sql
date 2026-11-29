@@ -3,7 +3,7 @@
 -- checklist). The listener on the reception number posts what Bookr queues, in groups switched on here only, at most 60
 -- sends an hour a group. Staff text replies come back and are stored for reconciliation: nothing is entered in the POS.
 -- Also stores the POS's new messages (29 Nov 2026): bills still open at a shift close, bills changed after printing, and
--- the shift close's reconciliation fields.
+-- the shift close's reconciliation fields. Nothing here drops a table that other tables point to.
 PRAGMA defer_foreign_keys = true;
 
 -- Post checks in this group (the owner switches it on; off by default).
@@ -82,28 +82,26 @@ CREATE INDEX wa_outbox_queue_idx ON wa_outbox (status, created_at);
 CREATE INDEX wa_outbox_sent_idx ON wa_outbox (sent_message_id);
 CREATE INDEX wa_outbox_group_idx ON wa_outbox (group_id, sent_at);
 
--- The POS's messages: two new kinds. pos_messages is rebuilt to widen its kind check; the tables that point to it keep
--- their rows (nothing cascades from it, and the foreign keys are checked at the end).
-CREATE TABLE pos_messages_new (
+-- The POS's two new message kinds (bill_open, bill_changed) are kept in a table of their own. pos_messages is not
+-- rebuilt to widen its kind check: six tables point to it with live rows, and D1 cannot drop a parent table under
+-- them (fixed 29 Nov 2026 after the first apply on bookr-live failed and was rolled back).
+CREATE TABLE pos_event_messages (
   id          TEXT PRIMARY KEY,
   business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-  kind        TEXT NOT NULL CHECK (kind IN ('bill_settled', 'bill_void', 'receipt', 'shift_closed', 'drawer_out', 'credit_note', 'bill_open', 'bill_changed')),
+  kind        TEXT NOT NULL CHECK (kind IN ('bill_open', 'bill_changed')),
   body        TEXT NOT NULL CHECK (json_valid(body)),
   outcome     TEXT NOT NULL CHECK (outcome IN ('stored', 'rejected')),
   note        TEXT,
   received_at INTEGER NOT NULL
 );
-INSERT INTO pos_messages_new SELECT id, business_id, kind, body, outcome, note, received_at FROM pos_messages;
-DROP TABLE pos_messages;
-ALTER TABLE pos_messages_new RENAME TO pos_messages;
-CREATE INDEX IF NOT EXISTS pos_messages_business_idx ON pos_messages (business_id, received_at);
+CREATE INDEX pos_event_messages_business_idx ON pos_event_messages (business_id, received_at);
 
 -- A bill still printed but not paid when a shift closed (open), or a bill changed after it was printed (changed: rebill,
 -- a reprint, or another change the POS names).
 CREATE TABLE pos_bill_events (
   id             TEXT PRIMARY KEY,
   business_id    TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-  message_id     TEXT NOT NULL REFERENCES pos_messages(id),
+  message_id     TEXT NOT NULL REFERENCES pos_event_messages(id),
   kind           TEXT NOT NULL CHECK (kind IN ('open', 'changed')),
   change         TEXT,
   bill_id        TEXT,
