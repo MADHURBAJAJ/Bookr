@@ -85,6 +85,10 @@ describe('Bar Count app', () => {
     expect(row('Sample Rum')).toMatchObject({ inHand: 3750, counted: 3180, diff: -570 });   // the sale after it was typed is not missing
     expect(row('Sample Lager')).toMatchObject({ counted: 44, diff: -4 });
     expect(ck.count).toMatchObject({ by: 'Ramesh', onPhone: true, mode: 'live' });
+    // The light refresh: in hand now for the whole store, in one answer (the 750 ml sale is taken off).
+    const hand = await ok(ramesh.get(`/count/counts/${id}/hand`));
+    expect(hand.hand[s.rum]).toBe(3000);
+    expect((await sunita.get(`/count/counts/${id}/hand`)).status).toBe(200);    // she approves counts
 
     // Not hers to type into; not his to approve.
     expect((await sunita.put(`/count/counts/${id}`, { lines: [] })).status).toBe(404);
