@@ -4353,7 +4353,8 @@ function roomNightPanel(n) {
   const isSlept = (name) => unitBk[name]?.u.slept;
   const byRoom = html`<div class="row between" style="flex-wrap:wrap;gap:8px"><b>${bk.reduce((t, b) => t + slept(b), 0)} of ${allUnits} rooms and beds slept in</b><div class="chips">${[['all', 'All'], ['rooms', 'Private rooms'], ['dorms', 'Dorm beds'], ['empty', 'Empty']].map(([v, t]) => html`<button type="button" class="chip" aria-pressed="${RF === v}" data-act="rrPick" data-k="rrRF" data-v="${v}">${t}</button>`)}</div></div>
     <div class="scroll"><table class="t"><thead><tr><th>Room / bed</th><th>Guest</th><th>Booked via</th><th class="num">Rent this night</th><th>Paid by</th><th class="num">Left to take</th></tr></thead><tbody>
-      ${n.layout.filter((x) => RF === 'all' || RF === 'empty' || x.kind === RF).map((sec) => {
+      ${[...n.layout, ...(() => { const known = new Set(n.layout.flatMap((x) => x.units)); const other = Object.keys(unitBk).filter((u) => !known.has(u)); return other.length ? [{ name: 'Other rooms', kind: 'rooms', units: other }] : []; })()]
+        .filter((x) => RF === 'all' || RF === 'empty' || x.kind === RF).map((sec) => {
         const units = sec.units.filter((u) => RF !== 'empty' || !isSlept(u));
         if (!units.length) return '';
         const secRent = sec.units.reduce((t, u) => t + (unitBk[u] && !unitBk[u].b.unknown ? unitBk[u].b.nightPaise / unitBk[u].b.units.length : 0), 0);
@@ -4375,7 +4376,7 @@ function roomNightPanel(n) {
     <div class="segs"><button type="button" class="chip" aria-pressed="${(ui.rrView ?? 'book') === 'book'}" data-act="rrPick" data-k="rrView" data-v="book">By booking</button><button type="button" class="chip" aria-pressed="${ui.rrView === 'room'}" data-act="rrPick" data-k="rrView" data-v="room">By room</button></div>
     ${ui.rrView === 'room' ? byRoom : byBooking}
     ${look.length ? html`<div class="msg warn" style="display:block"><b>Needs a look</b><ul class="small" style="margin:6px 0 0;padding-left:18px">${look.map((b) => html`<li><b>${b.units.map((u) => u.name).join(', ')} · ${b.guest}:</b>
-      ${b.unknown ? ' rent not known (a stand-in amount in Djubo).' : ''}${b.leftPaise ? ` ${rs(b.leftPaise)} of this night not paid.` : ''}${b.stayLeftPaise && !b.unknown ? ` Whole stay ${rs(b.stayLeftPaise)} still to take.` : ''}${b.leftEarly ? ` Left ${dateTime(b.leftEarly)}: the room was empty, the night was paid.` : ''}</li>`)}</ul></div>` : ''}
+      ${b.unknown ? ' rent not known: no rent on the bill, or a stand-in like ₹1 in Djubo.' : ''}${b.leftPaise ? ` ${rs(b.leftPaise)} of this night not paid.` : ''}${b.stayLeftPaise && !b.unknown ? ` Whole stay ${rs(b.stayLeftPaise)} still to take.` : ''}${b.leftEarly ? ` Left ${dateTime(b.leftEarly)}: the room was empty, the night was paid.` : ''}</li>`)}</ul></div>` : ''}
   </section>`;
 }
 const addDaysIso = (d, n) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
