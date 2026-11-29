@@ -1,0 +1,133 @@
+<title>Proof reminders mock</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Mock only: the POS's own look (pos/public/app.css tokens). Reminders posted in the Guest payment group when UPI or
+   card proof is missing 15 minutes after payment. All bills, names and amounts are invented. */
+:root {
+  --bg:#f3f4f2; --panel:#fff; --ink:#17201f; --quiet:#4d5b59; --line:#dde2e0; --rule:#e8ecea;
+  --pri:#0f6e6e; --pri-tint:#e3f1f0; --on-pri:#fff; --go:#2f6b1f; --go-tint:#e8f2e2; --go-line:#a6cf96;
+  --warn:#8a4b00; --warn-tint:#fbefdd; --warn-line:#e8c48f; --bad:#a52a1f; --bad-tint:#fbe9e6;
+  --top:#0f4f4f; --top-ink:#eef6f5; --top-quiet:#b6d3d0; --soft:#f6f7f5; --mock:#fff7d6; --mock-line:#e3cf7a; --field-line:#a3afac; --knob:#fff;
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg:#0e1516; --panel:#141d1e; --ink:#e4ecec; --quiet:#a9b8b8; --line:#2b3c3d; --rule:#223031;
+  --pri:#5cc6c0; --pri-tint:#173a39; --on-pri:#081010; --go:#7cc46a; --go-tint:#1a3018; --go-line:#3d6634;
+  --warn:#f0b264; --warn-tint:#33260f; --warn-line:#6b4b1c; --bad:#f08a80; --bad-tint:#3a1714;
+  --top:#081010; --top-ink:#e6f0ef; --top-quiet:#8fa6a4; --soft:#1a2526; --mock:#2c2810; --mock-line:#6b5d22; --field-line:#557070; --knob:#e4ecec; color-scheme:dark; } }
+:root[data-theme="dark"] {
+  --bg:#0e1516; --panel:#141d1e; --ink:#e4ecec; --quiet:#a9b8b8; --line:#2b3c3d; --rule:#223031;
+  --pri:#5cc6c0; --pri-tint:#173a39; --on-pri:#081010; --go:#7cc46a; --go-tint:#1a3018; --go-line:#3d6634;
+  --warn:#f0b264; --warn-tint:#33260f; --warn-line:#6b4b1c; --bad:#f08a80; --bad-tint:#3a1714;
+  --top:#081010; --top-ink:#e6f0ef; --top-quiet:#8fa6a4; --soft:#1a2526; --mock:#2c2810; --mock-line:#6b5d22; --field-line:#557070; --knob:#e4ecec; color-scheme:dark; }
+* { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif }
+button,select { font:inherit; color:inherit }
+.mockbar { background:var(--mock); border-bottom:1px solid var(--mock-line); padding-block:8px; padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)); display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; font-size:14px }
+.seg { display:inline-flex; flex-wrap:wrap; border:1px solid var(--mock-line); border-radius:8px; overflow:hidden }
+.seg button { border:0; background:transparent; padding:4px 10px; cursor:pointer } .seg button[aria-pressed="true"] { background:var(--ink); color:var(--bg) }
+.top { background:var(--top); color:var(--top-ink); padding-block:10px; padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)); display:flex; gap:18px; flex-wrap:wrap; font-size:15px }
+.top b { font-size:17px } .top span { color:var(--top-quiet) } .top .on { color:var(--top-ink); text-decoration:underline; text-underline-offset:5px }
+main { max-width:980px; margin:0 auto; padding-block:18px 50px; padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)) }
+h1 { font-size:24px; margin:0; text-wrap:balance } h2 { font-size:18px; margin:0 0 4px } h3 { font-size:15px; margin:0 } p { margin:0 }
+.quiet { color:var(--quiet) } .small { font-size:14px } .mono { font-family:ui-monospace,Consolas,monospace }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; margin-top:14px }
+.between { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap }
+.status { display:inline-block; font-size:12px; font-weight:700; padding:2px 8px; border-radius:999px; white-space:nowrap }
+.ok { color:var(--go); background:var(--go-tint) } .warn { color:var(--warn); background:var(--warn-tint) } .bad { color:var(--bad); background:var(--bad-tint) } .info { color:var(--pri); background:var(--pri-tint) }
+.sw { display:inline-flex; align-items:center; gap:8px; border:0; background:none; padding:4px 0; font-weight:600; cursor:pointer; min-height:44px }
+.sw i { width:44px; height:26px; border-radius:999px; background:var(--field-line); position:relative; flex:none }
+.sw i::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:var(--knob); transition:left .15s }
+.sw[aria-checked="true"] i { background:var(--go) } .sw[aria-checked="true"] i::after { left:21px }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px 16px; margin-top:10px }
+.f { display:flex; flex-direction:column; gap:4px; font-size:14px; color:var(--quiet) }
+.f select, .f .val { border:1px solid var(--field-line); background:var(--panel); border-radius:10px; padding:8px 10px; min-height:44px; color:var(--ink) }
+.msgbox { border:1px solid var(--line); background:var(--soft); border-radius:10px; padding:12px 14px; margin-top:8px; white-space:pre-wrap; font-size:15px; overflow-wrap:anywhere }
+.msgbox .who { display:block; font-size:12px; color:var(--quiet); margin-bottom:6px }
+.scroll { overflow-x:auto }
+table { width:100%; border-collapse:collapse; font-size:14px } th { text-align:left; color:var(--quiet); font-weight:650; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap } td { padding:8px; border-bottom:1px solid var(--rule); vertical-align:top }
+.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap }
+.ask { border:1px dashed var(--mock-line); background:var(--mock); border-radius:8px; padding:6px 10px; font-size:13px; margin-top:10px }
+ul.never { margin:8px 0 0; padding-left:20px; line-height:1.7; font-size:14px }
+@media (prefers-reduced-motion: reduce) { .sw i::after { transition:none } }
+</style>
+<div class="mockbar" role="region" aria-label="Mock controls"><b>MOCK</b>
+  <span>Screen <span class="seg" id="view"><button aria-pressed="true" data-v="set">Settings › WhatsApp</button><button aria-pressed="false" data-v="pay">Payments</button><button aria-pressed="false" data-v="msg">The message</button></span></span>
+</div>
+<div class="top"><b>XOXO Hostel</b><span>Counter</span><span>Tables</span><span>Rooms</span><span id="t-pay">Payments</span><span>Daily check</span><span id="t-set">Settings</span></div>
+<main id="app"></main>
+<script>
+const S = { view: 'set', on: true };
+const SENT = [
+  ['1:29 pm', 'C261128067', '₹441', 'Card', 'OH 4 · Priya Sharma', 'still missing'],
+  ['12:52 pm', 'Receipt RCPT/26-27/0214', '₹2,500', 'UPI', 'Rahul Verma (advance)', 'sent 1:01 pm'],
+  ['12:04 pm', 'C261128060', '₹376', 'Card', 'X · Vikash Kumar', 'sent 12:10 pm'],
+];
+const sw = (on, label) => `<button class="sw" role="switch" aria-checked="${on}" data-act="toggle"><i></i>${label}</button>`;
+
+function settings() {
+  return `<h1>Settings</h1><p class="quiet small">Changes here reach every counter device at once.</p>
+  <section class="panel"><div class="between"><h2>Reminders in Guest payment</h2>${sw(S.on, S.on ? 'On' : 'Off')}</div>
+    <p class="quiet small">When a bill or receipt is paid by <b>UPI or card</b> and its proof is not posted in the Guest payment group, the reception PC posts one reminder there. Owner only.</p>
+    <div class="grid">
+      <label class="f">Wait after payment<select aria-label="Wait"><option>10 minutes</option><option selected>15 minutes</option><option>30 minutes</option></select></label>
+      <label class="f">Payments<span class="val">UPI and card</span></label>
+      <label class="f">How often<span class="val">Once per bill or receipt</span></label>
+      <label class="f">Quiet hours<select aria-label="Quiet hours"><option>None</option><option selected>11 pm to 8 am (sent at 8 am)</option></select></label>
+    </div>
+    <h3 style="margin-top:14px">What it posts</h3>
+    <div class="msgbox"><span class="who">Posted by the reception number in Guest payment</span>Proof not sent in this group yet, kindly send:
+• Bill C261128067 · ₹441 · Card · OH 4 · Priya Sharma
+(Bookr reminder)</div>
+    <p class="small quiet" style="margin-top:6px">Several due at the same time go in one message. At most 6 messages an hour.</p>
+    <div class="ask">To decide: quiet hours at night, or remind at any time?</div>
+  </section>
+  <section class="panel"><h2>Sent today</h2><div class="scroll"><table><thead><tr><th>Posted</th><th>Bill or receipt</th><th class="num">Amount</th><th>Paid by</th><th>Guest</th><th>Proof</th></tr></thead><tbody>
+    ${SENT.map((r) => `<tr><td>28 Nov, ${r[0]}</td><td class="mono">${r[1]}</td><td class="num">${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td><td>${r[5] === 'still missing' ? '<span class="status bad">Still missing</span>' : `<span class="status ok">✓ ${r[5]}</span>`}</td></tr>`).join('')}
+  </tbody></table></div></section>
+  <section class="panel"><h2>What the reception PC ever sends</h2><ul class="never">
+    <li>The morning Daily check, to the owner's own number (if on)</li>
+    <li>These reminders, in the Guest payment group only (if on)</li>
+    <li>Nothing else: no replies, no reactions, no blue ticks, no "online" or "typing"</li></ul>
+    <p class="small quiet" style="margin-top:6px">Turning reminders on accepts a small risk to the reception number: WhatsApp does not allow automated messages.</p></section>`;
+}
+
+function payments() {
+  const rows = [
+    ['28 Nov, 1:14 pm', 'C261128067', 'OH 4 · Priya Sharma', '₹441', 'Card ₹441', '—', '<span class="status bad">Settled, no proof</span><div class="small">Reminder posted 1:29 pm</div>'],
+    ['28 Nov, 1:11 pm', 'C261128066', 'OH 4', '₹469', 'Cash ₹469', 'Bill photo · “cash” · <b>28 Nov</b>, 1:12 pm', '<span class="status ok">✓ Matched</span>'],
+    ['28 Nov, 1:08 pm', 'C261128065', 'OH 4', '₹66', 'UPI ₹66', '—', '<span class="status warn">No proof yet</span><div class="small">Reminder at 1:23 pm if still missing</div>'],
+    ['28 Nov, 12:52 pm', 'Receipt', 'Rahul Verma', '₹2,500', 'UPI ₹2,500', 'UPI 2,500 · <b>28 Nov</b>, 1:01 pm', '<span class="status ok">✓ Matched</span><div class="small">After a reminder at 12:52 pm</div>'],
+  ];
+  return `<h1>Payments · Sat 28 Nov (today's shift)</h1>
+  <section class="panel"><div class="scroll"><table><thead><tr><th>Date and time</th><th>Bill</th><th>Table</th><th class="num">Amount</th><th>Paid by</th><th>Proof posted</th><th>Status</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td>${r[0].replace('28 Nov', '<b>28 Nov</b>')}</td><td class="mono">${r[1]}</td><td>${r[2]}</td><td class="num">${r[3]}</td><td>${r[4]}</td><td class="small">${r[5]}</td><td>${r[6]}</td></tr>`).join('')}
+  </tbody></table></div></section>
+  <p class="small quiet" style="margin-top:8px">Each row says when its reminder was posted, or when it will be.</p>`;
+}
+
+function message() {
+  return `<h1>The message in Guest payment</h1><p class="quiet small">Plain text, posted by the reception number. Shown here as text only.</p>
+  <section class="panel"><h3>One bill</h3><div class="msgbox">Proof not sent in this group yet, kindly send:
+• Bill C261128067 · ₹441 · Card · OH 4 · Priya Sharma
+(Bookr reminder)</div></section>
+  <section class="panel"><h3>A receipt</h3><div class="msgbox">Proof not sent in this group yet, kindly send:
+• Receipt RCPT/26-27/0214 · ₹2,500 · UPI · Rahul Verma (advance)
+(Bookr reminder)</div></section>
+  <section class="panel"><h3>Several at once</h3><div class="msgbox">Proof not sent in this group yet, kindly send:
+• Bill C261128065 · ₹66 · UPI · OH 4
+• Bill C261128067 · ₹441 · Card · OH 4 · Priya Sharma
+(Bookr reminder)</div>
+  <p class="small quiet" style="margin-top:6px">Post the screenshot or slip with the bill number as its caption, and it matches at once.</p></section>`;
+}
+
+function render() {
+  document.getElementById('app').innerHTML = S.view === 'set' ? settings() : S.view === 'pay' ? payments() : message();
+  document.querySelectorAll('#view button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === S.view));
+  document.getElementById('t-set').className = S.view === 'set' ? 'on' : ''; document.getElementById('t-pay').className = S.view === 'pay' ? 'on' : '';
+}
+document.addEventListener('click', (e) => {
+  const v = e.target.closest('#view button'); if (v) { S.view = v.dataset.v; render(); return; }
+  if (e.target.closest('[data-act=toggle]')) { S.on = !S.on; render(); }
+});
+render();
+</script>
