@@ -1,0 +1,123 @@
+<title>Day sheets mock</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Mock only: Bookr's own look (public/app.css tokens). WhatsApp day sheets filed into Capture. All data invented. */
+:root {
+  --ink:#14202B; --muted:#4B5B6B; --line:#DDE3E9; --line-soft:#E8EDF1; --ground:#F4F6F8; --card:#FFFFFF;
+  --side:#14202B; --side-ink:#E6ECF1; --side-muted:#B7C4D0; --side-on:#264257;
+  --teal:#0F766E; --teal-ink:#0B5A53; --ok-bg:#DCFCE7; --ok:#14532D; --wait-bg:#FEF3C7; --wait:#7A4A06; --chip:#E8EDF1; --info-bg:#DBEAFE; --info:#1D4ED8;
+  --mock:#fff7d6; --mock-line:#e3cf7a; --thumb:#d9e1e7; color-scheme:light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --ink:#E6ECF1; --muted:#A9B6C2; --line:#2B3946; --line-soft:#22303C; --ground:#0F171E; --card:#16212B;
+  --side:#0B1218; --side-ink:#E6ECF1; --side-muted:#8FA1B1; --side-on:#22394C;
+  --teal:#4FC3B8; --teal-ink:#7ED8CF; --ok-bg:#183524; --ok:#8FE0A9; --wait-bg:#3A2E12; --wait:#F2C46B; --chip:#22303C; --info-bg:#1B2A4A; --info:#9DB8F5;
+  --mock:#2c2810; --mock-line:#6b5d22; --thumb:#2B3946; color-scheme:dark; } }
+:root[data-theme="dark"] {
+  --ink:#E6ECF1; --muted:#A9B6C2; --line:#2B3946; --line-soft:#22303C; --ground:#0F171E; --card:#16212B;
+  --side:#0B1218; --side-ink:#E6ECF1; --side-muted:#8FA1B1; --side-on:#22394C;
+  --teal:#4FC3B8; --teal-ink:#7ED8CF; --ok-bg:#183524; --ok:#8FE0A9; --wait-bg:#3A2E12; --wait:#F2C46B; --chip:#22303C; --info-bg:#1B2A4A; --info:#9DB8F5;
+  --mock:#2c2810; --mock-line:#6b5d22; --thumb:#2B3946; color-scheme:dark; }
+* { box-sizing:border-box }
+body { margin:0; background:var(--ground); color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; }
+a { color:var(--teal); text-decoration:none } button { font:inherit; color:inherit; cursor:pointer }
+.mockbar { background:var(--mock); border-bottom:1px solid var(--mock-line); padding-block:8px; padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)); display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; font-size:14px }
+.seg { display:inline-flex; border:1px solid var(--mock-line); border-radius:8px; overflow:hidden }
+.seg button { border:0; background:transparent; padding:4px 10px } .seg button[aria-pressed="true"] { background:var(--ink); color:var(--ground) }
+.shell { display:flex; flex-wrap:wrap; min-height:80vh }
+.side { flex:0 0 210px; background:var(--side); color:var(--side-ink); padding:20px 12px; display:flex; flex-direction:column; gap:2px }
+.brand { font-weight:600; color:var(--side-ink); padding:0 10px 14px; font-size:17px }
+.nav { padding:9px 10px; border-radius:8px; font-size:14px; color:var(--side-ink); display:flex; justify-content:space-between }
+.nav.on { background:var(--side-on); font-weight:600 }
+.nav-n { font-size:12px; padding:0 7px; border-radius:10px; background:#F59E0B; color:#1F2937; font-weight:600 }
+.main { flex:999 1 520px; min-width:0; padding-block:24px 40px; padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)); display:flex; flex-direction:column; gap:16px; max-width:980px }
+h1 { font-size:22px; margin:0 } h2 { font-size:16px; margin:0 } p { margin:0 }
+.muted { color:var(--muted) } .tiny { font-size:13px } .mono { font-family:ui-monospace,Consolas,monospace }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; display:flex; flex-direction:column; gap:10px }
+.tabs { display:flex; flex-wrap:wrap; gap:6px }
+.tab { border:1px solid var(--line); background:var(--card); border-radius:8px; padding:6px 12px; font-size:14px }
+.tab.on { background:var(--teal); border-color:var(--teal); color:#fff; font-weight:600 }
+.row { display:flex; gap:12px; align-items:flex-start; padding:10px 0; border-top:1px solid var(--line-soft); flex-wrap:wrap }
+.row:first-of-type { border-top:0 }
+.thumb { width:56px; height:72px; border-radius:6px; background:var(--thumb); display:grid; place-items:center; font-size:11px; color:var(--muted); flex:none; text-align:center; line-height:1.2 }
+.grow { flex:1 1 260px; min-width:0 }
+.chip { display:inline-block; font-size:12px; font-weight:600; padding:2px 8px; border-radius:999px; background:var(--chip); margin-right:4px; white-space:nowrap }
+.chip.ok { background:var(--ok-bg); color:var(--ok) } .chip.wait { background:var(--wait-bg); color:var(--wait) } .chip.info { background:var(--info-bg); color:var(--info) }
+.btn { border:1px solid var(--line); background:var(--card); border-radius:8px; padding:7px 12px; font-size:14px; min-height:36px }
+.btn.pri { background:var(--teal); border-color:var(--teal); color:#fff }
+.lane-h { display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap }
+.note { font-size:13px; color:var(--muted); background:var(--line-soft); border-radius:8px; padding:8px 10px }
+.ask { border:1px dashed var(--mock-line); background:var(--mock); border-radius:8px; padding:6px 10px; font-size:13px }
+.scroll { overflow-x:auto }
+table { width:100%; border-collapse:collapse; font-size:14px } th { text-align:left; color:var(--muted); font-weight:600; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap } td { padding:8px; border-bottom:1px solid var(--line-soft); vertical-align:top }
+.amount { text-align:right; font-family:ui-monospace,Consolas,monospace; white-space:nowrap }
+select.in { border:1px solid var(--line); background:var(--card); border-radius:8px; padding:6px 8px; min-height:36px }
+@media (max-width:640px) { .side { flex-basis:100%; flex-direction:row; flex-wrap:wrap; padding:10px } .brand { padding:6px 10px } }
+</style>
+<div class="mockbar" role="region" aria-label="Mock controls"><b>MOCK</b>
+  <span>Screen <span class="seg" id="view"><button aria-pressed="true" data-v="wa">Bookr › WhatsApp</button><button aria-pressed="false" data-v="cap">Bookr › Capture</button></span></span>
+  <span class="tiny">Invented sheets for the Fri 27 Nov shift, posted the next morning.</span>
+</div>
+<div class="shell">
+  <nav class="side" aria-label="Bookr">
+    <div class="brand">Bookr · XOXO</div>
+    <a class="nav" href="#" data-go="cap" id="nav-cap">Capture <span class="nav-n">3</span></a>
+    <a class="nav">Reconcile</a><a class="nav">Bank</a><a class="nav">POS</a>
+    <a class="nav" href="#" data-go="wa" id="nav-wa">WhatsApp</a><a class="nav">Reports</a>
+  </nav>
+  <main class="main" id="app"></main>
+</div>
+<script>
+const SHEETS = [
+  { kind: 'Cash summary', thumb: 'Cash<br>summary', sent: '28 Nov, 8:14 am', by: 'Reception', day: 'Fri 27 Nov', how: 'date on the sheet', state: 'read', rows: 'Closing cash ₹18,450 · 6 lines to review' },
+  { kind: 'Expense sheet', thumb: 'Expense<br>sheet', sent: '28 Nov, 8:15 am', by: 'Reception', day: 'Fri 27 Nov', how: 'date on the sheet', state: 'read', rows: '9 expenses · total ₹4,320 · to review' },
+  { kind: 'Cash register page', thumb: 'Register<br>page 1', sent: '28 Nov, 8:15 am', by: 'Reception', day: 'Fri 27 Nov', how: 'no date on the page, so the shift before it was posted', state: 'read', rows: '22 bills · page total ₹31,870 · to review' },
+  { kind: 'Cash register page', thumb: 'Register<br>page 2', sent: '28 Nov, 8:16 am', by: 'Reception', day: 'Fri 27 Nov', how: 'date on the sheet', state: 'reading', rows: '' },
+  { kind: 'Cash summary', thumb: 'Cash<br>summary', sent: '28 Nov, 9:02 am', by: 'Manager', day: 'Fri 27 Nov', how: 'date on the sheet', state: 'same', rows: '' },
+];
+let view = 'wa';
+const chipOf = (s) => s.state === 'reading' ? '<span class="chip info">Reading…</span>'
+  : s.state === 'same' ? '<span class="chip">Already in Capture</span>' : '<span class="chip ok">In Capture</span>';
+
+function wa() {
+  return `<div><h1>WhatsApp</h1><p class="tiny" style="color:var(--ok)">Listener on · last seen 1 min ago</p></div>
+  <div class="tabs"><span class="tab">To check 12</span><span class="tab">Confirmed 84</span><span class="tab on">Day sheets 5</span><span class="tab">Rejected 2</span><span class="tab">Duplicate 1</span></div>
+  <section class="card"><div class="lane-h"><h2>Fri 27 Nov shift</h2><span class="tiny muted">Posted in Guest payment the next morning</span></div>
+  ${SHEETS.map((s) => `<div class="row"><div class="thumb">${s.thumb}</div><div class="grow">
+      <div><strong>${s.kind}</strong> · ${s.day} ${chipOf(s)}</div>
+      <div class="tiny muted">sent ${s.sent} · ${s.by} · day: ${s.how}</div>
+      ${s.state === 'same' ? '<div class="tiny">The same sheet as one already in Capture, so it is not filed twice.</div>' : ''}
+      ${s.rows ? `<div class="tiny">${s.rows}</div>` : ''}</div>
+      ${s.state === 'reading' ? '' : `<a class="btn" href="#" data-go="cap">Open in Capture →</a>`}</div>`).join('')}
+  </section>
+  <div class="note">Day sheets are filed into Capture for their day and read there into draft rows. They never count as payment proof and are never deleted. Nothing is booked until a person approves it in Capture.</div>`;
+}
+
+function cap() {
+  return `<div><h1>Capture · Fri 27 Nov</h1><p class="tiny muted">Pages for this day: uploaded here, or filed from WhatsApp.</p></div>
+  <section class="card"><div class="scroll"><table><thead><tr><th>Page</th><th>From</th><th>Day</th><th>Read</th><th></th></tr></thead><tbody>
+    <tr><td><strong>Cash summary</strong></td><td class="tiny">WhatsApp · Guest payment<br>28 Nov, 8:14 am · Reception</td><td>Fri 27 Nov<br><a class="tiny" href="#" data-day>Change day</a></td><td><span class="chip wait">6 lines to review</span><div class="tiny muted">Closing cash ₹18,450</div></td><td><a class="btn pri" href="#">Review</a></td></tr>
+    <tr><td><strong>Expense list</strong></td><td class="tiny">WhatsApp · Guest payment<br>28 Nov, 8:15 am · Reception</td><td>Fri 27 Nov<br><a class="tiny" href="#" data-day>Change day</a></td><td><span class="chip wait">9 to review</span><div class="tiny muted">Total ₹4,320, matches the page total</div></td><td><a class="btn pri" href="#">Review</a></td></tr>
+    <tr><td><strong>Bill register</strong> · page 1</td><td class="tiny">WhatsApp · Guest payment<br>28 Nov, 8:15 am · Reception</td><td>Fri 27 Nov<br><span class="tiny muted">no date on the page</span> · <a class="tiny" href="#" data-day>Change day</a></td><td><span class="chip wait">22 bills to review</span><div class="tiny muted">Page total ₹31,870</div></td><td><a class="btn pri" href="#">Review</a></td></tr>
+    <tr><td><strong>Bill register</strong> · page 2</td><td class="tiny">WhatsApp · Guest payment<br>28 Nov, 8:16 am · Reception</td><td>Fri 27 Nov</td><td><span class="chip info">Reading…</span></td><td></td></tr>
+    <tr><td><strong>Software sales</strong> (CSV)</td><td class="tiny">Uploaded by the Accountant<br>28 Nov, 10:30 am</td><td>Fri 27 Nov</td><td><span class="chip ok">Approved</span></td><td><a class="btn" href="#">Open</a></td></tr>
+  </tbody></table></div>
+  <div id="dayform" hidden class="note">Move this page to another day: <select class="in" id="moveday" aria-label="Day"><option>Fri 27 Nov</option><option>Thu 26 Nov</option><option>Sat 28 Nov</option></select> <button class="btn" type="button" id="moved">Move</button></div>
+  </section>
+  <div class="ask">To decide: tap a WhatsApp page to see the photo with the message beside it (sender, time, caption)? Shown here as a "From" column only.</div>`;
+}
+
+function render() {
+  document.getElementById('app').innerHTML = view === 'wa' ? wa() : cap();
+  document.getElementById('nav-wa').classList.toggle('on', view === 'wa');
+  document.getElementById('nav-cap').classList.toggle('on', view === 'cap');
+  document.querySelectorAll('#view button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === view));
+}
+document.addEventListener('click', (e) => {
+  const g = e.target.closest('[data-go]'); if (g) { e.preventDefault(); view = g.dataset.go; render(); return; }
+  const v = e.target.closest('#view button'); if (v) { view = v.dataset.v; render(); return; }
+  if (e.target.closest('[data-day]')) { e.preventDefault(); document.getElementById('dayform').hidden = false; }
+  if (e.target.closest('#moved')) document.getElementById('dayform').hidden = true;
+});
+render();
+</script>
