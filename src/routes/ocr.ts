@@ -35,7 +35,7 @@ async function usage(db: DB, businessId: string, t: number) {
 }
 
 /** Reserves one read, atomically: under today's cap, under the parallel limit, and not already running for this page. */
-async function reserveRead(db: DB, env: Env, bid: string, user: string, uploadId: string, before: Record<string, unknown>): Promise<number> {
+async function reserveRead(db: DB, env: Env, bid: string, user: string | null, uploadId: string, before: Record<string, unknown>): Promise<number> {
   const l = limits(env);
   const t = now();
   const reserve = await stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at)
@@ -77,7 +77,7 @@ type ReadResult = { status: 200 | 400 | 409 | 422 | 429 | 502 | 503; body: Recor
  * server queue (every minute). A check that refuses the read (confirmed shift, rows already checked) throws; a read
  * that fails is answered with its error. Either way the page's place in the queue is settled here.
  */
-export async function readUpload(env: Env, bid: string, user: string, id: string): Promise<ReadResult> {
+export async function readUpload(env: Env, bid: string, user: string | null, id: string): Promise<ReadResult> {
   try {
     const r = await readOnce(env, bid, user, id);
     if (r.status === 200 || r.status === 422 || !(await retryLeft(env.DB, id, r.body.retry === true))) {
@@ -92,7 +92,7 @@ export async function readUpload(env: Env, bid: string, user: string, id: string
   }
 }
 
-async function readOnce(env: Env, bid: string, user: string, id: string): Promise<ReadResult> {
+async function readOnce(env: Env, bid: string, user: string | null, id: string): Promise<ReadResult> {
   const db = env.DB;
   const u = await one<{ id: string; kind: string; business_day: string; storage_key: string }>(db,
     'SELECT id, kind, business_day, storage_key FROM uploads WHERE id = ? AND business_id = ?', id, bid);
@@ -335,7 +335,7 @@ async function retryLeft(db: DB, uploadId: string, retryable: boolean): Promise<
 }
 
 /** Puts pages in the queue (those of this business that can be read and are not queued already). Returns how many. */
-export async function enqueueReads(db: DB, bid: string, user: string, ids: string[]): Promise<number> {
+export async function enqueueReads(db: DB, bid: string, user: string | null, ids: string[]): Promise<number> {
   const ok = ids.filter((x) => isUuid(x)).slice(0, 200);
   if (!ok.length) return 0;
   const t = now();
@@ -363,7 +363,7 @@ export async function runReadQueue(env: Env): Promise<{ started: number }> {
   const businesses = await all<{ id: string }>(db, 'SELECT id FROM businesses');
   const jobs: Promise<unknown>[] = [];
   for (const b of businesses) {
-    const waiting = await all<{ row_id: string; user_id: string; created_at: number }>(db, `SELECT q.row_id, q.user_id, q.created_at FROM audit_log q
+    const waiting = await all<{ row_id: string; user_id: string | null; created_at: number }>(db, `SELECT q.row_id, q.user_id, q.created_at FROM audit_log q
       WHERE q.business_id = ? AND q.action = 'ocr.queue' AND q.after IS NULL ORDER BY q.created_at LIMIT 50`, b.id);
     if (!waiting.length) continue;
     const u = await usage(db, b.id, t);

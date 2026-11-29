@@ -2187,6 +2187,36 @@ const fromLocalInput = (v) => {
 const MODE_LABELS = { cash: 'Cash', upi: 'UPI', card: 'Card', unknown: 'U/N (not given)', mixed: 'Part cash, part UPI' };
 const TYPE_LABELS = { fnb: 'F&B', room: 'Room' };
 const KIND_LABELS = { software_sales_csv: 'Software sales report', bill_register: 'Bill register', expense_list: 'Expense list', cash_summary: 'Cash account summary', single_bill: 'Single printed bill' };
+// A page that came from WhatsApp (29 Nov 2026): who sent it and when, how sure the sorting was, and the date on the sheet
+// when it differs from the shift it was sent in. "Sort again" files it as another kind or day, or takes it off Review.
+function waLine(w) {
+  if (!w) return '';
+  return html`<span class="note">From WhatsApp · ${w.sender || 'unknown'} · ${when(w.sentAt)}${w.sure === 0 ? html` · <span class="chip wait">type not sure</span>` : ''}${w.sheetDate && w.shiftDay && w.sheetDate !== w.shiftDay ? ` · date on sheet ${dayLabel(w.sheetDate)}, sent in the ${dayLabel(w.shiftDay)} shift` : !w.sheetDate ? ' · no date on the sheet: day from when it was sent' : ''}</span>`;
+}
+function waSortBox(biz, u) {
+  return html`<details class="menu" data-wasort="${u.id}"><summary class="btn plain" style="min-height:30px">Sort again</summary><div class="menu-pop" style="min-width:240px">
+    <label class="note" for="ws-k-${u.id}">This photo is</label>
+    <select id="ws-k-${u.id}" data-wsk>${['bill_register', 'expense_list', 'cash_summary'].map((k) => html`<option value="${k}" ${k === u.kind ? 'selected' : ''}>${KIND_LABELS[k]}</option>`)}<option value="not_sheet">Not a cash sheet</option></select>
+    <label class="note" for="ws-d-${u.id}">For the day</label>
+    <input id="ws-d-${u.id}" type="date" data-wsd value="${u.day}">
+    <div class="note">Rows already read on it are dropped and it is read again.</div>
+    <div class="form-msg" data-wsm></div>
+    <button type="button" class="btn" data-wsgo>Save</button></div></details>`;
+}
+function wireWaSort(biz, again) {
+  app.querySelectorAll('[data-wasort]').forEach((box) => {
+    const k = box.querySelector('[data-wsk]');
+    const d = box.querySelector('[data-wsd]');
+    k.addEventListener('change', () => { d.disabled = k.value === 'not_sheet'; });
+    box.querySelector('[data-wsgo]').addEventListener('click', async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await api('POST', `/businesses/${biz.id}/uploads/${box.dataset.wasort}/sort`, k.value === 'not_sheet' ? { kind: 'not_sheet' } : { kind: k.value, day: d.value });
+        await again(r.id);
+      } catch (err) { const m = box.querySelector('[data-wsm]'); m.textContent = err.message; m.className = 'form-msg error'; e.target.disabled = false; }
+    });
+  });
+}
 const DIFF_LABELS = {
   match: 'Match', amount: 'Amount differs', mode: 'Payment mode differs', amount_and_mode: 'Amount and mode differ',
   missing_in_register: 'Missing in register', missing_in_software: 'Missing in software', complimentary: 'Complimentary',
@@ -2417,6 +2447,7 @@ async function reviewView(biz, uploadId, highlightRow) {
       <div style="display:flex;justify-content:flex-end">${deleteButton(biz, u)}</div>
     </section>` : html`
     <section class="card ${isReg ? 'regphoto' : ''}" id="photocard" style="flex:2 1 420px;max-width:100%;padding:16px;gap:10px">
+      ${u.whatsapp ? html`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">${waLine(u.whatsapp)}${biz.actions.includes('rows.edit') ? waSortBox(biz, u) : ''}</div>` : ''}
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px" class="note"><span>Original page</span><span style="display:flex;gap:10px;align-items:center">${isReg ? html`<button type="button" class="btn plain" id="photoside2" style="min-height:30px">Back to strip</button>` : html`<a href="${fileUrl}" target="_blank" rel="noopener">Open full size</a>${deleteButton(biz, u)}`}</span></div>
       <div style="overflow:hidden;display:flex;justify-content:center"><img src="${fileUrl}" alt="Uploaded page" style="width:100%;border:1px solid var(--field);border-radius:6px;background:#FBFAF6;transition:transform .2s" id="pimg"></div>
       <div class="form-row" style="align-items:center">
@@ -2458,6 +2489,7 @@ async function reviewView(biz, uploadId, highlightRow) {
   wireShell();
   wireShiftBar(biz);
   wireDeletes(biz, () => document.getElementById('rmsg'), () => go(`#/b/${biz.id}/review`));
+  wireWaSort(biz, (id) => go(id ? `#/b/${biz.id}/review/${id}` : `#/b/${biz.id}/review`));
   document.getElementById('pimg')?.addEventListener('error', (e) => { e.target.replaceWith(Object.assign(document.createElement('div'), { className: 'note', textContent: 'This file is a PDF. Use Open full size.' })); });
   wireReadPage(biz, u);
   const dayForm = document.getElementById('dayform');
@@ -2601,13 +2633,15 @@ async function reviewListView(biz, find) {
     <section class="card" style="gap:4px">
       ${pages.length ? pages.map((u) => html`
         <div class="list-row">
-          <a href="#/b/${biz.id}/review/${u.id}" style="color:inherit"><strong>${kindLabel(u)}</strong> · ${dayLabel(u.day)}${u.rows != null ? ` · ${u.rows} row${u.rows === 1 ? '' : 's'}` : ''}${u.open ? ` · ${u.open} to check` : ''}</a>
-          <span style="display:flex;gap:10px;align-items:center">${u.totalDiffers ? html`<span class="chip bad">Total differs</span>` : ''}${chip(u.status)}<a href="#/b/${biz.id}/review/${u.id}">Review</a>${deleteButton(biz, u)}</span>
+          <span><a href="#/b/${biz.id}/review/${u.id}" style="color:inherit"><strong>${kindLabel(u)}</strong> · ${dayLabel(u.day)}${u.rows != null ? ` · ${u.rows} row${u.rows === 1 ? '' : 's'}` : ''}${u.open ? ` · ${u.open} to check` : ''}</a>
+            ${u.waId ? html`<br>${waLine({ sender: u.waSender, sentAt: u.waSentAt, sure: u.waSure, sheetDate: u.waSheetDate, shiftDay: u.waShiftDay })}` : ''}</span>
+          <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${u.totalDiffers ? html`<span class="chip bad">Total differs</span>` : ''}${chip(u.status)}${u.waId && biz.actions.includes('rows.edit') ? waSortBox(biz, u) : ''}<a href="#/b/${biz.id}/review/${u.id}">Review</a>${deleteButton(biz, u)}</span>
         </div>`) : html`<div class="note">No pages yet. <a href="#/b/${biz.id}/bringin">Bring one in</a>.</div>`}
     </section>`));
   wireShell();
   wireDeletes(biz, () => document.getElementById('rlmsg'), () => reviewListView(biz));
   wireFindBill(biz, find);
+  wireWaSort(biz, () => reviewListView(biz));
 }
 
 /** Fields Claude could not read with confidence, while nobody has checked the row yet. */

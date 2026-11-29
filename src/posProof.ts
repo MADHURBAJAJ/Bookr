@@ -301,7 +301,7 @@ export async function loadProof(db: DB, businessId: string, from: number, to: nu
     `SELECT i.id, i.kind, i.amount_paise, i.bill_no, i.card_approval, i.caption, i.sent_at, i.doc_at, i.wa_message_id, i.reply_to_id,
        coalesce(i.sender_name, i.sender_number) AS sender, i.read_status, i.status
      FROM wa_items i JOIN wa_groups g ON g.id = i.group_id
-     WHERE i.business_id = ? AND g.pos_proof = 1 AND (i.sent_at BETWEEN ? AND ?${late}) ORDER BY i.sent_at`, businessId, lo, hi, ...lateArgs);
+     WHERE i.business_id = ? AND g.pos_proof = 1 AND (i.kind IS NULL OR i.kind NOT IN ('bill_register', 'expense_list', 'cash_summary')) AND (i.sent_at BETWEEN ? AND ?${late}) ORDER BY i.sent_at`, businessId, lo, hi, ...lateArgs);
   const items: ProofItem[] = rows.filter((r) => r.read_status === 'read' && r.status !== 'rejected' && r.status !== 'duplicate')
     .map((r) => ({ id: r.id, kind: r.kind, amountPaise: r.amount_paise, billNo: r.bill_no, cardApproval: r.card_approval, caption: r.caption,
       sentAt: r.sent_at, docAt: r.doc_at, messageId: r.wa_message_id, replyTo: r.reply_to_id, sender: r.sender }));

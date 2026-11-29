@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import type { AppEnv } from '../types';
+import type { AppEnv, Env } from '../types';
 import { requireRole } from '../auth';
 import { all, isShiftConfirmed, isUniqueViolation, newId, now, one, stmt, type DB } from '../db';
 import { body, date, fail, isUuid, optionalPaise, paise, text } from '../http';
 import { MAX_UPLOAD_BYTES, serveStored, sniffImage, storageKey } from '../files';
+import { fileSheet, isSheet } from '../waSheets';
 import { cashSummaryChecks, LARGE_DISCOUNT_PCT, numberContext, numberFlags, refreshComparisons, suggestBills, type SummaryValues } from '../sales';
 import { headFromItem, headFromWords, loadHistory, loadItemHistory, loadParties, markLearned, resolveVendor } from '../parties';
 import { addDays, istDay, shiftDayOf } from '../time';
@@ -96,8 +97,10 @@ captureRoutes.get('/businesses/:businessId/uploads', requireRole('rows.edit'), a
           (SELECT coalesce(sum(p.amount_paise), 0) FROM register_payments p JOIN register_rows r ON r.id = p.register_row_id WHERE r.upload_id = u.id))
         WHEN u.kind = 'expense_list' THEN (SELECT coalesce(sum(amount_paise), 0) FROM transactions t WHERE t.upload_id = u.id) <> u.page_written_total_paise
         ELSE NULL END AS totalDiffers,
-      u.ocr_engine AS ocrEngine
-    FROM uploads u WHERE u.business_id = ? ORDER BY u.created_at DESC LIMIT 100`, bid);
+      u.ocr_engine AS ocrEngine,
+      w.id AS waId, coalesce(w.sender_name, w.sender_number) AS waSender, w.sent_at AS waSentAt, w.sheet_date AS waSheetDate,
+      w.shift_day AS waShiftDay, w.sheet_sure AS waSure, w.caption AS waCaption
+    FROM uploads u LEFT JOIN wa_items w ON w.id = u.wa_item_id WHERE u.business_id = ? ORDER BY u.created_at DESC LIMIT 100`, bid);
   // Software reports, with the shifts each one covers, for the Review list.
   const reportRows = await all<{ uploadId: string; id: string; coversFrom: number; coversTo: number; added: number; skipped: number;
     flagged: number; openConflicts: number; replacedBy: string | null }>(db, `
@@ -132,6 +135,12 @@ captureRoutes.delete('/businesses/:businessId/uploads/:uploadId', requireRole('r
   const user = c.get('user').id;
   const u = await getUpload(db, bid, c.req.param('uploadId'));
   if (!['owner', 'accountant'].includes(c.get('role')) && u.uploaded_by !== user) fail(403, 'Entry staff can delete only their own uploads.');
+  return c.json({ ok: true, ...(await removeUpload(c.env, bid, user, u)) });
+});
+
+/** Deletes a page and its unapproved lines, unless something on it is approved or its shift is confirmed. */
+async function removeUpload(env: Env, bid: string, user: string, u: Upload) {
+  const db = env.DB;
 
   const report = await one<{ id: string; bill_count: number }>(db, 'SELECT id, bill_count FROM sales_reports WHERE upload_id = ?', u.id);
   if (report && (await one(db, 'SELECT 1 AS ok FROM sales_reports WHERE replaced_by = ?', report.id))) {
@@ -168,9 +177,33 @@ captureRoutes.delete('/businesses/:businessId/uploads/:uploadId', requireRole('r
     if (isShiftConfirmed(e)) fail(409, CONFIRMED);
     throw e;
   }
-  await c.env.UPLOADS.delete(u.storage_key);
+  await env.UPLOADS.delete(u.storage_key);
   for (const d of days) await refreshComparisons(db, bid, d, user);
-  return c.json({ ok: true, ...counts });
+  return counts;
+}
+
+// A sheet from WhatsApp sorted again by the accountant (29 Nov 2026): another kind or another day files it again (and
+// reads it again); "not a sheet" takes it off Review. Not once something on the page is approved or its shift confirmed.
+captureRoutes.post('/businesses/:businessId/uploads/:uploadId/sort', requireRole('rows.edit'), async (c) => {
+  const db = c.env.DB;
+  const bid = c.get('businessId');
+  const user = c.get('user').id;
+  const u = await getUpload(db, bid, c.req.param('uploadId'));
+  const w = await one<{ wa: string | null }>(db, 'SELECT wa_item_id AS wa FROM uploads WHERE id = ?', u.id);
+  if (!w?.wa) fail(400, 'Only a page that came from WhatsApp can be sorted again.');
+  const data = await body(c);
+  const kind = data.kind;
+  if (kind !== 'not_sheet' && !isSheet(typeof kind === 'string' ? kind : null)) fail(400, 'Choose register, expense list, cash summary, or not a sheet.');
+  const day = kind === 'not_sheet' ? null : date(data, 'day', 'Day');
+  if (day && day > istDay(Date.now())) fail(400, 'The day cannot be in the future.');
+  if (kind === u.kind && day === u.business_day) return c.json({ ok: true, id: u.id });
+  await removeUpload(c.env, bid, user, u);
+  await stmt(db, `UPDATE wa_items SET kind = ?, upload_id = NULL, status = 'pending', reviewed_by = ?, reviewed_at = ? WHERE id = ? AND business_id = ?`,
+    kind === 'not_sheet' ? 'other' : kind, user, now(), w.wa, bid).run();
+  await stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at)
+    VALUES (?, ?, 'wa.sheet.sort', 'wa_items', ?, ?, ?, ?)`, bid, user, w.wa, JSON.stringify({ kind: u.kind, day: u.business_day }), JSON.stringify({ kind, day }), now()).run();
+  const id = kind === 'not_sheet' ? null : await fileSheet(c.env, w.wa, { day: day!, by: user });
+  return c.json({ ok: true, id });
 });
 
 // Finds register rows by bill number (any part of it, e.g. the last digits) across every page.
@@ -197,7 +230,11 @@ captureRoutes.get('/businesses/:businessId/uploads/:uploadId', requireRole('rows
   const bid = c.get('businessId');
   const u = await getUpload(db, bid, c.req.param('uploadId'));
   const base = { id: u.id, kind: u.kind, day: u.business_day, status: u.status, pageWrittenTotalPaise: u.page_written_total_paise, columnTotals: u.page_column_totals ? JSON.parse(u.page_column_totals) : null, ocrEngine: u.ocr_engine, uploadedBy: u.uploaded_by, createdAt: u.created_at,
-    fromSoftware: u.storage_key.startsWith('software-added/') };
+    fromSoftware: u.storage_key.startsWith('software-added/'),
+    // A page from WhatsApp (29 Nov 2026): who sent it and when, and how it was sorted.
+    whatsapp: await one<{ sender: string | null; sentAt: number; sheetDate: string | null; shiftDay: string | null; sure: number | null; caption: string | null }>(db,
+      `SELECT coalesce(w.sender_name, w.sender_number) AS sender, w.sent_at AS sentAt, w.sheet_date AS sheetDate, w.shift_day AS shiftDay,
+         w.sheet_sure AS sure, w.caption FROM uploads x JOIN wa_items w ON w.id = x.wa_item_id WHERE x.id = ?`, u.id) };
   if (u.kind === 'bill_register') {
     // One round trip for everything that needs only the page and its shift (17 Nov 2026: the page took ~2.7 s one query at a time).
     const [rows, pays, shift, swBills, shiftRows, elsewhereList, pages, others, otherPays, deleted] = await Promise.all([all<{ id: string }>(db, `SELECT id, line_no AS lineNo, bill_no AS billNo, bill_type AS billType, amount_paise AS amountPaise,

@@ -8,14 +8,16 @@ import type { Env } from './types';
 import { all, now, one, stmt, type DB } from './db';
 import { OcrError, readWithClaude, type PageImage } from './claude';
 import { parsePaise } from './money';
-import { istDay, istToMs } from './time';
+import { istDay, istToMs, shiftDayOf } from './time';
+import { fileSheet, fileWaitingSheets, isSheet, type SheetKind } from './waSheets';
+export { SHEET_KINDS, isSheet, type SheetKind } from './waSheets';
 import { findDuplicate, markDuplicate, pairGroup } from './waPair';
 
 const Rupees = z.string().nullable().describe('Rupees exactly as shown: digits with a decimal point if shown, no ₹ sign, no commas. null if not shown or unreadable.');
 const Text = z.string().nullable();
 
 export const WaReading = z.object({
-  kind: z.enum(['upi', 'bill', 'card', 'other']).describe('upi: a UPI payment screen or receipt (Paytm, Google Pay, PhonePe, a bank app, or a photo of a phone showing one). bill: a printed bill or invoice. card: a card machine (POS terminal) charge slip, or a photo of the card machine\'s own screen showing a card payment. other: anything else.'),
+  kind: z.enum(['upi', 'bill', 'card', 'bill_register', 'expense_list', 'cash_summary', 'other']).describe('upi: a UPI payment screen or receipt (Paytm, Google Pay, PhonePe, a bank app, or a photo of a phone showing one). bill: a printed bill or invoice. card: a card machine (POS terminal) charge slip, or a photo of the card machine\'s own screen showing a card payment. bill_register: a handwritten register page listing many bills, one per line (bill number, amount, and how each was paid: cash, UPI, card). expense_list: a handwritten list of cash spent (what for, amount), often headed Expenses. cash_summary: a handwritten or printed day-end cash sheet with totals (sales by cash, UPI and card, expenses, cash in hand or handed over). other: anything else.'),
   legible: z.enum(['clear', 'unsure', 'unreadable']).describe('clear: every value you give is plainly readable. unsure: some values are a best guess (blur, glare, cracks, partly covered). unreadable: the key values cannot be read.'),
   upi: z.object({
     amount: Rupees,
@@ -50,6 +52,10 @@ export const WaReading = z.object({
     last4: Text.describe('The last 4 digits of the card number (printed like XXXX XXXX XXXX 1234). Digits only. null if not shown.'),
     status: z.enum(['approved', 'declined', 'unknown']).describe('approved only when the slip or screen says APPROVED / SALE completed / Transaction successful; declined when it says DECLINED, VOID or failed.'),
   }).nullable().describe('Fill only when kind is card; otherwise null.'),
+  sheet: z.object({
+    date: Text.describe('The date written on the sheet (at the top, or beside the first line), exactly as written, e.g. "27/11", "27-11-26", "27 Nov". null if no date is written. Not the date the photo was sent.'),
+    sure: z.boolean().describe('true when the page is plainly that kind of sheet; false when it could be another kind (e.g. a register or a cash summary).'),
+  }).nullable().optional().describe('Fill only when kind is bill_register, expense_list or cash_summary; otherwise null. Do not read the rows: only the date and the kind.'),
   unclear: z.array(z.string()).describe('Names of the fields that are shown but could not be read with confidence. A field the image simply does not show is null and is not listed here.'),
 });
 export type WaReading = z.infer<typeof WaReading>;
@@ -64,6 +70,7 @@ function istWall(ms: number) {
 export function waInstructions(item: { sent_at: number; caption: string | null; group_name: string }) {
   return [
     'This image or PDF was posted in a WhatsApp work group of a hotel in Goa, India. It is usually a guest\'s UPI payment screen (often a photo of the guest\'s phone), a printed bill from the hotel, a card machine\'s charge slip, or a photo of the card machine\'s screen after a card payment.',
+    'It can also be a photo of a cash sheet the staff keep by hand: the bill register page, the expense list, or the day-end cash summary. For these, only say which sheet it is and the date written on it; do not read the rows.',
     `Message details: group "${item.group_name}", sent ${istWall(item.sent_at)} India time${item.caption ? `, caption "${item.caption.slice(0, 200)}"` : ''}.`,
     'Read only what the image shows. Never fill a value from the caption or guess one: give null and name the field in unclear instead.',
     'Ignore adverts, offers, scratch cards and rewards on payment screens.',
@@ -74,7 +81,7 @@ export function waInstructions(item: { sent_at: number; caption: string | null; 
 const KEY_FIELDS = new Set(['amount', 'date', 'time', 'utr', 'status', 'bill_no', 'total', 'approval_code']);
 
 export interface WaRead {
-  kind: 'upi' | 'bill' | 'card' | 'other';
+  kind: 'upi' | 'bill' | 'card' | 'other' | SheetKind;
   amountPaise: number | null;
   utr: string | null;
   billNo: string | null;
@@ -83,12 +90,15 @@ export interface WaRead {
   docAt: number | null;
   failed: boolean;
   notes: string[];
+  /** A cash sheet: the date written on it (YYYY-MM-DD) and whether the sorting was sure. */
+  sheetDate?: string | null;
+  sheetSure?: boolean | null;
 }
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
 /** A date as written on a screen or bill (Claude copies it as shown): "2026-11-23", "23/11/26" (day first, as in India),
- *  "23 Nov", "23 November 2026", "Nov 23, 2026". With no year: the message's year, or the year before when that would
+ *  "27/11" (no year), "23 Nov", "23 November 2026", "Nov 23, 2026". With no year: the message's year, or the year before when that would
  *  put it days after the message (a 31 Dec payment sent on 1 Jan). null when it is not a real date. */
 export function parseDate(text: string | null, sentAt: number): { y: number; m: number; d: number } | null {
   const v = (text ?? '').trim().replace(/\s+/g, ' ');
@@ -96,6 +106,8 @@ export function parseDate(text: string | null, sentAt: number): { y: number; m: 
   let r: RegExpExecArray | null;
   if ((r = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(v))) { y = +r[1]; m = +r[2]; d = +r[3]; }
   else if ((r = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/.exec(v))) { d = +r[1]; m = +r[2]; y = r[3].length === 2 ? 2000 + +r[3] : +r[3]; }
+  // "27/11" (a handwritten sheet often has no year): day first, the year worked out below.
+  else if ((r = /^(\d{1,2})[/.-](\d{1,2})$/.exec(v))) { d = +r[1]; m = +r[2]; }
   else if ((r = /^(\d{1,2})(?:st|nd|rd|th)? ([A-Za-z]{3,9})\.?,? ?(\d{4})?$/.exec(v))) { d = +r[1]; m = MONTHS.indexOf(r[2].slice(0, 3).toLowerCase()) + 1; y = r[3] ? +r[3] : null; }
   else if ((r = /^([A-Za-z]{3,9})\.? (\d{1,2}),? ?(\d{4})?$/.exec(v))) { m = MONTHS.indexOf(r[1].slice(0, 3).toLowerCase()) + 1; d = +r[2]; y = r[3] ? +r[3] : null; }
   else return null;
@@ -151,6 +163,14 @@ export function settle(r: WaReading, sentAt: number): WaRead {
     else if (r.legible === 'unsure') notes.push('Check: some values are a best guess.');
   }
   let out: WaRead = { kind: r.kind, amountPaise: null, utr: null, billNo: null, cardApproval: null, cardLast4: null, docAt: null, failed: false, notes };
+  if (isSheet(r.kind)) {
+    // A cash sheet: only which sheet and its date. The page itself is read in full on Review.
+    const d = parseDate(r.sheet?.date ?? null, sentAt);
+    out.sheetDate = d ? `${d.y}-${pad(d.m)}-${pad(d.d)}` : null;
+    out.sheetSure = r.sheet?.sure ?? false;
+    if (r.sheet?.date && !d) notes.push(`The date on the sheet ("${r.sheet.date}") could not be understood.`);
+    return out;
+  }
   if (r.kind === 'upi' && r.upi) {
     const u = r.upi;
     out = { ...out, amountPaise: money(u.amount), utr: u.utr?.replace(/\s+/g, '') || null, docAt: docTime(u.date, u.time, sentAt) };
@@ -203,6 +223,8 @@ export async function runWaQueue(env: Env): Promise<{ read: number; failed: numb
   const db = env.DB;
   const t = now();
   await deleteOldOther(env, t);
+  // A sheet sorted but not filed yet (its file copy failed): try again, whatever today's reading limit.
+  await fileWaitingSheets(env).catch((e: unknown) => console.error('wa sheets', e));
   if (!env.ANTHROPIC_API_KEY) return { read: 0, failed: 0, skipped: 'no key' };
   await stmt(db, `UPDATE wa_items SET read_status = 'waiting' WHERE read_status = 'reading' AND read_started_at < ?`, t - STALE_MS).run();
   const l = waLimits(env);
@@ -253,11 +275,15 @@ async function readItem(env: Env, it: Item): Promise<boolean> {
     await db.batch([
       stmt(db, `UPDATE wa_items SET read_status = 'read', read_tries = read_tries + 1, read_after = NULL, kind = ?, extracted_json = ?,
           amount_paise = ?, utr = ?, bill_no = ?, card_approval = ?, card_last4 = ?, doc_at = ?, read_note = ?,
+          shift_day = ?, sheet_date = ?, sheet_sure = ?,
           status = CASE WHEN ? AND status = 'pending' THEN 'rejected' ELSE status END WHERE id = ?`,
         s.kind, JSON.stringify({ model, reading: data }), s.amountPaise, s.utr, s.billNo, s.cardApproval, s.cardLast4, s.docAt, s.notes.join(' ') || null,
+        isSheet(s.kind) ? shiftDayOf(it.sent_at) : null, s.sheetDate ?? null, s.sheetSure == null ? null : s.sheetSure ? 1 : 0,
         s.failed ? 1 : 0, it.id),
       audit({ ok: true, model, kind: s.kind }),
     ]);
+    // A cash sheet becomes a page on Review, read there in full (29 Nov 2026).
+    if (isSheet(s.kind)) await fileSheet(env, it.id).catch((e: unknown) => console.error('wa sheet', e));
     return true;
   } catch (e) {
     const err = e instanceof OcrError ? e : new OcrError(502, 'Reading failed unexpectedly.');

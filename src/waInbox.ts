@@ -56,8 +56,8 @@ export async function listenerStatus(db: DB, t = now()) {
 export async function inbox(db: DB, bid: string, tab: Tab) {
   const limit = tab === 'pending' ? 1000 : 300;
   const [rows, counts, groups, listener] = await Promise.all([
-    all<ItemRow>(db, `${ITEM_SQL} WHERE i.business_id = ? AND i.status = ? ORDER BY i.sent_at DESC LIMIT ${limit}`, bid, tab),
-    all<{ status: string; n: number }>(db, 'SELECT status, count(*) AS n FROM wa_items WHERE business_id = ? GROUP BY status', bid),
+    all<ItemRow>(db, `${ITEM_SQL} WHERE i.business_id = ? AND i.status = ? AND (i.kind IS NULL OR i.kind NOT IN ('bill_register', 'expense_list', 'cash_summary')) ORDER BY i.sent_at DESC LIMIT ${limit}`, bid, tab),
+    all<{ status: string; n: number }>(db, `SELECT status, count(*) AS n FROM wa_items i WHERE business_id = ? AND (i.kind IS NULL OR i.kind NOT IN ('bill_register', 'expense_list', 'cash_summary')) GROUP BY status`, bid),
     one<{ n: number }>(db, 'SELECT count(*) AS n FROM wa_groups WHERE business_id = ? AND active = 1', bid),
     listenerStatus(db),
   ]);
