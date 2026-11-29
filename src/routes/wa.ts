@@ -10,8 +10,11 @@ import { HeartbeatBody, heartbeat, ingest, IngestMeta, readGroupIds, secretOk, W
 import { runWaQueue } from '../waRead';
 import { noteLink } from '../waLink';
 import { PairError, pairByHand, unpair } from '../waPair';
+import { ackSend, checksList, closeCheck, nextSends, postGroupIds, runChecks } from '../waChecks';
 import { addGroup, confirmAgreeing, confirmItem, confirmPair, editGroup, editItem, groupsView, inbox, InboxError, itemFile, rejectItem,
-  restoreItem, TABS, type ItemEdit, type Tab } from '../waInbox';
+  restoreItem, setPostChecks, TABS, type ItemEdit, type Tab } from '../waInbox';
+import { shiftDayOf } from '../time';
+import { ingestText, TextMeta } from '../wa';
 
 /**
  * The WhatsApp listener's two calls (see src/wa.ts). Not under /businesses and not signed in: the listener sends the
@@ -66,7 +69,41 @@ waRoutes.post('/wa/heartbeat', async (c) => {
   if (!parsed.success) fail(400, 'Heartbeat is not right.');
   const at = await heartbeat(c.env.DB, parsed.data);
   const link = await noteLink(c.env.DB, parsed.data);
-  return c.json({ ok: true, serverTime: at, readGroups: await readGroupIds(c.env.DB), link });
+  return c.json({ ok: true, serverTime: at, readGroups: await readGroupIds(c.env.DB), postGroups: await postGroupIds(c.env.DB), link });
+});
+
+// The payment checks (29 Nov 2026, see src/waChecks.ts): the listener sends group text messages (staff replies), asks
+// what to post, and says what it posted.
+// - POST /wa/text  { messageId, groupId, senderNumber?, senderName?, sentAt, text, replyTo? }  201 stored, 200 dropped.
+// - GET /wa/outbox  { send: [{ id, groupId, kind: message | react, text?, quote?, mention?, react? { messageId, emoji } }] }
+//   up to 10, in the order to send, within 60 an hour a group. "{poster}" in a text is the tag of the mention's sender.
+// - POST /wa/outbox/ack  { id, ok, sentMessageId?, error? }
+waRoutes.post('/wa/text', async (c) => {
+  await checkSecret(c);
+  let raw: unknown;
+  try { raw = await c.req.json(); } catch { fail(400, 'Request body must be a JSON object.'); }
+  const parsed = TextMeta.safeParse(raw);
+  if (!parsed.success) fail(400, `Text is not right: ${parsed.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`.slice(0, 300));
+  const r = await ingestText(c.env.DB, parsed.data);
+  if (r.stored) {
+    try { c.executionCtx.waitUntil(runChecks(c.env).catch((e) => console.error('wa checks', e))); } catch { /* tests: the minute job does it */ }
+  }
+  return c.json(r, r.stored ? 201 : 200);
+});
+
+waRoutes.get('/wa/outbox', async (c) => {
+  await checkSecret(c);
+  return c.json({ send: await nextSends(c.env.DB) });
+});
+
+waRoutes.post('/wa/outbox/ack', async (c) => {
+  await checkSecret(c);
+  let b: Record<string, unknown> = {};
+  try { b = await c.req.json(); } catch { fail(400, 'Request body must be a JSON object.'); }
+  if (typeof b.id !== 'string' || !isUuid(b.id) || typeof b.ok !== 'boolean') fail(400, 'Send { id, ok }.');
+  const sent = typeof b.sentMessageId === 'string' && b.sentMessageId.length <= 128 ? b.sentMessageId : undefined;
+  const error = typeof b.error === 'string' ? b.error : undefined;
+  return c.json({ ok: await ackSend(c.env.DB, { id: b.id as string, ok: b.ok as boolean, sentMessageId: sent, error }) });
 });
 
 // ----- the inbox (phase 4)
@@ -172,6 +209,25 @@ waInboxRoutes.post(`${B}/pairs`, requireRole('wa.review'), async (c) => {
 
 waInboxRoutes.delete(`${B}/pairs/:id`, requireRole('wa.review'), async (c) => {
   await act(() => unpair(c.env.DB, c.get('businessId'), idParam(c), c.get('user').id));
+  return c.json({ ok: true });
+});
+
+// The accountant's list of payment checks for a shift, and closing one by hand.
+waInboxRoutes.get(`${B}/checks`, requireRole('wa.review'), async (c) => {
+  const day = c.req.query('day') ?? shiftDayOf(Date.now());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail(400, 'day must be a date.');
+  return c.json({ day, checks: await checksList(c.env.DB, c.get('businessId'), day) });
+});
+
+waInboxRoutes.post(`${B}/checks/:id/close`, requireRole('wa.review'), async (c) => {
+  if (!await closeCheck(c.env.DB, c.get('businessId'), idParam(c), c.get('user').id)) fail(404, 'Check not found or already closed.');
+  return c.json({ ok: true });
+});
+
+waInboxRoutes.post(`${B}/groups/:id/post-checks`, requireRole('wa.post'), async (c) => {
+  const b = await body(c);
+  if (typeof b.on !== 'boolean') fail(400, 'on must be true or false.');
+  await act(() => setPostChecks(c.env.DB, c.get('businessId'), c.get('user').id, idParam(c), b.on as boolean));
   return c.json({ ok: true });
 });
 

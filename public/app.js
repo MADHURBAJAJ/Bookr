@@ -10710,12 +10710,14 @@ async function waGroupsView(biz) {
     <td><select data-f="defaultHeadId" class="compact">${headOpts(g.defaultHeadId)}</select></td>
     <td>${g.active ? html`<span class="chip ok">On</span>` : html`<span class="chip mute">Off</span>`}</td>
     <td><label class="tiny" style="white-space:nowrap" title="Guest payment proof (UPI screenshots, card slips, cash on bill photos) for the POS Payments list"><input type="checkbox" data-wgproof ${g.posProof ? 'checked' : ''}> POS proof</label></td>
+    <td>${g.posProof && biz.actions.includes('wa.post') ? html`<label class="tiny" style="white-space:nowrap" title="Bookr puts ✅ on matching proof and asks in this group about what does not, from the reception number (at most 60 an hour)"><input type="checkbox" data-wgpost ${g.postChecks ? 'checked' : ''}> Post checks</label>`
+      : g.postChecks ? html`<span class="chip ok">Posting checks</span>` : ''}</td>
     <td style="white-space:nowrap"><button type="button" class="btn plain wa-b" data-wgsave>Save</button>
       <button type="button" class="btn plain wa-b" data-wgon="${g.active ? '' : '1'}">${g.active ? 'Stop reading' : 'Read'}</button><span class="form-msg"></span></td></tr>`;
   render(shell(biz, 'wagroups', 'WhatsApp groups', 'Photos are taken only from groups that are on. The listener on the billing PC sends the groups it can see.', html`
     ${deps}
     <section class="card"><h2>Read</h2>
-      ${d.groups.length ? html`<div class="scroll"><table style="min-width:720px"><thead><tr><th>Group</th><th>Department</th><th>Default head</th><th>Read</th><th>Payments</th><th></th></tr></thead>
+      ${d.groups.length ? html`<div class="scroll"><table style="min-width:820px"><thead><tr><th>Group</th><th>Department</th><th>Default head</th><th>Read</th><th>Payments</th><th>In the group</th><th></th></tr></thead>
         <tbody>${d.groups.map(row)}</tbody></table></div>` : html`<div class="note">None yet.</div>`}</section>
     <section class="card"><h2>Seen by the listener, not read</h2>
       ${d.seen.length ? html`<div class="scroll"><table style="min-width:520px"><tbody>${d.seen.map((s) => html`<tr data-waseen="${s.waGroupId}">
@@ -10731,6 +10733,13 @@ async function waGroupsView(biz) {
     const tr = b.closest('tr');
     go2(b, () => api('PATCH', `/businesses/${biz.id}/wa/groups/${tr.dataset.wagroup}`, { department: val(tr, 'department'), defaultHeadId: val(tr, 'defaultHeadId'),
       posProof: tr.querySelector('[data-wgproof]').checked }));
+  }));
+  // Owner only (29 Nov 2026): Bookr posting ✅ and questions in the group from the reception number.
+  app.querySelectorAll('[data-wgpost]').forEach((b) => b.addEventListener('change', () => {
+    const tr = b.closest('tr');
+    b.disabled = true;
+    api('POST', `/businesses/${biz.id}/wa/groups/${tr.dataset.wagroup}/post-checks`, { on: b.checked })
+      .then(() => waGroupsView(biz)).catch((err) => { b.disabled = false; b.checked = !b.checked; showError(tr.querySelector('.form-msg'), err); });
   }));
   app.querySelectorAll('[data-wgon]').forEach((b) => b.addEventListener('click', () => {
     const tr = b.closest('tr');

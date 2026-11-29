@@ -1,5 +1,6 @@
-// The listener's two calls to Bookr (src/routes/wa.ts in the Bookr repo): POST /api/wa/ingest with each file, and
-// POST /api/wa/heartbeat every minute. The secret goes in the X-Bookr-WA-Secret header, never in the address.
+// The listener's calls to Bookr (src/routes/wa.ts in the Bookr repo): POST /api/wa/ingest with each file,
+// POST /api/wa/text with each text of a read group, POST /api/wa/heartbeat every minute, and for group posts
+// GET /api/wa/outbox and POST /api/wa/outbox/ack. The secret goes in the X-Bookr-WA-Secret header, never in the address.
 
 const HEADER = 'X-Bookr-WA-Secret';
 
@@ -27,6 +28,15 @@ export function classify(status) {
 }
 
 export function bookrClient({ url, secret, version, fetchFn = fetch }) {
+  async function json(method, path, body) {
+    const res = await fetchFn(`${url}${path}`, {
+      method, headers: { [HEADER]: secret, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(30_000),
+    });
+    let out = null;
+    try { out = await res.json(); } catch { /* not JSON */ }
+    return { status: res.status, body: out };
+  }
   return {
     async ingest(meta, bytes) {
       const form = new FormData();
@@ -40,6 +50,10 @@ export function bookrClient({ url, secret, version, fetchFn = fetch }) {
       try { body = await res.json(); } catch { /* not JSON */ }
       return { status: res.status, body };
     },
+
+    text: (meta) => json('POST', '/api/wa/text', meta),
+    outbox: () => json('GET', '/api/wa/outbox'),
+    ack: (body) => json('POST', '/api/wa/outbox/ack', body),
 
     async heartbeat(body) {
       const res = await fetchFn(`${url}/api/wa/heartbeat`, {

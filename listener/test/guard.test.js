@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertGuardInPlace, checkOutgoing, GuardError, guardedLogger, libraryDir, newStats, statsLine, topNode } from '../src/guard.js';
+import { assertGuardInPlace, checkOutgoing, groupPermit, GuardError, guardedLogger, libraryDir, newStats, statsLine, topNode } from '../src/guard.js';
 
 const me = { id: '919800000000:5@s.whatsapp.net', lid: '123456789:5@lid' };
 const ok = (xml) => checkOutgoing(xml, me).ok;
@@ -83,4 +83,59 @@ test('refuses to start when the installed library no longer sends every frame th
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('a group post goes out only under an open permit for that group: one frame, its kind, 60 seconds', () => {
+  const G = '120363000000000001@g.us';
+  const H = '120363000000000002@g.us';
+  let t = 0;
+  const p = groupPermit({ now: () => t });
+  const out = (xml) => checkOutgoing(xml, me, null, p);
+  const text = (to, id, extra = '') => `<message to='${to}' type='text' id='${id}'${extra}><participants/></message>`;
+  assert.equal(out(text(G, 'A1')).ok, false, 'closed: nothing');
+  assert.throws(() => p.open('919811111111@s.whatsapp.net', 'message'), /only in groups/);
+  p.open(G, 'message');
+  assert.equal(out(text(H, 'A2')).ok, false, 'another group');
+  assert.equal(out(text('919811111111@s.whatsapp.net', 'A3')).ok, false, 'a private chat');
+  assert.equal(out(text('1234567@lid', 'A3b')).ok, false, 'a private chat by lid');
+  assert.equal(out(`<message to='${G}' type='reaction' id='A4'/>`).ok, false, 'a reaction under a message permit');
+  assert.equal(out(text(G, 'A5', " edit='7'")).ok, false, 'a delete');
+  assert.equal(out(`<receipt id='A' to='${G}' type='read'/>`).ok, false, 'read receipts stay blocked');
+  assert.equal(out("<presence type='available'/>").ok, false, 'online stays blocked');
+  assert.equal(out(`<chatstate to='${G}'><composing/></chatstate>`).ok, false, 'typing stays blocked');
+  assert.equal(out(`<iq to='${G}' type='set' xmlns='w:g2'/>`).ok, false, 'group changes stay blocked');
+  assert.deepEqual(out(text(G, 'A6')), { ok: true, kind: 'message:group-post' });
+  assert.equal(out(text(G, 'A7')).ok, false, 'one frame per send');
+  assert.deepEqual(p.close(), ['A6']);
+  p.open(G, 'react');
+  assert.deepEqual(out(`<message to='${G}' type='reaction' id='A8'/>`), { ok: true, kind: 'reaction:group-post' });
+  p.close();
+  p.open(G, 'message');
+  t = 61_000;
+  assert.equal(out(text(G, 'A9')).ok, false, 'after 60 seconds');
+  // The library's resend of A6 to one phone that asked again: same id and group only, for 15 minutes.
+  assert.deepEqual(out(text(G, 'A6', " participant='919811111111:3@s.whatsapp.net'")), { ok: true, kind: 'message:group-post-resend' });
+  assert.equal(out(text(H, 'A6', " participant='919811111111:3@s.whatsapp.net'")).ok, false);
+  assert.equal(out(text(G, 'B1', " participant='919811111111:3@s.whatsapp.net'")).ok, false);
+  t = 16 * 60_000;
+  assert.equal(out(text(G, 'A6', " participant='919811111111:3@s.whatsapp.net'")).ok, false, 'not after 15 minutes');
+});
+
+test('the guard stops the 61st group post in an hour, even with a permit open', () => {
+  const G = '120363000000000001@g.us';
+  let t = 0;
+  const sends = [];
+  const cap = { allow: (g) => sends.filter(([x, at]) => x === g && t - at < 3600_000).length < 60, note: (g) => sends.push([g, t]) };
+  const p = groupPermit({ now: () => t, cap });
+  for (let i = 0; i < 60; i++) {
+    p.open(G, 'message');
+    assert.equal(checkOutgoing(`<message to='${G}' type='text' id='C${i}'/>`, me, null, p).ok, true, `send ${i + 1}`);
+    p.close();
+    t += 1000;
+  }
+  p.open(G, 'message');
+  assert.equal(checkOutgoing(`<message to='${G}' type='text' id='C60'/>`, me, null, p).ok, false, 'the 61st');
+  t = 3600_000 + 500;
+  p.open(G, 'message');
+  assert.equal(checkOutgoing(`<message to='${G}' type='text' id='C61'/>`, me, null, p).ok, true, 'an hour after the first');
 });

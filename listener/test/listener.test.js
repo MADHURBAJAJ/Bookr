@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createListener } from '../src/listener.js';
 import { newStats } from '../src/guard.js';
-import { pick, phoneOf } from '../src/media.js';
+import { pick, pickText, phoneOf } from '../src/media.js';
 import { classify, fileType } from '../src/bookr.js';
 import { backoff } from '../src/outbox.js';
 import { parseEnv, parseGroupsFile } from '../src/config.js';
@@ -23,7 +23,7 @@ const photo = (over = {}) => ({
   message: over.message ?? { imageMessage: { mimetype: 'image/jpeg', fileLength: 120_000, caption: '2611241', contextInfo: { stanzaId: 'PREV1' } } },
 });
 
-function setup({ answers = [], localGroups = null, dir } = {}) {
+function setup({ answers = [], localGroups = null, dir, beat = { readGroups: [READ] } } = {}) {
   const dataDir = dir ?? mkdtempSync(join(tmpdir(), 'wa-listener-'));
   const lines = [];
   const log = { debug() {}, info: (m) => lines.push(`INFO ${m}`), warn: (m) => lines.push(`WARN ${m}`), error: (m) => lines.push(`ERROR ${m}`) };
@@ -31,7 +31,8 @@ function setup({ answers = [], localGroups = null, dir } = {}) {
   const downloaded = [];
   const queue = [...answers];
   const bookr = {
-    async heartbeat(body) { sent.push(['heartbeat', body]); return { status: 200, body: { ok: true, readGroups: [READ] } }; },
+    async heartbeat(body) { sent.push(['heartbeat', body]); return { status: 200, body: { ok: true, ...beat } }; },
+    async text(meta) { sent.push(['text', meta]); return { status: 201, body: { stored: true } }; },
     async ingest(meta, bytes) {
       sent.push(['ingest', meta, bytes.length]);
       const a = queue.shift() ?? { status: 201, body: { stored: true, id: 'x' } };
@@ -206,5 +207,86 @@ test('the log check passes clean logs and catches anything forbidden', () => {
     r = checkLogs(dir);
     assert.deepEqual(r.bad, ['receipt:read']);
     assert.equal(r.blocked.length, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const text = (over = {}) => ({
+  key: { remoteJid: READ, id: `3EB0T${++n}`, participant: '919811111111@s.whatsapp.net', fromMe: false, ...over.key },
+  pushName: 'Ravi',
+  messageTimestamp: 1_795_500_100,
+  message: over.message ?? { conversation: '  paid 500 for room 12  ' },
+});
+
+test('plain texts of read groups go to Bookr; other groups, own texts, voice and stickers do not', async () => {
+  const reads = (g) => g === READ;
+  const r = pickText(text({ message: { extendedTextMessage: { text: 'this one', contextInfo: { stanzaId: 'UPI9' } } } }), { reads });
+  assert.deepEqual(r.meta, { messageId: r.meta.messageId, groupId: READ, senderNumber: '919811111111', senderName: 'Ravi', sentAt: 1_795_500_100_000, text: 'this one', replyTo: 'UPI9' });
+  assert.equal(pickText(text({ message: { conversation: 'x'.repeat(3000) } }), { reads }).meta.text.length, 2000);
+  const s = setup();
+  try {
+    await s.listener.heartbeat();
+    const a = text();
+    const reply = text({ message: { extendedTextMessage: { text: 'bill attached', contextInfo: { stanzaId: 'PREV7' } } } });
+    s.listener.onMessages([a, a, reply, text({ key: { remoteJid: OTHER } }), text({ key: { fromMe: true } }),
+      text({ key: { remoteJid: '919811111111@s.whatsapp.net' } }), text({ message: { audioMessage: { ptt: true } } }),
+      text({ message: { stickerMessage: {} } }), text({ message: { conversation: '   ' } })]);
+    await settle(s.listener);
+    await s.listener.sendDue();
+    const texts = s.sent.filter(([k]) => k === 'text').map(([, m]) => m);
+    assert.deepEqual(texts.map((m) => m.messageId), [a.key.id, reply.key.id]);
+    assert.equal(texts[0].text, 'paid 500 for room 12');
+    assert.equal(texts[1].replyTo, 'PREV7');
+    assert.equal(s.downloaded.length, 0);
+    // Their keys are kept for posts that quote, react or tag; the same text again is not sent twice.
+    assert.equal(s.listener.keys.get(a.key.id).participant, '919811111111@s.whatsapp.net');
+    assert.equal(s.listener.keys.get(a.key.id).number, '919811111111');
+    s.listener.onMessages([a]);
+    await s.listener.sendDue();
+    assert.equal(s.sent.filter(([k]) => k === 'text').length, 2);
+  } finally { s.done(); }
+});
+
+test('the keys of photos and texts seen in read groups are kept 3 days, on disk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-listener-'));
+  const s = setup({ dir });
+  try {
+    await s.listener.heartbeat();
+    const p = photo();
+    s.listener.onMessages([p, photo({ key: { remoteJid: OTHER } })]);
+    await settle(s.listener);
+    assert.deepEqual(s.listener.keys.get(p.key.id).quote, { imageMessage: { mimetype: 'image/jpeg', caption: '2611241' } });
+    assert.equal(s.listener.keys.size(), 1, 'nothing from groups not read');
+    const again = setup({ dir });
+    assert.ok(again.listener.keys.get(p.key.id), 'kept after a restart');
+    again.advance(3 * 86400_000 + 1000);
+    assert.equal(again.listener.keys.get(p.key.id), null, 'gone after 3 days');
+  } finally { s.done(); }
+});
+
+test('posting groups come from the heartbeat, only within the read groups; missing means none', async () => {
+  const s = setup({ beat: { readGroups: [READ], postGroups: [READ, OTHER] } });
+  const none = setup({ beat: { readGroups: [READ] } });
+  try {
+    await s.listener.heartbeat();
+    assert.equal(s.listener.posts(READ), true);
+    assert.equal(s.listener.posts(OTHER), false, 'not read, so never posted in');
+    await none.listener.heartbeat();
+    assert.equal(none.listener.posts(READ), false);
+  } finally { s.done(); none.done(); }
+});
+
+test('the log check accepts approved sends and still catches anything else', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-logs-'));
+  try {
+    writeFileSync(join(dir, 'listener-2026-11-29.log'), [
+      '2026-11-29 10:00:00 INFO  SENT to WhatsApp (protocol and approved sends): ack 3, message:group-post 4, message:group-post-resend 1, reaction:group-post 2 | BLOCKED: none',
+    ].join('\n'));
+    let r = checkLogs(dir);
+    assert.equal(r.hours, 1);
+    assert.equal(r.sent.get('message:group-post'), 4);
+    assert.deepEqual([r.bad, r.blocked], [[], []]);
+    writeFileSync(join(dir, 'listener-2026-11-30.log'), '2026-11-30 10:00:00 INFO  SENT to WhatsApp (protocol and approved sends): message:other 1, reaction 1 | BLOCKED: none\n');
+    r = checkLogs(dir);
+    assert.deepEqual(r.bad.sort(), ['message:other', 'reaction']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -13,7 +13,7 @@ import { fail, isUuid } from '../http';
 import { IST_OFFSET_MS, shiftDayOf } from '../time';
 import { addGroup, editGroup, groupsView, InboxError } from '../waInbox';
 import { askLink, LinkError, linkView } from '../waLink';
-import { loadProof, matchProof, namedBillNos, shiftWindow, type PosMode, type ProofBill } from '../posProof';
+import { loadProof, loadShiftBills, matchProof, namedBillNos, shiftWindow, type PosMode, type ProofBill } from '../posProof';
 
 export const posRoutes = new Hono<AppEnv>();
 
@@ -144,9 +144,32 @@ async function file(db: DB, bid: string, id: string, kind: string, body: Obj): P
   if (kind === 'shift_closed') {
     const day = str(body, 'shiftDay')!;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Bad('shiftDay must be a date.');
-    return [stmt(db, `INSERT INTO pos_shift_closes (business_id, shift_day, message_id, counted_paise, expected_paise, difference_paise, difference_reason, closed_at, closed_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, bid, day, id, int(body, 'countedPaise'), int(body, 'expectedPaise'), int(body, 'differencePaise'),
-      str(body, 'differenceReason', true), int(body, 'closedAt'), str(body, 'closedBy', true))];
+    // 29 Nov 2026: a close with no drawer count (drawerCounted false) has no counted amount; the reconciliation fields
+    // (bills printed, settled, voided, totals per mode, open bills) are kept as sent.
+    const counted = body.drawerCounted !== false;
+    const recon: Obj = {};
+    for (const k of ['billsPrinted', 'billsSettled', 'settledBillNos', 'billsVoided', 'voidedBillNos', 'modeTotalsPaise', 'openBills', 'expectedCashPaise']) if (body[k] !== undefined) recon[k] = body[k];
+    return [stmt(db, `INSERT INTO pos_shift_closes (business_id, shift_day, message_id, counted_paise, expected_paise, difference_paise, difference_reason, closed_at, closed_by,
+        drawer_counted, auto, recon_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, bid, day, id,
+      counted ? int(body, 'countedPaise') : null, counted ? int(body, 'expectedPaise') : int(body, 'expectedCashPaise', true),
+      counted ? int(body, 'differencePaise') : null, str(body, 'differenceReason', true), int(body, 'closedAt'), str(body, 'closedBy', true),
+      counted ? 1 : 0, body.auto === true ? 1 : 0, Object.keys(recon).length ? JSON.stringify(recon) : null)];
+  }
+  if (kind === 'bill_open') {
+    // A bill printed but not paid when a shift closed (29 Nov 2026).
+    const at = int(body, 'asOf')!;
+    return [stmt(db, `INSERT INTO pos_bill_events (id, business_id, message_id, kind, change, bill_id, bill_no, before_bill_no, before_paise, after_paise, reason, by_name, place, at, shift_day, body)
+      VALUES (?, ?, ?, 'open', NULL, ?, ?, NULL, NULL, ?, NULL, NULL, ?, ?, ?, ?)`, newId(), bid, id, str(body, 'billId'), str(body, 'billNo'), int(body, 'totalPaise'),
+      str(body, 'place', true), at, str(body, 'asOfShiftDay', true) ?? shiftDayOf(at), JSON.stringify(body))];
+  }
+  if (kind === 'bill_changed') {
+    // A bill changed after it was printed (29 Nov 2026): rebilled (void and printed again), reprinted, or another change.
+    const change = str(body, 'change')!;
+    const at = int(body, 'rebilledAt', true) ?? int(body, 'at')!;
+    return [stmt(db, `INSERT INTO pos_bill_events (id, business_id, message_id, kind, change, bill_id, bill_no, before_bill_no, before_paise, after_paise, reason, by_name, place, at, shift_day, body)
+      VALUES (?, ?, ?, 'changed', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`, newId(), bid, id, change, str(body, 'billId', true), str(body, 'billNo', true),
+      str(body, 'beforeBillNo', true), int(body, 'beforePaise', true), int(body, 'afterPaise', true), str(body, 'reason', true),
+      str(body, 'rebilledBy', true) ?? str(body, 'by', true), at, str(body, 'shiftDay', true) ?? shiftDayOf(at), JSON.stringify(body))];
   }
   if (kind === 'drawer_out') {
     const at = int(body, 'at')!;
@@ -198,7 +221,7 @@ posRoutes.post('/pos/messages', async (c) => {
     const t = now();
     const save = (outcome: 'stored' | 'rejected', note: string | null) => stmt(db,
       'INSERT INTO pos_messages (id, business_id, kind, body, outcome, note, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      id, bid, ['bill_settled', 'bill_void', 'receipt', 'shift_closed', 'drawer_out', 'credit_note'].includes(kind) ? kind : 'bill_settled', JSON.stringify(body ?? {}), outcome, note, t);
+      id, bid, ['bill_settled', 'bill_void', 'receipt', 'shift_closed', 'drawer_out', 'credit_note', 'bill_open', 'bill_changed'].includes(kind) ? kind : 'bill_settled', JSON.stringify(body ?? {}), outcome, note, t);
     try {
       if (!body) throw new Bad('body is missing.');
       await db.batch([save('stored', null), ...(await file(db, bid, id, kind, body))]);
@@ -363,26 +386,7 @@ posRoutes.get('/businesses/:businessId/pos/proof', requireRole('sales.view'), as
   const db = c.env.DB;
   const day = c.req.query('day') ?? shiftDayOf(now());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail(400, 'day must be a date.');
-  const rows = await all<{ id: string; bill_no: string; place: string | null; guest_name: string | null; printed_at: number; total_paise: number; discount_paise: number }>(db,
-    `SELECT id, bill_no, place, guest_name, printed_at, total_paise, discount_paise + settle_discount_paise AS discount_paise
-     FROM pos_bills WHERE business_id = ? AND shift_day = ? ORDER BY settled_at`, bid, day);
-  const lines = await all<{ bill_id: string | null; payment_id: string; mode: PosMode; amount_paise: number; payment_total_paise: number;
-    card_approval: string | null; card_last4: string | null; debtor_name: string | null; paid_at: number }>(db,
-    `SELECT bill_id, payment_id, mode, amount_paise, payment_total_paise, card_approval, card_last4, debtor_name, paid_at
-     FROM pos_payment_lines WHERE business_id = ? AND shift_day = ? ORDER BY paid_at`, bid, day);
-  const tender = (l: (typeof lines)[number]) => ({ paymentId: l.payment_id, mode: l.mode, amountPaise: l.amount_paise, totalPaise: l.payment_total_paise,
-    cardApproval: l.card_approval, cardLast4: l.card_last4, paidAt: l.paid_at });
-  const bills: ProofBill[] = rows.map((b) => ({ key: b.id, billNo: b.bill_no, kind: 'bill', state: 'settled', totalPaise: b.total_paise,
-    discountPaise: b.discount_paise, at: b.printed_at, label: b.place ?? b.guest_name, tenders: lines.filter((l) => l.bill_id === b.id).map(tender) }));
-  const receipts = new Map<string, ProofBill>();
-  for (const l of lines.filter((x) => !x.bill_id)) {
-    const r = receipts.get(l.payment_id) ?? { key: l.payment_id, billNo: null, kind: 'receipt' as const, state: 'settled' as const, totalPaise: 0, discountPaise: 0,
-      at: l.paid_at, label: l.debtor_name, tenders: [] };
-    r.totalPaise += l.amount_paise;
-    r.tenders.push(tender(l));
-    receipts.set(l.payment_id, r);
-  }
-  return c.json(await proofAnswer(db, bid, day, 8, [...bills, ...receipts.values()]));
+  return c.json(await proofAnswer(db, bid, day, 8, await loadShiftBills(db, bid, day)));
 });
 
 // ---------- WhatsApp reading, from the POS's Settings › WhatsApp (approved 27 Nov 2026)

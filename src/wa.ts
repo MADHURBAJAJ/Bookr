@@ -124,3 +124,25 @@ export async function heartbeat(db: DB, b: z.infer<typeof HeartbeatBody>) {
 export const readGroupIds = async (db: DB) =>
   (await db.prepare('SELECT DISTINCT wa_group_id FROM wa_groups WHERE active = 1 ORDER BY wa_group_id').all<{ wa_group_id: string }>()).results
     .map((r) => r.wa_group_id);
+
+/** A text message from a group (29 Nov 2026): kept for the payment checks, which read staff replies to Bookr. */
+export const TextMeta = z.object({
+  messageId: z.string().trim().min(1).max(128),
+  groupId: z.string().trim().regex(/^[0-9-]+@g\.us$/, 'groupId must be a WhatsApp group id (…@g.us).'),
+  senderNumber: z.string().trim().max(32).optional(),
+  senderName: z.string().trim().max(200).optional(),
+  sentAt: z.number().int().min(Date.UTC(2020, 0, 1)),
+  text: z.string().trim().min(1).max(2000),
+  replyTo: z.string().trim().min(1).max(128).optional(),
+});
+export type TextMeta = z.infer<typeof TextMeta>;
+
+export async function ingestText(db: DB, m: TextMeta): Promise<{ stored: true; id: string } | { stored: false; reason: 'group_not_listed' | 'same_message' }> {
+  const group = await one<{ id: string; business_id: string }>(db, 'SELECT id, business_id FROM wa_groups WHERE wa_group_id = ? AND active = 1', m.groupId);
+  if (!group) return { stored: false, reason: 'group_not_listed' };
+  const id = newId();
+  const r = await stmt(db, `INSERT INTO wa_texts (id, business_id, group_id, wa_message_id, sender_number, sender_name, sent_at, text, reply_to_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, id, group.business_id, group.id, m.messageId, m.senderNumber || null, m.senderName || null,
+    m.sentAt, m.text, m.replyTo ?? null, now()).run();
+  return r.meta.changes ? { stored: true, id } : { stored: false, reason: 'same_message' };
+}

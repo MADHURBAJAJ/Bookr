@@ -5,8 +5,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.js';
 import { makeLog } from './log.js';
-import { assertGuardInPlace, dailyPermit, GuardError, guardedLogger, newStats } from './guard.js';
+import { assertGuardInPlace, dailyPermit, GuardError, groupPermit, guardedLogger, newStats } from './guard.js';
 import { createDaily } from './daily.js';
+import { createPoster, openPostLog } from './poster.js';
 import { bookrClient } from './bookr.js';
 import { createListener } from './listener.js';
 import { runWhatsApp } from './whatsapp.js';
@@ -48,16 +49,18 @@ try {
 
 const stats = newStats();
 let wa = null;
-const listener = createListener({
-  cfg, log, stats,
-  bookr: bookrClient({ url: cfg.bookrUrl, secret: cfg.secret, version }),
-  download: (msg) => wa.download(msg),
-});
+const bookr = bookrClient({ url: cfg.bookrUrl, secret: cfg.secret, version });
+const listener = createListener({ cfg, log, stats, bookr, download: (msg) => wa.download(msg) });
 // The guard needs the reception number's own ids: the library's notes to its own phone are the only messages let through.
 // The morning Daily check to the owner, when set up in .env: the guard's one way out, open only while it is sent.
 const permit = cfg.daily ? dailyPermit() : null;
-const logger = guardedLogger({ log, stats, me: () => wa?.me() ?? {}, permit });
+// Group posts Bookr queued (29 Nov 2026): the guard's other way out, open only for one send in one group marked for
+// posting, at most 60 an hour per group (kept in data/posts.json).
+const postLog = openPostLog(cfg.dataDir);
+const posting = mode === 'run' ? groupPermit({ cap: postLog }) : null;
+const logger = guardedLogger({ log, stats, me: () => wa?.me() ?? {}, permit, posting });
 const daily = createDaily({ cfg, log, wa: () => wa });
+const poster = createPoster({ log, bookr, keys: listener.keys, postLog, posts: listener.posts, wa: () => wa });
 
 process.on('uncaughtException', (e) => {
   if (e instanceof GuardError) return; // already in the log as BLOCKED; nothing was sent
@@ -69,13 +72,13 @@ process.on('unhandledRejection', (e) => {
   if (e instanceof GuardError) return;
   log.debug(`unhandled: ${e?.message ?? e}`);
 });
-const quit = (code = 0) => { listener.stop(); daily.stop(); wa?.stop(); unlock(); setTimeout(() => process.exit(code), 500); };
+const quit = (code = 0) => { listener.stop(); daily.stop(); poster.stop(); wa?.stop(); unlock(); setTimeout(() => process.exit(code), 500); };
 process.on('SIGINT', () => quit(0));
 process.on('SIGTERM', () => quit(0));
 
-log.info(`Bookr WhatsApp listener ${version} starting (${mode === 'link' ? 'linking' : 'read-only'}; Bookr at ${cfg.bookrUrl}).`);
-log.info(cfg.daily ? 'It never sends, reacts, marks as read or shows the number online, except the morning Daily check PDF to the owner: see the SENT/BLOCKED line every hour.'
-  : 'It never sends, reacts, marks as read or shows the number online: see the SENT/BLOCKED line every hour.');
+log.info(`Bookr WhatsApp listener ${version} starting (${mode === 'link' ? 'linking' : 'running'}; Bookr at ${cfg.bookrUrl}).`);
+log.info(`It never marks as read, shows the number online or changes a group. It sends only ${cfg.daily ? 'the morning Daily check PDF to the owner, and ' : ''}`
+  + 'the texts and ✅ reactions Bookr queued, in groups Bookr marks for posting (60 an hour per group at most): see the SENT/BLOCKED line every hour.');
 
 if (mode === 'link') {
   wa = await runWhatsApp({
@@ -97,7 +100,8 @@ if (mode === 'link') {
     if (req?.action === 'link') wa.link(req.id);
     else if (req?.action === 'unlink') wa.unlink(req.id);
   });
-  wa = await runWhatsApp({ cfg, log, logger, mode, listener, permit, onReady: (h) => { wa = h; } });
+  wa = await runWhatsApp({ cfg, log, logger, mode, listener, permit, posting, onReady: (h) => { wa = h; } });
   void listener.sendDue();
   daily.start();
+  poster.start();
 }

@@ -44,6 +44,8 @@ export const PERMISSIONS = {
   'cash.writeoff': BOOKS,
   // WhatsApp inbox (24 Nov 2026): reviewing guest payment photos and choosing the groups read.
   'wa.review': BOOKS,
+  // Bookr posting ticks and questions in a WhatsApp group from the reception number (29 Nov 2026): the owner's risk to take.
+  'wa.post': OWNER,
   // The restaurant POS (approved 14 Nov 2026): connecting one is Owner work; its bills are seen with sales.view.
   'pos.link': OWNER,
 } as const satisfies Record<string, readonly Role[]>;

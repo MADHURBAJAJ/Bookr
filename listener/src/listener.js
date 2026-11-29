@@ -1,11 +1,14 @@
 // The listener's work, apart from connecting to WhatsApp (src/whatsapp.js): decide which messages to keep, download
-// them gently, keep them on disk, send them to Bookr with retries, and send the heartbeat every minute.
+// them gently, keep them on disk, send them to Bookr with retries, and send the heartbeat every minute. Since 29 Nov
+// 2026 also the plain texts of read groups (a small queue of their own, data/texts/), the keys of the messages seen there
+// (src/keys.js, for posts that quote or react), and the groups Bookr marks for posting (postGroups).
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { backoff, openOutbox } from './outbox.js';
 import { classify } from './bookr.js';
-import { pick } from './media.js';
+import { pick, pickText } from './media.js';
+import { openKeyCache } from './keys.js';
 import { statsLine } from './guard.js';
 
 const HEARTBEAT_MS = 60_000;
@@ -24,6 +27,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 export function createListener({ cfg, log, bookr, stats, download, now = () => Date.now(), rand = Math.random, wait = sleep }) {
   const outbox = openOutbox(cfg.dataDir, now);
+  const texts = openOutbox(join(cfg.dataDir, 'texts'), now);
+  const keys = openKeyCache(cfg.dataDir, now);
+  /** Group ids Bookr marks for posting, from the last heartbeat answer; always within readGroups. Missing = none. */
+  let postGroups = new Set();
   const cacheFile = join(cfg.dataDir, 'groups.json');
   /** Group ids Bookr reads, from the last heartbeat answer (kept on disk for a start without internet). */
   let serverGroups = new Set();
@@ -51,6 +58,7 @@ export function createListener({ cfg, log, bookr, stats, download, now = () => D
   let beating = null;
 
   const reads = (g) => serverGroups.has(g) && (!cfg.localGroups || cfg.localGroups.has(g));
+  const posts = (g) => postGroups.has(g) && reads(g);
   const me = () => sock?.user() ?? {};
 
   function setReadGroups(ids) {
@@ -90,6 +98,7 @@ export function createListener({ cfg, log, bookr, stats, download, now = () => D
       if (r.status === 200 && Array.isArray(r.body?.readGroups)) {
         if (setupProblem) { log.info('Bookr accepts the listener again.'); setupProblem = ''; }
         setReadGroups(r.body.readGroups);
+        setPostGroups(r.body.postGroups);
         if (work?.result && linkWork === work) linkWork = null;   // Bookr has heard how it ended
         try { onLink(r.body.link ?? null); } catch (e) { log.error(`link: ${e.message}`); }
         return true;
@@ -99,6 +108,15 @@ export function createListener({ cfg, log, bookr, stats, download, now = () => D
       log.debug(`heartbeat: ${e.message}`);
     }
     return false;
+  }
+
+  function setPostGroups(ids) {
+    const next = new Set((Array.isArray(ids) ? ids : []).filter((g) => typeof g === 'string' && /@g\.us$/.test(g) && serverGroups.has(g)));
+    const same = next.size === postGroups.size && [...next].every((g) => postGroups.has(g));
+    if (same) return;
+    postGroups = next;
+    const list = [...next].filter(posts).map((g) => names.get(g) ?? g);
+    log.info(`Posting allowed in ${list.length} group${list.length === 1 ? '' : 's'}${list.length ? `: ${list.join(', ')}` : ''}.`);
   }
 
   function noteSetup(status, error) {
@@ -112,9 +130,19 @@ export function createListener({ cfg, log, bookr, stats, download, now = () => D
   function onMessages(messages) {
     for (const msg of messages ?? []) {
       const id = msg?.key?.id;
-      if (!id || outbox.has(id)) continue;
+      if (!id || outbox.has(id) || texts.has(id)) continue;
       const r = pick(msg, { reads, me: me(), groupName: (g) => names.get(g) });
+      if (!r.keep && r.why === 'not a photo or PDF') {
+        const t = pickText(msg, { reads });
+        if (t.keep) {
+          keys.add(msg, me());
+          texts.add(t.meta, Buffer.alloc(0));
+          wakeSender();
+          continue;
+        }
+      }
       if (!r.keep) { skipped.set(r.why, (skipped.get(r.why) ?? 0) + 1); continue; }
+      keys.add(msg, me());
       if (downloads.some((d) => d.r.meta.messageId === id)) continue;
       downloads.push({ msg, r, tries: 0 });
     }
@@ -154,48 +182,59 @@ export function createListener({ cfg, log, bookr, stats, download, now = () => D
     }
   }
 
-  /** Sends what is waiting, one at a time. */
+  /** Sends what is waiting, one at a time: the files, then the texts. */
   async function sendDue() {
     if (sending) return;
     sending = true;
     try {
-      for (const rec of outbox.due()) {
-        const id = rec.meta.messageId;
-        let res;
-        try {
-          res = await bookr.ingest(rec.meta, outbox.bytes(id));
-        } catch (e) {
-          const next = outbox.retry(rec, backoff(rec.tries, rand), e.message);
-          log.warn(`Bookr not reached for ${id} (try ${next.tries}): ${e.message}`);
-          continue;
-        }
-        const what = classify(res.status);
-        if (what === 'done') {
-          const result = res.body?.stored ? 'stored' : (res.body?.reason ?? 'dropped');
-          outbox.done(id, result);
-          log.info(`Sent ${id} to Bookr: ${result === 'stored' ? 'stored' : `not stored (${result.replace(/_/g, ' ')})`}.`);
-        } else if (what === 'fail') {
-          outbox.fail(rec, `${res.status} ${res.body?.error ?? ''}`);
-          log.error(`Bookr refused ${id} for good (${res.status}${res.body?.error ? `: ${res.body.error}` : ''}); it is kept in data/failed.`);
-        } else if (what === 'setup') {
-          outbox.retry(rec, SETUP_RETRY_MS, `${res.status}`);
-          noteSetup(res.status, res.body?.error);
-          break;
-        } else {
-          const next = outbox.retry(rec, backoff(rec.tries, rand), `${res.status}`);
-          log.warn(`Bookr answered ${res.status} for ${id}; trying again (try ${next.tries}).`);
-        }
+      if (await drain(outbox, 'file', (rec) => bookr.ingest(rec.meta, outbox.bytes(rec.meta.messageId)))) {
+        await drain(texts, 'text', (rec) => bookr.text(rec.meta));
       }
     } finally {
       sending = false;
     }
   }
 
+  /** One queue to Bookr. False when Bookr refused the set-up (wrong secret): the rest waits too. */
+  async function drain(box, what, call) {
+    for (const rec of box.due()) {
+      const id = rec.meta.messageId;
+      let res;
+      try {
+        res = await call(rec);
+      } catch (e) {
+        const next = box.retry(rec, backoff(rec.tries, rand), e.message);
+        log.warn(`Bookr not reached for ${what === 'text' ? 'text ' : ''}${id} (try ${next.tries}): ${e.message}`);
+        continue;
+      }
+      const how = classify(res.status);
+      if (how === 'done') {
+        const result = res.body?.stored ? 'stored' : (res.body?.reason ?? 'dropped');
+        box.done(id, result);
+        log.info(`Sent ${what === 'text' ? 'text ' : ''}${id} to Bookr: ${result === 'stored' ? 'stored' : `not stored (${result.replace(/_/g, ' ')})`}.`);
+      } else if (how === 'fail') {
+        box.fail(rec, `${res.status} ${res.body?.error ?? ''}`);
+        log.error(`Bookr refused ${what === 'text' ? 'text ' : ''}${id} for good (${res.status}${res.body?.error ? `: ${res.body.error}` : ''}); it is kept in data/${what === 'text' ? 'texts/' : ''}failed.`);
+      } else if (how === 'setup') {
+        box.retry(rec, SETUP_RETRY_MS, `${res.status}`);
+        noteSetup(res.status, res.body?.error);
+        return false;
+      } else {
+        const next = box.retry(rec, backoff(rec.tries, rand), `${res.status}`);
+        log.warn(`Bookr answered ${res.status} for ${what === 'text' ? 'text ' : ''}${id}; trying again (try ${next.tries}).`);
+      }
+    }
+    return true;
+  }
+
   const timers = [];
   return {
     reads,
+    posts,
     names,
     outbox,
+    texts,
+    keys,
     get state() { return state; },
     get lastMessageAt() { return lastMessageAt; },
     setState(s) { state = s; },
@@ -229,6 +268,9 @@ export function createListener({ cfg, log, bookr, stats, download, now = () => D
         skipped.clear();
         const w = outbox.waiting();
         if (w) log.info(`${w} file(s) waiting to go to Bookr.`);
+        const wt = texts.waiting();
+        if (wt) log.info(`${wt} text(s) waiting to go to Bookr.`);
+        keys.prune();
       }, 3600_000));
     },
     stop() { for (const t of timers) clearInterval(t); log.info(statsLine(stats)); },

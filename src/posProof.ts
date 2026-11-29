@@ -49,6 +49,13 @@ export interface ProofItem {
 
 export interface Evidence { itemId: string; kind: 'upi' | 'bill' | 'card'; amountPaise: number | null; sentAt: number; docAt: number | null; caption: string | null; how: string }
 export type RowStatus = 'waiting' | 'matched' | 'difference' | 'missing' | 'not_needed';
+/** The same findings as `differences` and `missing`, as data (29 Nov 2026, for the WhatsApp payment checks). */
+export type Issue =
+  | { type: 'missing'; mode: CaptionMode }
+  | { type: 'amount'; mode: CaptionMode; postedPaise: number; settledPaise: number; bills: string[] }
+  | { type: 'mode'; posted: CaptionMode; settled: PosMode[]; postedPaise: number | null; itemId: string | null }
+  | { type: 'old'; itemId: string; docAt: number }
+  | { type: 'discount'; captionPaise: number; billPaise: number };
 export interface ProofRow {
   key: string; billNo: string | null; kind: 'bill' | 'receipt'; state: 'printed' | 'settled'; totalPaise: number; at: number; label: string | null;
   modes: { mode: PosMode; amountPaise: number }[];
@@ -56,6 +63,7 @@ export interface ProofRow {
   proof: Evidence[];
   differences: string[];
   missing: string[];
+  issues: Issue[];
 }
 export interface Extra { itemIds: string[]; kind: 'upi' | 'bill' | 'card'; amountPaise: number | null; sentAt: number; caption: string | null; sender: string | null; what: string }
 export interface EarlierRow extends ProofRow { shiftDay: string | null }
@@ -204,10 +212,11 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
       const paid = new Map<string, number>();
       for (const x of group) for (const t of x.tenders) if (t.mode === mode) paid.set(t.paymentId, t.totalPaise);
       const names = group.length > 1 ? ` for ${group.map((x) => x.billNo ?? 'a receipt').join(' + ')}` : '';
-      return { need: [...paid.values()].reduce((a, v) => a + v, 0), names, many: group.length > 1 };
+      return { need: [...paid.values()].reduce((a, v) => a + v, 0), names, many: group.length > 1, nos: group.map((x) => x.billNo ?? '').filter(Boolean) };
     };
     const differences: string[] = [];
     const missing: string[] = [];
+    const issues: Issue[] = [];
     const posted = (kind: 'upi' | 'card') => proof.filter((e) => e.kind === kind);
     const said = (mode: CaptionMode) => captions.flatMap((c) => c.tenders.filter((t) => t.mode === mode));
     if (b.state === 'settled') {
@@ -215,35 +224,54 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
         const need = modes.get(mode);
         if (mode === 'cash') {
           const notes = said('cash');
-          if (need && !notes.length) missing.push('No cash note');
+          if (need && !notes.length) { missing.push('No cash note'); issues.push({ type: 'missing', mode }); }
           const written = notes.filter((n) => n.amountPaise != null).reduce((s, n) => s + n.amountPaise!, 0);
           const all = together('cash', (p) => p.captions.some((c) => c.tenders.some((t) => t.mode === 'cash')));
-          if (need && written && written !== all.need) differences.push(`Cash ${rs(written)} in caption, settled ${rs(all.need)} cash${all.names}`);
-          if (!need && notes.length) differences.push(`Caption says cash, settled as ${settledAs(modes)}`);
+          if (need && written && written !== all.need) {
+            differences.push(`Cash ${rs(written)} in caption, settled ${rs(all.need)} cash${all.names}`);
+            issues.push({ type: 'amount', mode, postedPaise: written, settledPaise: all.need, bills: all.nos });
+          }
+          if (!need && notes.length) {
+            differences.push(`Caption says cash, settled as ${settledAs(modes)}`);
+            issues.push({ type: 'mode', posted: 'cash', settled: [...modes.keys()], postedPaise: written || null, itemId: proof[0]?.itemId ?? null });
+          }
           continue;
         }
         const ev = posted(mode);
         const got = ev.reduce((s, e) => s + (e.amountPaise ?? 0), 0);
-        if (need && !ev.length) missing.push(mode === 'upi' ? 'No UPI screenshot' : 'No card slip');
+        if (need && !ev.length) { missing.push(mode === 'upi' ? 'No UPI screenshot' : 'No card slip'); issues.push({ type: 'missing', mode }); }
         const all = together(mode, (p) => p.items.some((i) => i.kind === mode));
-        if (need && ev.length && got && got !== all.need) differences.push(`${NAME[mode]} ${rs(got)} posted, settled ${rs(all.need)} ${NAME[mode]}${all.names}`);
-        if (!need && ev.length && !(all.many && got === all.need)) differences.push(`${mode === 'upi' ? 'UPI screenshot' : 'Card slip'} ${got ? `${rs(got)} ` : ''}posted, settled as ${settledAs(modes)}`);
-        if (!need && !ev.length && said(mode).length) differences.push(`Caption says ${NAME[mode]}, settled as ${settledAs(modes)}`);
+        if (need && ev.length && got && got !== all.need) {
+          differences.push(`${NAME[mode]} ${rs(got)} posted, settled ${rs(all.need)} ${NAME[mode]}${all.names}`);
+          issues.push({ type: 'amount', mode, postedPaise: got, settledPaise: all.need, bills: all.nos });
+        }
+        if (!need && ev.length && !(all.many && got === all.need)) {
+          differences.push(`${mode === 'upi' ? 'UPI screenshot' : 'Card slip'} ${got ? `${rs(got)} ` : ''}posted, settled as ${settledAs(modes)}`);
+          issues.push({ type: 'mode', posted: mode, settled: [...modes.keys()], postedPaise: got || null, itemId: ev[0].itemId });
+        }
+        if (!need && !ev.length && said(mode).length) {
+          differences.push(`Caption says ${NAME[mode]}, settled as ${settledAs(modes)}`);
+          issues.push({ type: 'mode', posted: mode, settled: [...modes.keys()], postedPaise: said(mode)[0].amountPaise ?? null, itemId: proof[0]?.itemId ?? null });
+        }
       }
       const disc = captions.find((c) => c.discountPaise != null)?.discountPaise;
       // An old screenshot or slip posted again for this bill: its payment was made well before the bill was printed.
       for (const e of proof) {
         if ((e.kind === 'upi' || e.kind === 'card') && e.docAt != null && e.docAt < b.at - OLD_MS) {
           differences.push(`${e.kind === 'upi' ? 'Screenshot' : 'Card slip'} is from ${wall(e.docAt)}, before the bill`);
+          issues.push({ type: 'old', itemId: e.itemId, docAt: e.docAt });
         }
       }
-      if (disc != null && disc !== b.discountPaise) differences.push(`Discount ${rs(disc)} in caption, ${rs(b.discountPaise)} on the bill`);
+      if (disc != null && disc !== b.discountPaise) {
+        differences.push(`Discount ${rs(disc)} in caption, ${rs(b.discountPaise)} on the bill`);
+        issues.push({ type: 'discount', captionPaise: disc, billPaise: b.discountPaise });
+      }
     }
     const needsAny = [...modes.keys()].some((m) => NEEDS_PROOF.includes(m));
     const status: RowStatus = b.state === 'printed' ? 'waiting'
       : differences.length ? 'difference' : missing.length ? 'missing' : needsAny || proof.length ? 'matched' : 'not_needed';
     return { key: b.key, billNo: b.billNo, kind: b.kind, state: b.state, totalPaise: b.totalPaise, at: b.at, label: b.label,
-      modes: [...modes].map(([mode, amountPaise]) => ({ mode, amountPaise })), status, proof, differences, missing };
+      modes: [...modes].map(([mode, amountPaise]) => ({ mode, amountPaise })), status, proof, differences, missing, issues };
   };
   const rows = bills.filter((b) => !b.context).map(rowOf);
   // Bills of other shifts with proof posted in this one.
@@ -279,6 +307,31 @@ function settledAs(modes: Map<PosMode, number>) {
 }
 
 // ----- in the database
+
+/** The bills the POS has sent Bookr for a shift (settled only), and money received on accounts (receipts), as the list
+ *  wants them. */
+export async function loadShiftBills(db: DB, bid: string, day: string): Promise<ProofBill[]> {
+  const rows = await all<{ id: string; bill_no: string; place: string | null; guest_name: string | null; printed_at: number; total_paise: number; discount_paise: number }>(db,
+    `SELECT id, bill_no, place, guest_name, printed_at, total_paise, discount_paise + settle_discount_paise AS discount_paise
+     FROM pos_bills WHERE business_id = ? AND shift_day = ? ORDER BY settled_at`, bid, day);
+  const lines = await all<{ bill_id: string | null; payment_id: string; mode: PosMode; amount_paise: number; payment_total_paise: number;
+    card_approval: string | null; card_last4: string | null; debtor_name: string | null; paid_at: number }>(db,
+    `SELECT bill_id, payment_id, mode, amount_paise, payment_total_paise, card_approval, card_last4, debtor_name, paid_at
+     FROM pos_payment_lines WHERE business_id = ? AND shift_day = ? ORDER BY paid_at`, bid, day);
+  const tender = (l: (typeof lines)[number]) => ({ paymentId: l.payment_id, mode: l.mode, amountPaise: l.amount_paise, totalPaise: l.payment_total_paise,
+    cardApproval: l.card_approval, cardLast4: l.card_last4, paidAt: l.paid_at });
+  const bills: ProofBill[] = rows.map((b) => ({ key: b.id, billNo: b.bill_no, kind: 'bill', state: 'settled', totalPaise: b.total_paise,
+    discountPaise: b.discount_paise, at: b.printed_at, label: b.place ?? b.guest_name, tenders: lines.filter((l) => l.bill_id === b.id).map(tender) }));
+  const receipts = new Map<string, ProofBill>();
+  for (const l of lines.filter((x) => !x.bill_id)) {
+    const r = receipts.get(l.payment_id) ?? { key: l.payment_id, billNo: null, kind: 'receipt' as const, state: 'settled' as const, totalPaise: 0, discountPaise: 0,
+      at: l.paid_at, label: l.debtor_name, tenders: [] };
+    r.totalPaise += l.amount_paise;
+    r.tenders.push(tender(l));
+    receipts.set(l.payment_id, r);
+  }
+  return [...bills, ...receipts.values()];
+}
 
 /** The shift's window: from its start hour on the day to the same hour the next day (India time). */
 export function shiftWindow(day: string, startHour: number): [number, number] {

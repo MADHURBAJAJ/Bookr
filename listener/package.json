@@ -2,7 +2,7 @@
   "name": "bookr-wa-listener",
   "version": "0.2.0",
   "private": true,
-  "description": "Read-only WhatsApp listener for Bookr: sends UPI payment photos and bills from chosen groups to Bookr.",
+  "description": "WhatsApp listener for Bookr: sends UPI payment photos, bills and texts from chosen groups to Bookr, and posts only the texts and reactions Bookr queued in groups it marks for posting.",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"

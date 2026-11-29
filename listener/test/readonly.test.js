@@ -1,7 +1,9 @@
-// Proof that the listener never sends, reacts, marks as read or changes presence.
+// Proof that the listener never marks as read or changes presence, and sends a message or reaction only as allowed.
 // 1. The real WhatsApp library, with our guard, asked to do each of those things: every one is stopped before it is
 //    encoded, and a stand-in WhatsApp server receives nothing but the opening handshake.
-// 2. Our own code never calls any sending function, and only the read-only parts of the connection are reachable.
+// 2. With a group post's permit open (29 Nov 2026): one message or reaction to that one group passes, nothing else.
+// 3. Our own code calls a sending function only in the two allowed places, and only the read-only parts of the
+//    connection reach the rest of the listener.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import makeWASocket, { initAuthCreds } from 'baileys';
-import { GuardError, guardedLogger, newStats, statsLine } from '../src/guard.js';
+import { GuardError, groupPermit, guardedLogger, newStats, statsLine } from '../src/guard.js';
 import { READ_ONLY_PARTS, readOnly, socketOptions, withoutOwnName } from '../src/whatsapp.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -27,11 +29,11 @@ async function fakeWhatsApp() {
 }
 
 /** A real library socket with a linked-looking login, our guard as its logger, connected to the stand-in server. */
-async function guardedSocket(url, { ownName = false } = {}) {
+async function guardedSocket(url, { ownName = false, posting = null } = {}) {
   const creds = { ...initAuthCreds(), registered: true, me: { id: ME, name: 'Reception' } };
   const keys = { get: async () => ({}), set: async () => {} };
   const stats = newStats();
-  const logger = guardedLogger({ log: quietLog, stats, me: () => creds.me });
+  const logger = guardedLogger({ log: quietLog, stats, me: () => creds.me, posting });
   const sock = makeWASocket({
     ...socketOptions({ auth: { creds, keys }, logger }),
     waWebSocketUrl: url, connectTimeoutMs: 3000, defaultQueryTimeoutMs: 1000, fireInitQueries: false,
@@ -155,6 +157,51 @@ test("a message from the reception phone itself does not make the library announ
   }
 });
 
+test('with a group post permit open, the real library sends one message or reaction to that group, nothing else', async () => {
+  const wa = await fakeWhatsApp();
+  const notes = [];
+  const posting = groupPermit({ cap: { allow: () => true, note: (g) => notes.push(g) } });
+  const { sock, stats } = await guardedSocket(wa.url, { posting });
+  await handshakeArrived(wa.frames);
+  const before = wa.frames.length;
+  stats.sent.clear();
+  const msg = (to, type, id, extra = {}) => () => sock.sendNode({ tag: 'message', attrs: { to, type, id, ...extra }, content: [] });
+  const OTHER = '120363000000000002@g.us';
+  try {
+    assert.ok(await outcome(msg(GROUP, 'text', 'G0')) instanceof GuardError, 'no permit open: blocked');
+    posting.open(GROUP, 'message');
+    for (const [what, fn] of Object.entries({
+      'another group': msg(OTHER, 'text', 'G1'),
+      'a private chat': msg('919811111111@s.whatsapp.net', 'text', 'G2'),
+      'a reaction under a message permit': msg(GROUP, 'reaction', 'G3'),
+      'an edit or delete': msg(GROUP, 'text', 'G4', { edit: '7' }),
+      'read receipt': () => sock.sendReceipt(GROUP, '919811111111@s.whatsapp.net', ['3EB0AB1'], 'read'),
+      'online status': () => sock.sendPresenceUpdate('available'),
+      typing: () => sock.sendPresenceUpdate('composing', GROUP),
+      'leaving the group': () => sock.sendNode({ tag: 'iq', attrs: { to: GROUP, type: 'set', xmlns: 'w:g2' }, content: [{ tag: 'leave', attrs: {} }] }),
+    })) assert.ok(await outcome(fn) instanceof GuardError, `${what}: expected the guard to stop it`);
+    assert.ok(!(await outcome(msg(GROUP, 'text', 'G5')) instanceof GuardError), 'the one message to the group');
+    assert.ok(await outcome(msg(GROUP, 'text', 'G6')) instanceof GuardError, 'a second frame under one permit');
+    assert.deepEqual(posting.close(), ['G5']);
+    assert.ok(await outcome(msg(GROUP, 'text', 'G7')) instanceof GuardError, 'closed again');
+    posting.open(GROUP, 'react');
+    assert.ok(!(await outcome(msg(GROUP, 'reaction', 'G8')) instanceof GuardError), 'the one reaction');
+    posting.close();
+    // A phone in the group that could not decrypt G5 asks for it again: the library's resend of that message passes.
+    assert.ok(!(await outcome(msg(GROUP, 'text', 'G5', { participant: '919811111111:2@s.whatsapp.net' })) instanceof GuardError));
+    assert.ok(await outcome(msg(GROUP, 'text', 'G9', { participant: '919811111111:2@s.whatsapp.net' })) instanceof GuardError, 'resend of a message never sent');
+    await new Promise((r) => setTimeout(r, 300));
+    const passed = [...stats.sent].filter(([k]) => k !== 'ib');
+    assert.deepEqual(passed.sort(), [['message:group-post', 1], ['message:group-post-resend', 1], ['reaction:group-post', 1]]);
+    assert.equal(wa.frames.length - before, [...stats.sent].reduce((n, [, v]) => n + v, 0), 'only frames the guard allowed reached the server');
+    assert.deepEqual(notes, [GROUP, GROUP], 'both posts counted for the hourly cap, the resend not');
+    assert.match(statsLine(stats), /^SENT to WhatsApp \(protocol and approved sends\): .*message:group-post 1.* \| BLOCKED: .*read receipt \(read\) 1/);
+  } finally {
+    sock.end(undefined);
+    await wa.close();
+  }
+});
+
 test('the socket is set up never to go online and not to download chat history', () => {
   const o = socketOptions({ auth: {}, logger: {} });
   assert.equal(o.markOnlineOnConnect, false);
@@ -178,6 +225,7 @@ test("the listener's own code never calls a sending function", () => {
   const forbidden = /\.(sendMessage|relayMessage|readMessages|sendReceipts?|sendPresenceUpdate|presenceSubscribe|chatModify|star|sendNode|sendRawMessage|query|sendMessageAck|sendRetryRequest|requestPairingCode|logout|groupLeave|groupParticipantsUpdate|groupUpdateSubject|groupUpdateDescription|groupSettingUpdate|updateProfile\w*|updateBlockStatus|updateLastSeenPrivacy|updateOnlinePrivacy|updateReadReceiptsPrivacy|newsletter\w*|rejectCall|sendPeerDataOperationMessage|fetchMessageHistory|requestPlaceholderResend)\s*\(/;
   const dir = join(here, '..', 'src');
   let dailySends = 0;
+  let groupSends = 0;
   for (const f of readdirSync(dir).filter((n) => n.endsWith('.js'))) {
     const code = readFileSync(join(dir, f), 'utf8').split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l));
     code.forEach((line, i) => {
@@ -187,8 +235,18 @@ test("the listener's own code never calls a sending function", () => {
         assert.match(line, /openSock\.sendMessage\(`\$\{cfg\.daily\.to\}@s\.whatsapp\.net`, \{ document: pdf, mimetype: 'application\/pdf', fileName, caption \}\)/);
         return;
       }
+      // The other (29 Nov 2026, the owner's choice): a text or ✅ reaction Bookr queued, to a group, under its permit.
+      if (f === 'whatsapp.js' && /\/\/ GROUP-POST-SEND$/.test(line)) {
+        groupSends += 1;
+        assert.match(line, /^\s*const r = await openSock\.sendMessage\(group, content, options\); \/\/ GROUP-POST-SEND$/);
+        return;
+      }
       assert.doesNotMatch(line, forbidden, `${f}:${i + 1} ${line.trim()}`);
     });
   }
-  assert.equal(dailySends, 1, 'exactly one sending line: the Daily check to the owner');
+  assert.equal(dailySends, 1, 'exactly one sending line for the Daily check to the owner');
+  assert.equal(groupSends, 1, 'exactly one sending line for group posts');
+  // That line runs only between opening and closing the group permit, for a group id.
+  const wa = readFileSync(join(dir, 'whatsapp.js'), 'utf8');
+  assert.match(wa, /if \(!\/\^\[0-9-\]\+@g\\\.us\$\/\.test\(String\(group\)\)\) throw new Error\('posting only in groups'\);[\s\S]*posting\.open\(group, send\.kind\);\s*let sentIds = \[\];\s*try \{\s*const r = await openSock\.sendMessage\(group, content, options\); \/\/ GROUP-POST-SEND\s*sentIds = posting\.close\(\);/);
 });

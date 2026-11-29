@@ -1,5 +1,6 @@
-// The connection to WhatsApp, as a linked device of the reception number. Read-only: the rest of the listener gets only
-// the read-only view below (readOnly), and src/guard.js stops the library itself from sending anything else.
+// The connection to WhatsApp, as a linked device of the reception number. The rest of the listener gets only the
+// read-only view below (readOnly). The two sends the owner allowed (the morning Daily check, and group posts Bookr
+// queued) are in the handle below, each under its permit; src/guard.js stops the library itself from sending anything else.
 
 import { existsSync, rmSync } from 'node:fs';
 import makeWASocket, {
@@ -89,7 +90,7 @@ export function withoutOwnName(ev, creds) {
  * Switching does not log the old number out (that would be a message to WhatsApp): this PC forgets its login, and the
  * old phone still lists it under Linked devices until removed there.
  */
-export async function runWhatsApp({ cfg, log, logger, listener, mode = 'run', onLinked = () => {}, onReady = () => {}, permit = null }) {
+export async function runWhatsApp({ cfg, log, logger, listener, mode = 'run', onLinked = () => {}, onReady = () => {}, permit = null, posting = null }) {
   let retry = 0;
   let stopped = false;
   /** Each connection belongs to one generation; a link or unlink starts a new one, and the old one's events and timers are ignored. */
@@ -99,7 +100,7 @@ export async function runWhatsApp({ cfg, log, logger, listener, mode = 'run', on
   const ended = new Set();
   const finish = (id) => { ended.add(id); if (ended.size > 50) ended.delete(ended.values().next().value); };
   let current = null;
-  /** The open connection's full socket: kept here, never handed to the listener; used only by sendDailyCheck below. */
+  /** The open connection's full socket: kept here, never handed to the listener; used only by sendDailyCheck and postToGroup below. */
   let openSock = null;
   /** The linked number's ids from the saved login (known before the connection opens). */
   let creds = null;
@@ -153,7 +154,7 @@ export async function runWhatsApp({ cfg, log, logger, listener, mode = 'run', on
         listener.attach(ro);
         const me = ro.user();
         listener.setLinked?.(last4(me.id ?? creds?.me?.id));
-        log.info(`Connected to WhatsApp as ${String(me.id ?? '').split(':')[0].split('@')[0] || 'the linked number'} (read-only).`);
+        log.info(`Connected to WhatsApp as ${String(me.id ?? '').split(':')[0].split('@')[0] || 'the linked number'}.`);
         if (linking) {
           const { id, timer } = linking;
           clearTimeout(timer);
@@ -262,6 +263,32 @@ export async function runWhatsApp({ cfg, log, logger, listener, mode = 'run', on
         await openSock.sendMessage(`${cfg.daily.to}@s.whatsapp.net`, { document: pdf, mimetype: 'application/pdf', fileName, caption }); // DAILY-CHECK-SEND
       } finally {
         setTimeout(() => permit.close(), 15_000);   // the token WhatsApp asks for right after the message
+      }
+    },
+    canPost: () => !!(openSock && posting),
+    /**
+     * A group post Bookr queued (29 Nov 2026, the owner's choice), in a group Bookr marks for posting: a text message
+     * ({ kind: 'message', text, mentions, quoted }) or a ✅ reaction ({ kind: 'react', emoji, key }). The guard lets one
+     * frame of that kind through, to that group only, while its permit is open; closed right after. Returns { id }, the
+     * id WhatsApp gave the sent message. On an error after the frame went out, the error carries sentIds.
+     */
+    async postToGroup(group, send) {
+      if (!openSock || !posting) throw new Error('not connected to WhatsApp');
+      if (!/^[0-9-]+@g\.us$/.test(String(group))) throw new Error('posting only in groups');
+      const content = send.kind === 'react'
+        ? { react: { text: send.emoji, key: send.key } }
+        : { text: send.text, mentions: send.mentions ?? [], linkPreview: null };
+      const options = send.kind === 'message' && send.quoted ? { quoted: send.quoted } : {};
+      posting.open(group, send.kind);
+      let sentIds = [];
+      try {
+        const r = await openSock.sendMessage(group, content, options); // GROUP-POST-SEND
+        sentIds = posting.close();
+        return { id: r?.key?.id ?? sentIds[0] };
+      } catch (e) {
+        sentIds = posting.close();
+        if (e && typeof e === 'object') e.sentIds = sentIds;
+        throw e;
       }
     },
   };

@@ -1,25 +1,29 @@
 # Bookr WhatsApp listener
 
-A small program for the billing PC. It is linked to the reception number as a WhatsApp linked device (like WhatsApp Web)
-and **only reads**. From the groups chosen in Bookr (Settings → WhatsApp groups) it picks up photos and PDF bills, and
+A small program for the billing PC. It is linked to the reception number as a WhatsApp linked device (like WhatsApp Web).
+From the groups chosen in Bookr (Settings → WhatsApp groups) it picks up photos, PDF bills and plain text messages, and
 sends them to Bookr. There they are read, paired and shown under **WhatsApp** for review.
 
 **What it never does:**
 
-- send a message or a reaction;
+- send anything to a private chat (except the optional morning Daily check to the owner's own number, section 3a);
+- send anything in a group Bookr has not marked for posting, or anything Bookr did not queue;
 - mark anything as read (the blue ticks);
 - show the number as online or typing;
 - change a group or a setting.
 
-`src/guard.js` stops the WhatsApp library itself from doing any of these, and `npm test` proves it with the real
+**What it does send** (the owner's choice, 29 Nov 2026): in the groups Bookr marks for posting, the text messages and ✅
+reactions Bookr queued, at most 60 an hour per group (messages and reactions together). See section 3b.
+
+`src/guard.js` stops the WhatsApp library itself from sending anything else, and `npm test` proves it with the real
 library. Every hour the log has a `SENT … | BLOCKED …` line, and `npm run check-log` reads those lines and confirms it.
 
-**What it skips without downloading:** private chats, groups not chosen in Bookr, text, voice notes, videos, stickers,
-and files over 10 MB.
+**What it skips without downloading:** private chats, groups not chosen in Bookr, voice notes, videos, stickers, the
+reception number's own texts, and files over 10 MB.
 
 **Before you start:** WhatsApp does not officially allow programs like this, and could restrict a number that uses one.
-The listener keeps the risk low: it is read-only, does little, and never sends anything. The owner accepted this risk
-for the reception number. Try it on a test number first.
+The listener keeps the risk low: it mostly reads, does little, and sends only the few posts Bookr queued, slowly. The
+owner accepted this risk for the reception number. Try it on a test number first.
 
 ---
 
@@ -74,7 +78,8 @@ in the group, then a bill photo as a reply to it. Both appear under **WhatsApp**
 | The same image forwarded twice gives one item | Forward it again; the log says "not stored (same file)" |
 | Messages sent while the listener was off appear after it starts | Stop it (Ctrl+C), post, start it again |
 | Nothing from other groups or private chats | Post in one; nothing in Bookr, nothing in `data\` |
-| It never sends anything | `npm run check-log` says OK; on the phone, nothing was read or sent |
+| A text in the group reaches Bookr | Type one in the test group; the log says "Sent text … to Bookr" |
+| It sends nothing but what Bookr queued | `npm run check-log` says OK; on the phone, nothing was read, and only Bookr's posts appear in groups marked for posting |
 | The warning in Bookr when it stops | Stop it; after 30 minutes the red banner shows on WhatsApp in Bookr |
 
 When you are done, remove the test PC from the test phone (Linked devices), and delete `auth\`.
@@ -144,9 +149,11 @@ to WhatsApp): remove the PC on the old phone too, under Linked devices.
   `GROUPS_FILE=groups.txt` in `.env`. A group is read only when it is on both lists.
 - **The log:** `logs\listener-YYYY-MM-DD.log`, in India time, kept for 30 days. It holds ids, group names and what was
   done, never message text.
-- **Proof it sends nothing:** run `npm run check-log` (in an administrator PowerShell, in the folder). It reads every
-  hourly `SENT … | BLOCKED …` line:
-  - SENT lists only the protocol traffic any linked device sends (delivery receipts, acknowledgements, queries).
+- **Proof it sends only what is allowed:** run `npm run check-log` (in an administrator PowerShell, in the folder). It
+  reads every hourly `SENT … | BLOCKED …` line:
+  - SENT lists the protocol traffic any linked device sends (delivery receipts, acknowledgements, queries) and, when
+    there were any, the allowed sends: `message:daily-check-to-owner`, `message:group-post`, `reaction:group-post` and
+    `message:group-post-resend` (see 3b). The line then says "protocol and approved sends" instead of "protocol only".
   - BLOCKED should always be `none`.
 - **Files Bookr refused** (not a photo or PDF, too large) are kept in `data\failed\` for a look. They are never sent
   again.
@@ -155,16 +162,40 @@ to WhatsApp): remove the PC on the old phone too, under Linked devices.
 
 Until a WhatsApp Business number is ready, the listener can send the Daily check to the owner's own WhatsApp each morning:
 one PDF at phone width, with a short caption, at about `DAILY_AT` (it moves by up to `DAILY_JITTER` minutes each day).
-It is the only thing the listener ever sends:
+It is the only thing the listener ever sends to a private chat:
 
 - The POS gives a one-time link to the last closed shift's Daily check (read-only, that shift only, expires in a day),
   using `POS_REPORT_KEY`. The same key is in the POS's Worker secret `REPORT_KEYS`.
 - The listener opens the link in a hidden Chrome (or Edge), saves the page as a PDF, and sends it to `DAILY_TO`.
 - The guard lets it through only while a permit is open: 90 seconds, to that one number, 4 frames at most. Everything else
-  stays read-only. The hourly log line shows it as `message:daily-check-to-owner`.
+  stays as described above. The hourly log line shows it as `message:daily-check-to-owner`.
 - It sends once per day at most, even after a restart, and not after 2 pm. A failed try is retried every 10 minutes, 5 times.
 
 Set it up in `.env` (see `.env.example`). Turn it off by removing `DAILY_TO` and restarting.
+
+## 3b. Posts in groups Bookr queued (29 Nov 2026)
+
+Bookr can ask the listener to post in a group: a text message (for example asking for a missing bill, tagging the person
+who sent the UPI photo, as a reply to it) or a ✅ reaction on a photo. The owner approved this on 29 Nov 2026, on these
+terms:
+
+- Only in the groups Bookr marks for posting (`postGroups` in each heartbeat answer; always among the groups it reads).
+  Nothing to private chats.
+- Only what Bookr queued: every 15 seconds while connected, the listener asks Bookr for what is waiting
+  (`GET /api/wa/outbox`), sends each item and tells Bookr how it went (`POST /api/wa/outbox/ack`). An item is never sent
+  twice, even after a restart.
+- At most 60 an hour per group, messages and reactions together, counted over the last hour and kept on disk
+  (`data\posts.json`), so a restart does not reset it. Items over the limit wait for later.
+- Text messages and ✅ reactions only: no other emoji, no photos or files, no edits or deletes, no group changes.
+- The guard lets one such frame through only while the listener's own send code has a permit open: for that one group,
+  that one send (a message or a reaction), for 60 seconds. If a phone in the group could not decrypt the post and asks for
+  it again, the library's resend of that same message to that group passes too (within 15 minutes). Everything else stays
+  blocked, as before.
+- To quote, react or tag, the listener keeps the ids of the messages it saw in read groups for 3 days
+  (`data\keys.jsonl`, with the caption or the first 100 characters of a text for the reply bubble).
+
+The log says `Posted a message for Bookr (…) in …` for each one (never the text), and the hourly line counts them. To stop
+posting, unmark the groups in Bookr: nothing needs to be done on the PC.
 
 ## 4. When something is wrong
 
@@ -198,15 +229,19 @@ Switch to another number (section 2a). Or on the PC: stop the task, delete `auth
 - `npm test` runs the tests (Node's own test runner, no build step).
   - `test/readonly.test.js` drives the real WhatsApp library and asks it to send a message, a reaction, read receipts,
     online status and typing. It checks the guard stops each one, and that a stand-in WhatsApp server receives nothing
-    but frames the guard allowed. It also checks our code never calls a sending function.
+    but frames the guard allowed; with a group post's permit open, that only one message or reaction to that one group
+    passes. It also checks our code calls a sending function only in the two allowed places.
 - The WhatsApp library (`baileys`) is pinned to an exact version. Before you update it:
   1. Run `npm test`.
   2. Read its `lib/Socket/socket.js`. Every frame must still go through `sendNode`, which shows it to the logger first.
   3. The listener checks this at start-up and refuses to run when it is not so.
 - Calls to Bookr:
   - `POST /api/wa/ingest`: multipart, with `meta` and `file`.
+  - `POST /api/wa/text`: JSON `{ messageId, groupId, senderNumber?, senderName?, sentAt, text, replyTo? }` for each plain
+    text in a read group (queued on disk in `data/texts/`, like files).
+  - `GET /api/wa/outbox` and `POST /api/wa/outbox/ack`: group posts Bookr queued (section 3b, `src/poster.js`).
   - `POST /api/wa/heartbeat`: every minute (every 5 seconds while a link from the POS is open). It says the linked
     number's last 4 digits and, while linking, the QR as rows of 0 and 1, then how the link ended. Bookr answers with
-    `readGroups` and `link` (the request to work on, if any; see `src/waLink.ts` in Bookr).
-  - Both send the secret in the `X-Bookr-WA-Secret` header. See `src/routes/wa.ts` in Bookr.
+    `readGroups`, `postGroups` and `link` (the request to work on, if any; see `src/waLink.ts` in Bookr).
+  - All send the secret in the `X-Bookr-WA-Secret` header. See `src/routes/wa.ts` in Bookr.
 - Never commit `.env`, `auth/`, `data/` or `logs/`. The repo's `.gitignore` keeps them out.

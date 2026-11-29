@@ -1,0 +1,226 @@
+// WhatsApp payment checks (approved 29 Nov 2026): Bookr ticks matching proof and asks in the group about what does not,
+// through the listener; staff replies are stored. Invented data only.
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { app } from '../src/app';
+import { istToMs } from '../src/time';
+import { checkShift, readAnswer, runChecks, summaryText } from '../src/waChecks';
+import { businessWithAllRoles, Client, env, resetDb, sql } from './helpers';
+
+vi.setConfig({ testTimeout: 60_000 });
+const SECRET = 'test-wa-secret-0123456789';
+afterAll(() => { delete env.WA_INGEST_SECRET; return sql.end(); });
+const DAY = '2026-11-28';
+const at = (h: number, m: number) => istToMs(2026, 11, 28, h, m);
+
+let bid: string;
+let owner: Client, accountant: Client;
+let groupId: string;
+let n = 0;
+
+const add = async (o: { kind: 'upi' | 'bill' | 'card' | 'other'; amount?: number; sent: number; billNo?: string; caption?: string; utr?: string; read?: string;
+  reading?: unknown; status?: string; replyTo?: string }) => {
+  const id = crypto.randomUUID();
+  n++;
+  await sql`INSERT INTO wa_items (id, business_id, group_id, wa_message_id, sender_name, sent_at, media_type, file_key, content_sha256, size_bytes,
+      caption, kind, read_status, amount_paise, bill_no, utr, extracted_json, status, reply_to_id, created_at)
+    VALUES (${id}, ${bid}, ${groupId}, ${'m-' + id}, 'Ajay (test)', ${o.sent}, 'image/jpeg', ${'wa/' + id}, ${'s' + n + id}, 4,
+      ${o.caption ?? null}, ${o.kind}, ${o.read ?? 'read'}, ${o.amount == null ? null : o.amount * 100}, ${o.billNo ?? null}, ${o.utr ?? null},
+      ${o.reading ? JSON.stringify({ model: 'test', reading: o.reading }) : null}, ${o.status ?? 'pending'}, ${o.replyTo ?? null}, ${Date.now() + n})`;
+  return { id, msg: 'm-' + id };
+};
+const settled = async (no: string, rupees: number, paidAt: number, tenders: [string, number][] = [['upi', rupees]]) => {
+  const msg = crypto.randomUUID();
+  const id = 'pb-' + no;
+  await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at) VALUES (${msg}, ${bid}, 'bill_settled', '{}', 'stored', ${Date.now()})`;
+  await sql`INSERT INTO pos_bills (id, business_id, message_id, bill_no, entity_name, gst_registered, place, printed_at, settled_at, shift_day, gross_paise, discount_paise,
+      cgst_paise, sgst_paise, round_off_paise, total_paise) VALUES (${id}, ${bid}, ${msg}, ${no}, 'Exospark', 1, 'T4', ${paidAt - 60_000}, ${paidAt}, ${DAY}, ${rupees * 100}, 0, 0, 0, 0, ${rupees * 100})`;
+  let k = 0;
+  for (const [mode, r] of tenders) {
+    k++;
+    await sql`INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise, payment_total_paise, paid_at, shift_day)
+      VALUES (${'l-' + id + k}, ${bid}, ${msg}, ${id}, ${'pay-' + id + k}, 'bill', ${mode}, ${r * 100}, ${r * 100}, ${paidAt}, ${DAY})`;
+  }
+};
+const outbox = async () => sql`SELECT kind, text, quote_id, mention_id, react_to_id, status FROM wa_outbox ORDER BY created_at, kind`;
+const checks = async () => sql`SELECT scenario, topic, bill_no, note, state, flag, answer_json FROM wa_checks ORDER BY created_at`;
+const listener = async (method: string, path: string, body?: unknown) => {
+  const r = await app.request(`/api${path}`, { method, ...(body ? { body: JSON.stringify(body) } : {}),
+    headers: { 'Content-Type': 'application/json', 'X-Bookr-WA-Secret': SECRET } }, env);
+  return { status: r.status, json: await r.json() as any };
+};
+
+beforeEach(async () => {
+  await resetDb();
+  env.WA_INGEST_SECRET = SECRET;
+  const h = await businessWithAllRoles('XOXO');
+  bid = h.bid;
+  ({ owner, accountant } = h.clients);
+  groupId = crypto.randomUUID();
+  await sql`INSERT INTO wa_groups (id, business_id, wa_group_id, name, active, pos_proof, post_checks, created_at) VALUES (${groupId}, ${bid}, '120363000000000001@g.us', 'Guest payment', 1, 1, 1, ${Date.now()})`;
+});
+
+describe('what staff reply', () => {
+  it('reads discount, cash, tip, another bill, mode and bill numbers', () => {
+    expect(readAnswer(3, 'discount diya', 'less')).toEqual({ as: 'discount' });
+    expect(readAnswer(3, '100 cash', 'less')).toEqual({ as: 'cash', paise: 10000 });
+    expect(readAnswer(3, 'tip', 'less')).toEqual({ as: 'unclear' }); // a tip never makes the UPI less
+    expect(readAnswer(3, 'tip', 'more')).toEqual({ as: 'tip' });
+    expect(readAnswer(3, '2611279 ka bhi', 'more')).toEqual({ as: 'other_bill', billNos: ['2611279'] });
+    expect(readAnswer(15, 'UPI')).toEqual({ as: 'mode', mode: 'upi' });
+    expect(readAnswer(15, 'cash ya upi pata nahi')).toEqual({ as: 'unclear' });
+    expect(readAnswer(24, '2611308 2611309')).toEqual({ as: 'bills', billNos: ['2611308', '2611309'] });
+    expect(readAnswer(30, 'guest ne order cancel kiya')).toEqual({ as: 'reason', text: 'guest ne order cancel kiya' });
+  });
+  it('writes the 8 am summary only when something is open', () => {
+    expect(summaryText(DAY, [], [])).toBeNull();
+    expect(summaryText(DAY, [{ scenario: 4, billNo: 'C261128011', note: '', diffPaise: null }, { scenario: 3, billNo: 'C261128004', note: '', diffPaise: -9000 }],
+      [{ billNo: 'C261128020', paise: 64000 }])).toBe('Shift 28 Nov, abhi bhi pending:\n· 1 bill bina proof: C261128011\n· 1 amount/mode difference: C261128004 (₹90 kam)\n· 1 bill close pe unpaid: C261128020 ₹640');
+  });
+});
+
+describe('ticks and questions', () => {
+  it('ticks matching proof, and a difference of up to ₹50, with no message', async () => {
+    await settled('C261128001', 860, at(20, 40));
+    const a = await add({ kind: 'upi', amount: 860, sent: at(20, 42), caption: 'C261128001' });
+    await settled('C261128002', 1450, at(20, 50));
+    const b = await add({ kind: 'upi', amount: 1420, sent: at(20, 55), caption: 'C261128002' });
+    await checkShift(env.DB, bid, DAY, at(21, 0));
+    const o = await outbox();
+    expect(o.map((x) => [x.kind, x.react_to_id])).toEqual(expect.arrayContaining([['react', a.msg], ['react', b.msg]]));
+    expect(o.filter((x) => x.kind === 'message')).toEqual([]);
+    expect((await checks()).map((c) => [c.scenario, c.note, c.state])).toEqual([[2, 'UPI ₹30 short (round-off or tip)', 'closed']]);
+    // Run again: nothing posted twice.
+    await checkShift(env.DB, bid, DAY, at(21, 1));
+    expect(await outbox()).toHaveLength(2);
+  });
+
+  it('asks about an amount beyond ₹50, quoting the screenshot and tagging the poster, and stores the reply', async () => {
+    await settled('C261128004', 1450, at(21, 0));
+    const s = await add({ kind: 'upi', amount: 1350, sent: at(21, 2), caption: 'C261128004' });
+    await checkShift(env.DB, bid, DAY, at(21, 3));
+    let msgs = (await outbox()).filter((x) => x.kind === 'message');
+    expect(msgs).toEqual([{ kind: 'message', text: '{poster} Bill C261128004: bill ₹1,450, UPI ₹1,350 aaya (₹100 kam). Reply: discount, cash, ya doosra screenshot.',
+      quote_id: s.msg, mention_id: s.msg, react_to_id: null, status: 'queued' }]);
+
+    // The listener takes it, posts it, says so; a staff reply comes back.
+    const send = await listener('GET', '/wa/outbox');
+    expect(send.json.send).toEqual([expect.objectContaining({ kind: 'message', groupId: '120363000000000001@g.us', quote: s.msg, mention: s.msg })]);
+    expect((await listener('POST', '/wa/outbox/ack', { id: send.json.send[0].id, ok: true, sentMessageId: 'bookr-q1' })).json).toEqual({ ok: true });
+    expect((await listener('POST', '/wa/text', { messageId: 'staff-r1', groupId: '120363000000000001@g.us', senderName: 'Ajay (test)', sentAt: at(21, 5), text: '100 cash', replyTo: 'bookr-q1' })).status).toBe(201);
+    await runChecks(env as any, at(21, 6));
+    const c = (await checks()).find((x) => x.scenario === 3)!;
+    expect([c.state, JSON.parse(c.answer_json)]).toEqual(['answered', { as: 'cash', paise: 10000 }]);
+    msgs = (await outbox()).filter((x) => x.kind === 'react');
+    expect(msgs.map((x) => x.react_to_id)).toEqual(['staff-r1']);
+
+    // The accountant's list.
+    const list = await accountant.get(`/businesses/${bid}/wa/checks?day=${DAY}`);
+    expect(list.json.checks.map((x: any) => [x.scenario, x.note, x.answer])).toEqual([[3, 'UPI ₹1,350, settled ₹1,450 (₹100 less)', 'reply: ₹100 cash (Ajay (test))']]);
+  });
+
+  it('no screenshot: asks at 15 minutes, reminds once at 30, closes when it comes', async () => {
+    await settled('C261128011', 1450, at(21, 0));
+    const photo = await add({ kind: 'bill', amount: 1450, billNo: 'C261128011', caption: 'upi', sent: at(21, 1) });
+    await checkShift(env.DB, bid, DAY, at(21, 10));
+    expect(await outbox()).toEqual([]);
+    await checkShift(env.DB, bid, DAY, at(21, 16));
+    await checkShift(env.DB, bid, DAY, at(21, 25));
+    await checkShift(env.DB, bid, DAY, at(21, 32));
+    await checkShift(env.DB, bid, DAY, at(21, 50));
+    expect((await outbox()).map((x) => [x.text, x.quote_id])).toEqual([
+      ['{poster} Bill C261128011 · ₹1,450 UPI: abhi tak UPI screenshot nahi aaya. Isi bill pe reply karke bhejo.', photo.msg],
+      ['{poster} Reminder: bill C261128011 · ₹1,450 UPI ka screenshot abhi bhi nahi aaya.', photo.msg]]);
+    await add({ kind: 'upi', amount: 1450, sent: at(21, 55), replyTo: photo.msg });
+    await checkShift(env.DB, bid, DAY, at(21, 56));
+    expect((await checks()).map((c) => [c.scenario, c.state])).toEqual([[4, 'closed']]);
+  });
+
+  it('a UPI bill with nothing posted: a message with no quote and no tag', async () => {
+    await settled('C261128012', 1450, at(21, 20));
+    await checkShift(env.DB, bid, DAY, at(21, 40));
+    expect((await outbox()).map((x) => [x.text, x.quote_id, x.mention_id])).toEqual([
+      ['Bill C261128012 · ₹1,450 UPI POS mein 9:20 pm pe settle hua, par yahan kuch post nahi hua. Bill and UPI screenshot post karo.', null, null]]);
+  });
+
+  it('asks which bill a UPI is for; one UPI for two bills with no caption is ticked when only one pair adds up', async () => {
+    const lone = await add({ kind: 'upi', amount: 980, sent: at(21, 12) });
+    await settled('C261128008', 1450, at(22, 30));
+    await settled('C261128009', 900, at(22, 31));
+    const both = await add({ kind: 'upi', amount: 2350, sent: at(22, 34) });
+    await checkShift(env.DB, bid, DAY, at(22, 40));
+    const o = await outbox();
+    expect(o.filter((x) => x.kind === 'message').map((x) => [x.text, x.quote_id])).toEqual([['{poster} UPI ₹980, 9:12 pm: ye kis bill ka hai? Reply: bill number.', lone.msg]]);
+    expect(o.filter((x) => x.kind === 'react').map((x) => x.react_to_id)).toEqual([both.msg]);
+    expect((await checks()).map((c) => [c.scenario, c.note])).toEqual(expect.arrayContaining([[24, 'UPI ₹2,350 matched to 2 bills: C261128008 + C261128009']]));
+  });
+
+  it('mode differs, failed payment, same UTR posted again, unreadable photo', async () => {
+    await settled('C261128014', 860, at(22, 0), [['cash', 860]]);
+    const upi = await add({ kind: 'upi', amount: 860, sent: at(22, 2), caption: 'C261128014', utr: '612345678212' });
+    const again = await add({ kind: 'upi', amount: 860, sent: at(22, 20), utr: '612345678212' });
+    const failed = await add({ kind: 'upi', amount: 500, sent: at(22, 5), status: 'rejected', reading: { kind: 'upi', legible: 'clear', upi: { status: 'failed' } } });
+    const blur = await add({ kind: 'upi', sent: at(22, 6), read: 'failed' });
+    await checkShift(env.DB, bid, DAY, at(22, 30));
+    const texts = new Map((await outbox()).filter((x) => x.kind === 'message').map((x) => [x.quote_id, x.text]));
+    expect(texts.get(upi.msg)).toBe('{poster} Bill C261128014: POS mein cash hai, par ye photo ₹860 ka UPI hai. Sahi kya hai? Reply: cash ya UPI.');
+    expect(texts.get(again.msg)).toBe('{poster} Ye UPI (ref …8212, ₹860) pehle hi bill C261128014 ke liye post ho chuka hai. Is bill ka apna screenshot bhejo.');
+    expect(texts.get(failed.msg)).toBe('{poster} is screenshot mein payment failed hai. Guest se check karo.');
+    expect(texts.get(blur.msg)).toBe('{poster} Ye screenshot padha nahi ja raha. Saaf screenshot bhejo.');
+  });
+
+  it('cancelled and changed bills from the POS ask for the reason; a reprint is only listed', async () => {
+    const key = (await owner.post(`/businesses/${bid}/pos/link`)).json.key;
+    const pos = (messages: unknown[]) => new Client().call('POST', '/pos/messages', { businessId: bid, messages }, { Authorization: `Bearer ${key}` });
+    const r = await pos([
+      { id: crypto.randomUUID(), kind: 'bill_void', body: { billNo: 'C261128012', totalPaise: 145000, reason: 'Guest left', voidedAt: at(22, 20) } },
+      { id: crypto.randomUUID(), kind: 'bill_changed', body: { change: 'rebill', billId: 'b2', billNo: 'C261128015', beforeBillNo: 'C261128013', beforePaise: 145000, afterPaise: 125000,
+        reason: 'Items returned', by: 'Ravi', at: at(22, 50), rebilledBy: 'Ravi', rebilledAt: at(22, 50), shiftDay: DAY } },
+      { id: crypto.randomUUID(), kind: 'bill_changed', body: { change: 'reprint', billId: 'b3', billNo: 'C261128016', beforeBillNo: 'C261128016', beforePaise: 50000, afterPaise: 50000,
+        by: 'Ravi', at: at(22, 55), reason: 'Copy', shiftDay: DAY } },
+      { id: crypto.randomUUID(), kind: 'bill_open', body: { billId: 'b4', billNo: 'C261128020', printedAt: at(23, 0), totalPaise: 64000, billShiftDay: DAY, place: 'T2', guest: null,
+        asOfShiftDay: DAY, asOf: istToMs(2026, 11, 29, 8, 0) } },
+      { id: crypto.randomUUID(), kind: 'shift_closed', body: { shiftDay: DAY, closedAt: istToMs(2026, 11, 29, 8, 0), closedBy: 'Ravi', auto: true, drawerCounted: false,
+        expectedCashPaise: 1200000, billsPrinted: 40, billsSettled: 38, settledBillNos: [], billsVoided: 1, voidedBillNos: ['C261128012'], modeTotalsPaise: { cash: 1200000 }, openBills: [] } },
+    ]);
+    expect(r.json.results.map((x: any) => x.result)).toEqual(['stored', 'stored', 'stored', 'stored', 'stored']);
+    expect((await sql`SELECT counted_paise, drawer_counted, auto, json_extract(recon_json, '$.billsPrinted') AS printed FROM pos_shift_closes`)[0]).toEqual({ counted_paise: null, drawer_counted: 0, auto: 1, printed: 40 });
+
+    await checkShift(env.DB, bid, DAY, at(23, 0));
+    expect((await outbox()).map((x) => x.text)).toEqual([
+      'Bill C261128012 · ₹1,450 10:20 pm pe cancel hua. Reply: reason.',
+      'Bill C261128013 print ke baad badla gaya: ₹1,450 → ₹1,250. Reply: reason.']);
+    expect((await checks()).map((c) => [c.scenario, c.note])).toEqual(expect.arrayContaining([[31, 'Printed again (Copy)']]));
+  });
+});
+
+describe('the listener', () => {
+  it('posts nowhere until the owner switches a group on, and the accountant cannot', async () => {
+    await sql`UPDATE wa_groups SET post_checks = 0`;
+    await settled('C261128012', 1450, at(21, 20));
+    await runChecks(env as any, at(21, 40));
+    expect(await outbox()).toEqual([]);
+    expect((await listener('POST', '/wa/heartbeat', {})).json.postGroups).toEqual([]);
+    expect((await accountant.post(`/businesses/${bid}/wa/groups/${groupId}/post-checks`, { on: true })).status).toBe(403);
+    expect((await owner.post(`/businesses/${bid}/wa/groups/${groupId}/post-checks`, { on: true })).status).toBe(200);
+    expect((await listener('POST', '/wa/heartbeat', {})).json.postGroups).toEqual(['120363000000000001@g.us']);
+  });
+
+  it('serves messages before ticks, at most 60 an hour a group', async () => {
+    const t = Date.now();
+    for (let k = 0; k < 58; k++) {
+      await sql`INSERT INTO wa_outbox (id, business_id, group_id, kind, text, status, sent_at, created_at) VALUES (${crypto.randomUUID()}, ${bid}, ${groupId}, 'message', 'x', 'sent', ${t - 10 * 60_000}, ${t - 20 * 60_000})`;
+    }
+    await sql`INSERT INTO wa_outbox (id, business_id, group_id, kind, react_to_id, emoji, created_at) VALUES (${crypto.randomUUID()}, ${bid}, ${groupId}, 'react', 'm1', '✅', ${t - 5000})`;
+    await sql`INSERT INTO wa_outbox (id, business_id, group_id, kind, react_to_id, emoji, created_at) VALUES (${crypto.randomUUID()}, ${bid}, ${groupId}, 'react', 'm2', '✅', ${t - 4000})`;
+    await sql`INSERT INTO wa_outbox (id, business_id, group_id, kind, text, created_at) VALUES (${crypto.randomUUID()}, ${bid}, ${groupId}, 'message', 'question', ${t - 1000})`;
+    const s = await listener('GET', '/wa/outbox');
+    expect(s.json.send.map((x: any) => x.kind === 'message' ? x.text : x.react.messageId)).toEqual(['question', 'm1']);
+    // Served and not acked: not served again straight away.
+    expect((await listener('GET', '/wa/outbox')).json.send).toEqual([]);
+  });
+
+  it('refuses a wrong secret', async () => {
+    const r = await app.request('/api/wa/outbox', { headers: { 'X-Bookr-WA-Secret': 'wrong-secret-0123456789' } }, env);
+    expect(r.status).toBe(401);
+  });
+});

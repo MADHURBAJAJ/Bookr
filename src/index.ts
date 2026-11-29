@@ -2,6 +2,7 @@ import { app } from './app';
 import { receiveMail } from './mail';
 import { runReadQueue } from './routes/ocr';
 import { runWaQueue } from './waRead';
+import { runChecks } from './waChecks';
 import type { Env } from './types';
 
 // /api/* is handled here (see run_worker_first in wrangler.jsonc); everything else is a static asset.
@@ -18,5 +19,7 @@ export default {
   scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(runReadQueue(env));
     ctx.waitUntil(runWaQueue(env).catch((e) => console.error('wa queue', e)));
+    // WhatsApp payment checks (29 Nov 2026): tick and ask in groups switched on.
+    ctx.waitUntil(runChecks(env).catch((e) => console.error('wa checks', e)));
   },
 };

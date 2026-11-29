@@ -225,8 +225,8 @@ export async function editItem(db: DB, bid: string, id: string, user: string, e:
 
 export async function groupsView(db: DB, bid: string) {
   const [groups, seen, heads] = await Promise.all([
-    all<{ id: string; wa_group_id: string; name: string; department: string | null; default_head_id: string | null; active: number; pos_proof: number; items: number; last_at: number | null }>(db,
-      `SELECT g.id, g.wa_group_id, g.name, g.department, g.default_head_id, g.active, g.pos_proof,
+    all<{ id: string; wa_group_id: string; name: string; department: string | null; default_head_id: string | null; active: number; pos_proof: number; post_checks: number; items: number; last_at: number | null }>(db,
+      `SELECT g.id, g.wa_group_id, g.name, g.department, g.default_head_id, g.active, g.pos_proof, g.post_checks,
          (SELECT count(*) FROM wa_items i WHERE i.group_id = g.id) AS items, (SELECT max(sent_at) FROM wa_items i WHERE i.group_id = g.id) AS last_at
        FROM wa_groups g WHERE g.business_id = ? ORDER BY g.active DESC, lower(g.name)`, bid),
     // Groups read by another business are not offered here.
@@ -237,7 +237,7 @@ export async function groupsView(db: DB, bid: string) {
   ]);
   return {
     groups: groups.map((g) => ({ id: g.id, waGroupId: g.wa_group_id, name: g.name, department: g.department, defaultHeadId: g.default_head_id,
-      active: !!g.active, posProof: !!g.pos_proof, items: g.items, lastAt: g.last_at })),
+      active: !!g.active, posProof: !!g.pos_proof, postChecks: !!g.post_checks, items: g.items, lastAt: g.last_at })),
     seen: seen.map((s) => ({ waGroupId: s.wa_group_id, name: s.name, lastSeenAt: s.last_seen_at })),
     heads: heads.map((h) => ({ id: h.id, name: h.name, type: h.type })),
     departments: [...new Set(groups.map((g) => g.department).filter((d): d is string => !!d))].sort(),
@@ -290,6 +290,18 @@ export async function editGroup(db: DB, bid: string, user: string | null, id: st
   await db.batch([
     stmt(db, 'UPDATE wa_groups SET name = ?, department = ?, default_head_id = ?, active = ?, pos_proof = ? WHERE id = ?', next.name, next.department, next.default_head_id, next.active, next.pos_proof, id),
     audit(db, bid, user, 'wa.group.edit', 'wa_groups', id, g, by ? { ...next, by } : next, t),
+  ]);
+}
+
+/** Switches Bookr's payment checks in a group on or off (Owner only): ✅ and questions posted from the reception number. */
+export async function setPostChecks(db: DB, bid: string, user: string, id: string, on: boolean) {
+  const g = await one<{ post_checks: number; pos_proof: number }>(db, 'SELECT post_checks, pos_proof FROM wa_groups WHERE id = ? AND business_id = ?', id, bid);
+  if (!g) throw new InboxError(404, 'Group not found.');
+  if (on && !g.pos_proof) throw new InboxError(400, 'Only a payment proof group can have payment checks.');
+  const t = now();
+  await db.batch([
+    stmt(db, 'UPDATE wa_groups SET post_checks = ? WHERE id = ?', on ? 1 : 0, id),
+    audit(db, bid, user, 'wa.group.post_checks', 'wa_groups', id, { postChecks: !!g.post_checks }, { postChecks: on }, t),
   ]);
 }
 
