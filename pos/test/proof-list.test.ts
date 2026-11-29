@@ -53,3 +53,18 @@ describe('the payment proof list', () => {
     expect(down.bills).toHaveLength(3);
   });
 });
+
+describe('a receipt in the payment proof list (29 Nov 2026)', () => {
+  it('shows its number and the room and guest it went on, and links to that stay', async () => {
+    const s = await setupBusiness();
+    const { B, owner, counter, ok } = s;
+    await ok(owner.call('PUT', `${B}/tables`, { sections: [{ name: 'Deluxe', kind: 'rooms', tables: ['101'] }] }));
+    const stay = (await ok(counter.post(`${B}/stays`, { room: '101', guestName: 'Sample Proof Guest' }))).id;
+    const acc = (await ok(counter.get(`${B}/stays/${stay}/bill`))).stay.accountId;
+    const r = await ok(counter.post(`${B}/debtors/${acc}/receipts`, { kind: 'advance', payments: [{ mode: 'cash', amount: '500' }] }));
+    const list = await ok(owner.get(`${B}/proof`));
+    const row = list.bills.find((b: any) => b.kind === 'receipt');
+    expect(row).toMatchObject({ receiptNo: expect.stringMatching(/^RCPT\//), stayId: stay, label: '101 · Sample Proof Guest', totalPaise: 50_000 });
+    expect(r).toBeTruthy();
+  });
+});

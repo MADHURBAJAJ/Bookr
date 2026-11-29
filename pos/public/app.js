@@ -3623,7 +3623,8 @@ async function paymentsScreen(tab = '') {
     const first = all[0] ?? {};
     const rowsOf = (d) => {
       const byKey = new Map((d.rows ?? []).map((r) => [r.key, r]));
-      return d.bills.map((b) => byKey.get(b.key) ?? { ...b, status: 'unknown', proof: [], differences: [], missing: [] }).reverse();
+      // The POS's own receipt number, room and label win over Bookr's echo (29 Nov 2026).
+      return d.bills.map((b) => { const r = byKey.get(b.key); return r ? { ...r, label: b.label ?? r.label, receiptNo: b.receiptNo, stayId: b.stayId } : { ...b, status: 'unknown', proof: [], differences: [], missing: [] }; }).reverse();
     };
     const shifts = all.map((d) => {
       const rows = rowsOf(d);
@@ -3640,7 +3641,9 @@ async function paymentsScreen(tab = '') {
     const proofText = (e) => html`${{ upi: 'UPI', card: 'Card slip', bill: 'Bill photo' }[e.kind]}${e.amountPaise ? ` ${rs(e.amountPaise)}` : ''} · ${payWhen(e.sentAt)}${e.caption ? ` · “${e.caption}”` : ''}`;
     const row = (r) => {
       const [tone, label] = PROOF_STATUS[r.status] ?? PROOF_STATUS.unknown;
-      return html`<tr><td>${payWhen(r.at)}</td><td class="mono">${r.billNo && r.kind !== 'receipt' ? html`<a href="#/done/${r.key}">${r.billNo}</a>` : r.billNo ?? 'Receipt'}</td><td>${r.label ?? ''}</td><td class="num">${rs(r.totalPaise)}</td>
+      return html`<tr><td>${payWhen(r.at)}</td><td class="mono">${r.billNo && r.kind !== 'receipt' ? html`<a href="#/done/${r.key}">${r.billNo}</a>`
+        : r.kind === 'receipt' ? (r.stayId ? html`<button type="button" class="linkbtn" data-act="counterBill" data-id="${r.stayId}" title="Open the room bill">${r.receiptNo ?? 'Receipt'}</button>` : (r.receiptNo ?? 'Receipt'))
+        : r.billNo ?? 'Receipt'}</td><td>${r.label ?? ''}</td><td class="num">${rs(r.totalPaise)}</td>
         <td>${r.modes.length ? r.modes.map((m) => `${PROOF_MODE[m.mode] ?? m.mode} ${rs(m.amountPaise)}`).join(' + ') : html`<span class="quiet">not paid</span>`}</td>
         <td class="small">${r.proof.length ? r.proof.map((e) => html`<div>${proofText(e)}</div>`) : html`<span class="quiet">—</span>`}</td>
         <td>${tone ? html`<span class="status ${tone}">${label}</span>` : html`<span class="quiet small">${label}</span>`}
