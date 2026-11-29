@@ -201,6 +201,56 @@ orderRoutes.post(`${B}/orders/:id/stay`, requireAction('orders.edit'), async (c)
   return c.json({ ok: true });
 });
 
+// Move an open order to another table, room or bed (29 Nov 2026): taken on the wrong one by mistake. Everything moves
+// with it (items, KOTs, served marks, advances); nothing is sent to the kitchen again and nothing is cancelled. Only before
+// its bill is printed. On a room or bed tile it becomes the staying guest's (their name, their room bill); moved off one,
+// it is no longer that guest's.
+orderRoutes.post(`${B}/orders/:id/move`, requireAction('orders.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const db = c.env.DB;
+  const o = await one<{ id: string; kind: string; place: string; status: string; stay_id: string | null; guest_name: string | null }>(db,
+    'SELECT id, kind, place, status, stay_id, guest_name FROM orders WHERE id = ? AND business_id = ?', c.req.param('id'), bid);
+  if (!o) fail(404, 'Order not found.');
+  if (o.kind !== 'table') fail(409, 'Only a table order is moved here.');
+  if (o.status !== 'open' && o.status !== 'tab') fail(409, o.status === 'billed' ? 'Its bill is printed: void the bill first, then move it.' : 'This order is closed.');
+  const data = await body(c);
+  const layout = tableLayout(bizOf(c));
+  const typed = text(data, 'place', 'Table or room', { max: 40 })!;
+  const all_ = (layout ?? []).flatMap((x) => sectionTables(x));
+  const place = all_.find((t) => t.toLowerCase() === typed.trim().toLowerCase());
+  if (!place) fail(400, `${typed} is not a table or room in Settings.`);
+  if (place.toLowerCase() === o.place.toLowerCase()) fail(400, `This order is already on ${place}.`);
+  const at = placeOf(layout, place);
+  if (at?.section.kind === 'nc' && !isManager(c)) fail(403, 'NC tables are for managers and owners.');
+  if (await one(db, "SELECT 1 FROM orders WHERE business_id = ? AND kind = 'table' AND lower(place) = lower(?) AND status IN ('open', 'tab', 'billed') AND id <> ?", bid, place, o.id)) {
+    fail(409, `${place} already has an order. Bill or close it first, or move this one elsewhere.`);
+  }
+  if (at?.dorm) {
+    const others = at.whole ? sectionTables({ kind: 'dorms', dorms: at.section.dorms!.filter((d) => d.name === at.dorm) }).filter((x) => x !== dormWhole(at.dorm!)) : [dormWhole(at.dorm)];
+    const busy = await all<{ place: string }>(db, `SELECT place FROM orders WHERE business_id = ? AND kind = 'table' AND status IN ('open', 'tab', 'billed') AND id <> ?
+      AND lower(place) IN (SELECT lower(value) FROM json_each(?))`, bid, o.id, JSON.stringify(others));
+    if (busy.length) fail(409, at.whole ? `${busy.map((x) => x.place).join(', ')} already ${busy.length === 1 ? 'has an order' : 'have orders'}.` : `${at.dorm} is booked whole: move it to ${dormWhole(at.dorm)}.`);
+  }
+  // Whose it is now: the guest staying on a room or bed tile; off a room tile, nobody's (a table linked to a guest keeps that guest).
+  const fromRoomTile = (() => { const f = placeOf(layout, o.place); return !!f && (f.section.kind === 'rooms' || f.section.kind === 'dorms'); })();
+  let stay: { id: string; guest_name: string; phone: string | null; guest_id: string | null } | null = null;
+  if (at && (at.section.kind === 'rooms' || at.section.kind === 'dorms')) {
+    const key = roomKey(place);
+    stay = (await all<{ id: string; room: string; guest_name: string; phone: string | null; guest_id: string | null }>(db,
+      'SELECT id, room, guest_name, phone, guest_id FROM stays WHERE business_id = ? AND checked_out_at IS NULL', bid)).find((x) => roomKey(x.room) === key) ?? null;
+  }
+  const keepLink = !stay && !fromRoomTile && !(at && (at.section.kind === 'rooms' || at.section.kind === 'dorms'));
+  await db.batch([
+    stay
+      ? stmt(db, 'UPDATE orders SET place = ?, stay_id = ?, guest_name = ?, guest_phone = ?, guest_id = ? WHERE id = ?', place, stay.id, stay.guest_name, stay.phone, stay.guest_id, o.id)
+      : keepLink ? stmt(db, 'UPDATE orders SET place = ? WHERE id = ?', place, o.id)
+      : stmt(db, 'UPDATE orders SET place = ?, stay_id = NULL WHERE id = ?', place, o.id),
+    audit(db, bid, c.get('staff').id, 'order.move', 'orders', o.id, { place: o.place, stayId: o.stay_id, guest: o.guest_name },
+      { place, stayId: stay ? stay.id : keepLink ? o.stay_id : null, guest: stay?.guest_name ?? o.guest_name }),
+  ]);
+  return c.json({ ok: true, place, guest: stay?.guest_name ?? null });
+});
+
 orderRoutes.get(`${B}/orders/:id`, requireAction('pos.view'), async (c) => {
   const o = await order(c, c.get('businessId'), c.req.param('id'));
   return c.json({ order: { ...orderOut(o, await lines(c.env.DB, o.id)), guest: await guestOut(c.env.DB, c.get('businessId'), o.id, o.guest_name, o.guest_phone, o.guest_id) } });
