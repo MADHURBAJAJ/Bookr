@@ -170,11 +170,39 @@ describe('ticks and questions', () => {
     await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at) VALUES (${msg}, ${bid}, 'receipt', '{}', 'stored', ${Date.now()})`;
     await sql`INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise, payment_total_paise, debtor_name, paid_at, shift_day)
       VALUES ('l-rc1', ${bid}, ${msg}, NULL, 'pay-rc1', 'receipt', 'cash', 960000, 960000, 'Room 204 (test)', ${at(13, 39)}, ${DAY})`;
-    await add({ kind: 'bill', amount: 9600, billNo: 'RCPT/26-27/0048', sent: at(13, 42) });
+    await add({ kind: 'bill', amount: 9600, billNo: '26112540', sent: at(13, 42) });
     await checkShift(env.DB, bid, DAY, at(14, 10));
     expect((await outbox()).filter((x) => x.kind === 'message')).toEqual([]);
     expect((await checks()).map((c) => [c.scenario, c.note, c.state])).toEqual([
-      [11, 'Bill photo RCPT/26-27/0048 ₹9,600 at 1:42 pm looks like the receipt at 1:39 pm', 'open']]);
+      [11, 'Bill photo 26112540 ₹9,600 at 1:42 pm looks like the receipt at 1:39 pm', 'open']]);
+  });
+
+  it('proof with a POS receipt number is matched to the receipt (29 Nov 2026); cash is never asked about', async () => {
+    const receipt = async (no: string | null, mode: string, rupees: number, paidAt: number, name: string) => {
+      const msg = crypto.randomUUID();
+      await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at)
+        VALUES (${msg}, ${bid}, 'receipt', ${JSON.stringify(no ? { kind: 'advance', receiptNo: no } : { kind: 'receipt' })}, 'stored', ${Date.now()})`;
+      await sql`INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise, payment_total_paise, debtor_name, paid_at, shift_day)
+        VALUES (${'l-' + msg}, ${bid}, ${msg}, NULL, ${'pay-' + msg}, 'receipt', ${mode}, ${rupees * 100}, ${rupees * 100}, ${name}, ${paidAt}, ${DAY})`;
+    };
+    // Sent with its number: a UPI advance, its screenshot captioned with the number two and a half hours later (beyond matching by amount and time).
+    await receipt('RCPT/26-27/0057', 'upi', 5000, at(14, 0), 'Advance · A. Guest (test)');
+    const upi = await add({ kind: 'upi', amount: 5000, sent: at(16, 30), caption: 'RCPT/26-27/0057 advance' });
+    // Sent before the POS sent numbers: a cash receipt for a room, its slip photographed with the number on it.
+    await receipt(null, 'cash', 3000, at(15, 0), 'Room XXI (test)');
+    await add({ kind: 'bill', amount: 3000, billNo: 'RCPT/26-27/0067', caption: 'cash room XXI', sent: at(15, 5) });
+    // Not in the POS: a cash one is listed only; another is asked about as a receipt.
+    await add({ kind: 'bill', amount: 1200, billNo: 'RCPT/26-27/0099', caption: 'cash', sent: at(15, 10) });
+    const lost = await add({ kind: 'bill', amount: 800, billNo: 'RCPT/26-27/0100', sent: at(15, 12) });
+    await checkShift(env.DB, bid, DAY, at(16, 50));
+    const o = await outbox();
+    expect(o.filter((x) => x.kind === 'message').map((x) => [x.text, x.quote_id])).toEqual([
+      ['{poster} Receipt RCPT/26-27/0100 · ₹800: POS mein nahi mili. Reply: POS ka receipt number.', lost.msg]]);
+    expect(o.filter((x) => x.kind === 'react').map((x) => x.react_to_id)).toContain(upi.msg);
+    expect((await checks()).map((c) => [c.scenario, c.note])).toEqual(expect.arrayContaining([
+      [11, 'Receipt photo RCPT/26-27/0099 ₹1,200 cash at 3:10 pm: not in the POS']]));
+    expect((await checks()).filter((c) => /0057|0067/.test(c.note))).toEqual([]);
+    expect(readAnswer(11, 'RCPT/26-27/0057 hai')).toEqual({ as: 'bills', billNos: ['RCPT/26-27/0057'] });
   });
 
   it('mode differs, failed payment, same UTR posted again, unreadable photo', async () => {

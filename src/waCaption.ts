@@ -19,16 +19,18 @@ const DISCOUNT = /^(disc|discount|dis|less|off)$/;
 // Words that sit between a mode and its amount: "cash pey 950", "cash paid 3000", "cash rs. 500", "cash: 500".
 const FILLER = /^(pay|paid|pey|payed|payment|rs|inr|of|amt|amount|recd|received|recieved|by|in|=|:|-|₹)$/;
 const POS_BILL = /^[a-z]{1,3}-\d{4}-\d{1,6}$/i;
+// A POS receipt number (29 Nov 2026): "RCPT/26-27/0057", or "RCPT/26-27/A001" printed offline.
+export const RECEIPT_NO = /^rcpt\/\d{2}-\d{2}\/[a-z]?\d{1,6}$/i;
 
 type Tok = { t: string; num?: number; digits?: string };
 
 function tokens(caption: string): Tok[] {
   const out: Tok[] = [];
-  // "c/c" before splitting on "/"; Bookr POS bill numbers ("C-2627-00043") kept whole.
+  // "c/c" before splitting on "/"; Bookr POS bill numbers ("C-2627-00043") and receipt numbers ("RCPT/26-27/0057") kept whole.
   const text = caption.toLowerCase().replace(/\bc\s*\/\s*c\b/g, ' cc ').replace(/₹/g, ' ₹ ');
-  for (const m of text.matchAll(/[a-z]{1,3}-\d{4}-\d{1,6}|\d[\d,]*(?:\.\d{1,2})?k?|[a-z]+|[=:₹-]/g)) {
+  for (const m of text.replace(/rcpt\s*\/\s*(\d{2})\s*-\s*(\d{2})\s*\/\s*([a-z]?\d{1,6})\b/g, 'rcpt/$1-$2/$3').matchAll(/rcpt\/\d{2}-\d{2}\/[a-z]?\d{1,6}|[a-z]{1,3}-\d{4}-\d{1,6}|\d[\d,]*(?:\.\d{1,2})?k?|[a-z]+|[=:₹-]/g)) {
     const w = m[0];
-    if (POS_BILL.test(w)) { out.push({ t: w.toUpperCase() }); continue; }
+    if (POS_BILL.test(w) || RECEIPT_NO.test(w)) { out.push({ t: w.toUpperCase() }); continue; }
     const n = /^(\d[\d,]*(?:\.\d{1,2})?)(k?)$/.exec(w);
     if (n) {
       const digits = n[1].replace(/,/g, '');
@@ -77,6 +79,6 @@ export function readCaption(caption: string | null): CaptionReading {
     if (same) { if (same.amountPaise == null && j != null) same.amountPaise = toks[j].num!; return; }
     tenders.push({ mode, amountPaise: j != null ? toks[j].num! : null });
   });
-  const refs = toks.filter((k, i) => !used.has(i) && (POS_BILL.test(k.t) || (k.digits && /^\d{3,}$/.test(k.digits)))).map((k) => k.digits ?? k.t);
+  const refs = toks.filter((k, i) => !used.has(i) && (POS_BILL.test(k.t) || RECEIPT_NO.test(k.t) || (k.digits && /^\d{3,}$/.test(k.digits)))).map((k) => k.digits ?? k.t);
   return { tenders, discountPaise, refs };
 }

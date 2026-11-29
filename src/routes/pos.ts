@@ -313,7 +313,7 @@ function proofBill(raw: unknown): ProofBill {
   const tenders = b.tenders ?? [];
   if (!Array.isArray(tenders) || tenders.length > 20) throw new Bad('tenders must be a list.');
   return {
-    key: str(b, 'key')!, billNo: str(b, 'billNo', true), kind, state, totalPaise: int(b, 'totalPaise')!, discountPaise: int(b, 'discountPaise', true) ?? 0,
+    key: str(b, 'key')!, billNo: str(b, 'billNo', true), receiptNo: str(b, 'receiptNo', true), kind, state, totalPaise: int(b, 'totalPaise')!, discountPaise: int(b, 'discountPaise', true) ?? 0,
     at: int(b, 'at')!, label: str(b, 'label', true),
     tenders: tenders.map((r) => {
       const t = obj(r, 'tender');

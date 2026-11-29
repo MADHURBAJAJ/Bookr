@@ -11,6 +11,7 @@ import { all, newId, now, one, stmt, type DB } from './db';
 import type { Env } from './types';
 import { loadProof, loadShiftBills, matchProof, shiftWindow, type Issue, type ProofBill, type ProofItem, type ProofRow } from './posProof';
 import { addDays, istDay, istToMs, shiftDayOf } from './time';
+import { RECEIPT_NO, readCaption } from './waCaption';
 
 export const TOLERANCE_PAISE = 5000;
 export const SHIFT_FLAG_PAISE = 10000;
@@ -58,8 +59,9 @@ export const MSG = {
   whichBill: (p: number, at: number, many: boolean) =>
     many ? `${POSTER}UPI ${rs(p)}, ${clock(at)}: ye kin bills ka hai? Reply: bill numbers.` : `${POSTER}UPI ${rs(p)}, ${clock(at)}: ye kis bill ka hai? Reply: bill number.`,
   whichCard: (p: number | null, at: number) => `${POSTER}Card slip${p ? ` ${rs(p)}` : ''}, ${clock(at)}: ye kis bill ka hai? POS mein nahi mila. Reply: bill number.`,
-  notInPos: (no: string | null, p: number | null) =>
-    `${POSTER}${no ? `Bill ${no}` : 'Ye bill'}${p ? ` · ${rs(p)}` : ''}: POS mein nahi mila. Reply: POS ka bill number.`,
+  notInPos: (no: string | null, p: number | null) => RECEIPT_NO.test(no?.trim() ?? '')
+    ? `${POSTER}Receipt ${no}${p ? ` · ${rs(p)}` : ''}: POS mein nahi mili. Reply: POS ka receipt number.`
+    : `${POSTER}${no ? `Bill ${no}` : 'Ye bill'}${p ? ` · ${rs(p)}` : ''}: POS mein nahi mila. Reply: POS ka bill number.`,
   mode: (bill: string, pos: string, photo: string, p: number | null, options: string) =>
     `${POSTER}Bill ${bill}: POS mein ${pos} hai, par ${photo === 'cash' ? `photo pe cash${p ? ` ${rs(p)}` : ''} likha hai` : `ye photo${p ? ` ${rs(p)} ka` : ''} ${photo === 'upi' ? 'UPI' : 'card slip'} hai`}. Sahi kya hai? Reply: ${options}.`,
   cancelled: (bill: string, p: number, at: number) => `Bill ${bill} · ${rs(p)} ${clock(at)} pe cancel hua. Reply: reason.`,
@@ -73,7 +75,10 @@ export type Answer =
   | { as: 'mode'; mode: 'cash' | 'upi' | 'card' } | { as: 'bills'; billNos: string[] } | { as: 'reason'; text: string } | { as: 'note'; text: string }
   | { as: 'unclear' };
 
-const billRefs = (t: string) => [...t.matchAll(/\b[A-Za-z]{0,3}\d{6,12}\b/g)].map((m) => m[0].toUpperCase());
+const billRefs = (t: string) => [
+  ...[...t.matchAll(/\brcpt\s*\/\s*(\d{2})\s*-\s*(\d{2})\s*\/\s*([a-z]?\d{1,6})\b/gi)].map((m) => `RCPT/${m[1]}-${m[2]}/${m[3].toUpperCase()}`),
+  ...[...t.matchAll(/\b[A-Za-z]{0,3}\d{6,12}\b/g)].map((m) => m[0].toUpperCase()),
+];
 
 /** Reads a staff reply for the case it answers. `side` is less or more for an amount difference. */
 export function readAnswer(scenario: number, text: string, side?: 'less' | 'more'): Answer {
@@ -209,9 +214,12 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
           note: `Bill photo${photoNo ? ` ${photoNo}` : ''} ${rs(x.amountPaise!)} at ${clock(x.sentAt)} looks like ${fit.billNo ?? `the receipt at ${clock(fit.at)}`}`, flag: false });
         continue;
       }
+      // Cash is never asked about (owner, 29 Nov 2026): a photo whose caption says cash is listed for the accountant only.
+      const cash = readCaption(x.caption).tenders.some((m) => m.mode === 'cash');
+      const isReceipt = !!photoNo && RECEIPT_NO.test(photoNo.trim());
       checks.push({ topic: `which:${item.id}`, scenario: 11, billNo: null, itemId: item.id, diffPaise: null,
-        note: `${x.kind === 'card' ? 'Card slip' : `Bill photo${photoNo ? ` ${photoNo}` : ''}`}${x.amountPaise ? ` ${rs(x.amountPaise)}` : ''} at ${clock(x.sentAt)}: not in the POS`, flag: false,
-        ask: { text: x.kind === 'card' ? MSG.whichCard(x.amountPaise, item.docAt ?? x.sentAt) : MSG.notInPos(photoNo, x.amountPaise), quote: item.messageId, groupId: item.groupId } });
+        note: `${x.kind === 'card' ? 'Card slip' : `${isReceipt ? 'Receipt photo' : 'Bill photo'}${photoNo ? ` ${photoNo}` : ''}`}${x.amountPaise ? ` ${rs(x.amountPaise)}` : ''}${cash ? ' cash' : ''} at ${clock(x.sentAt)}: not in the POS`, flag: false,
+        ...(cash ? {} : { ask: { text: x.kind === 'card' ? MSG.whichCard(x.amountPaise, item.docAt ?? x.sentAt) : MSG.notInPos(photoNo, x.amountPaise), quote: item.messageId, groupId: item.groupId } }) });
       continue;
     }
     const near = waitingUpi.filter((r) => { const b = bills.find((y) => y.key === r.key)!; return Math.abs(settledAt(b) - x.sentAt) <= 60 * MIN && !coveredBy.has(r.key); });
@@ -239,7 +247,7 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
 
   // Each settled bill.
   let smallShort = 0;
-  const bill = (r: ProofRow) => r.billNo ?? (r.label ? `receipt ${r.label}` : 'receipt');
+  const bill = (r: ProofRow) => r.billNo ?? r.receiptNo ?? (r.label ? `receipt ${r.label}` : 'receipt');
   for (const r of list.rows) {
     if (r.state !== 'settled') continue;
     const b = bills.find((y) => y.key === r.key)!;

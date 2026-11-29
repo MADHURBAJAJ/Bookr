@@ -186,7 +186,11 @@ describe('settle', () => {
     const r = await s.counter.post(`${s.B}/debtors/${folio}/receipts`, { kind: 'receipt', payments: [{ mode: 'upi', amount: '189', payAccountId: s.upiCompany }] });
     expect(r.json.balancePaise).toBe(0);
     expect((await s.counter.post(`${s.B}/stays/${stay}/check-out`, { ...s.mgr })).status).toBe(200);   // no room rent: a manager approves
-    expect((await q("SELECT kind FROM outbox WHERE business_id = ? AND kind = 'receipt'", s.businessId)).length).toBe(1);
+    const sent = await q("SELECT body FROM outbox WHERE business_id = ? AND kind = 'receipt'", s.businessId);
+    expect(sent.length).toBe(1);
+    // The receipt number goes to Bookr, so a photo of the receipt can be matched by it (29 Nov 2026).
+    expect(JSON.parse(sent[0].body).receiptNo).toBe(r.json.receipt.receiptNo);
+    expect(r.json.receipt.receiptNo).toMatch(/^RCPT\//);
   });
 
   it('creates a credit account at the counter and keeps to its limit; an advance pays a later bill', async () => {

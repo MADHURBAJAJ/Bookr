@@ -331,12 +331,12 @@ settleRoutes.post(`${B}/debtors/:id/receipts`, requireAction('debtors.receive'),
       ...pays.map((p) => insertPayment(db, bid, settlementId, { ...p, debtorAccountId: null }, shiftDay, staff.id, t)),
       ...pays.map((p) => stmt(db, 'INSERT INTO debtor_entries (id, business_id, account_id, kind, amount_paise, payment_id, by_staff, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         newId(), bid, acc.id, kind, -p.amountPaise, p.id, staff.id, t)),
-      stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', ?, ?)", newId(), bid, JSON.stringify({
+      stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', json_set(?, '$.receiptNo', (SELECT receipt_no FROM settlements WHERE id = ?)), ?)", newId(), bid, JSON.stringify({
         // Bookr knows receipts and advances: a deposit is money held, as an advance is.
         settlementId, kind: kind === 'deposit' ? 'advance' : kind, account: { id: acc.id, kind: acc.kind, name: acc.name }, shiftDay, at: t, by: staff.name,
         payments: pays.map((p) => ({ paymentId: p.id, mode: p.mode, amountPaise: p.amountPaise, payAccountId: p.payAccountId, payAccountName: p.payAccountName,
           bookrAccountId: p.bookrAccountId, cardApproval: p.cardApproval, cardLast4: p.cardLast4 })),
-      }), t),
+      }), settlementId, t),
     ]);
   } catch (e) {
     if (isTrigger(e, 'shift_closed')) fail(409, 'This shift is closed. Open the screen again: money now goes to the next shift.');
@@ -410,11 +410,11 @@ export async function deskAdvance(c: Context<AppEnv>, data: Record<string, unkno
       ...pays.map((p) => insertPayment(db, bid, settlementId, { ...p, debtorAccountId: null }, shiftDay, staff.id, t)),
       stmt(db, `INSERT INTO desk_advances (id, business_id, booking_id, guest_name, phone, check_in, amount_paise, settlement_id, by_staff, at, reservation_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, bid, booking?.id ?? null, guest, phone, checkIn, total, settlementId, staff.id, t, reservation?.id ?? null),
-      stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', ?, ?)", newId(), bid, JSON.stringify({
+      stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', json_set(?, '$.receiptNo', (SELECT receipt_no FROM settlements WHERE id = ?)), ?)", newId(), bid, JSON.stringify({
         settlementId, kind: 'advance', account: { id: null, kind: 'booking', name: guest, booking: booking?.ext_ref ?? null }, shiftDay, at: t, by: staff.name,
         payments: pays.map((p) => ({ paymentId: p.id, mode: p.mode, amountPaise: p.amountPaise, payAccountId: p.payAccountId, payAccountName: p.payAccountName,
           bookrAccountId: p.bookrAccountId, cardApproval: p.cardApproval, cardLast4: p.cardLast4 })),
-      }), t),
+      }), settlementId, t),
     ]);
   } catch (e) {
     if (isTrigger(e, 'shift_closed')) fail(409, 'This shift is closed. Open the screen again: money now goes to the next shift.');
@@ -607,12 +607,12 @@ settleRoutes.post(`${B}/bookings/:id/djubo-paid`, requireAction('debtors.receive
         : stmt(db, `INSERT INTO desk_advances (id, business_id, booking_id, guest_name, phone, check_in, amount_paise, settlement_id, by_staff, at)
           SELECT ?, ?, id, coalesce(guest_name, 'Guest'), phone, check_in, ?, ?, ?, ? FROM bookings WHERE id = ?`, newId(), bid, pay.amountPaise, settlementId, staff.id, t, e.bookingId),
       stmt(db, 'UPDATE booking_paid_log SET settlement_id = ? WHERE booking_id = ? AND mail_id = ?', settlementId, e.bookingId, e.mailId),
-      stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', ?, ?)", newId(), bid, JSON.stringify({
+      stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', json_set(?, '$.receiptNo', (SELECT receipt_no FROM settlements WHERE id = ?)), ?)", newId(), bid, JSON.stringify({
         settlementId, kind: acc ? 'receipt' : 'advance', account: acc ? { id: acc.id, kind: 'room', name: acc.name } : { id: null, kind: 'booking', name: e.guestName ?? 'Guest', booking: e.extRef },
         shiftDay, at: t, by: staff.name, djubo: { by: e.by, at: e.at },
         payments: [{ paymentId: pay.id, mode: pay.mode, amountPaise: pay.amountPaise, payAccountId: pay.payAccountId, payAccountName: pay.payAccountName,
           bookrAccountId: pay.bookrAccountId, cardApproval: pay.cardApproval, cardLast4: pay.cardLast4 }],
-      }), t),
+      }), settlementId, t),
       audit(db, bid, staff.id, 'booking.djubo_paid', 'bookings', e.bookingId, null, { mailId: e.mailId, mode: pay.mode, amountPaise: pay.amountPaise, shiftDay, markedBy: e.by }),
     ]);
   } catch (err) {
@@ -713,11 +713,11 @@ settleRoutes.post(`${B}/restaurant-advances`, requireAction('debtors.receive'), 
       ...pays.map((p) => insertPayment(db, bid, settlementId, { ...p, debtorAccountId: null }, shiftDay, staff.id, t)),
       ...pays.map((p) => stmt(db, "INSERT INTO debtor_entries (id, business_id, account_id, kind, amount_paise, payment_id, by_staff, at) VALUES (?, ?, ?, 'advance', ?, ?, ?, ?)",
         newId(), bid, accId, -p.amountPaise, p.id, staff.id, t)),
-      stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', ?, ?)", newId(), bid, JSON.stringify({
+      stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', json_set(?, '$.receiptNo', (SELECT receipt_no FROM settlements WHERE id = ?)), ?)", newId(), bid, JSON.stringify({
         settlementId, kind: 'advance', account: { id: accId, kind: 'credit', name: accName }, shiftDay, at: t, by: staff.name,
         payments: pays.map((p) => ({ paymentId: p.id, mode: p.mode, amountPaise: p.amountPaise, payAccountId: p.payAccountId, payAccountName: p.payAccountName,
           bookrAccountId: p.bookrAccountId, cardApproval: p.cardApproval, cardLast4: p.cardLast4 })),
-      }), t),
+      }), settlementId, t),
       audit(db, bid, staff.id, 'restaurant.advance', 'restaurant_advances', id, null, { orderId: order?.id ?? null, partyDay, amountPaise: total }),
     ]);
   } catch (e) {

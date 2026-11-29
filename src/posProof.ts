@@ -6,7 +6,7 @@
 
 import { all, type DB } from './db';
 import { istToMs } from './time';
-import { readCaption, type CaptionMode, type CaptionReading } from './waCaption';
+import { RECEIPT_NO, readCaption, type CaptionMode, type CaptionReading } from './waCaption';
 
 export type PosMode = 'cash' | 'upi' | 'card' | 'room' | 'credit' | 'comp' | 'advance';
 export interface ProofTender {
@@ -21,6 +21,7 @@ export interface ProofTender {
 export interface ProofBill {
   key: string;                // the POS bill id, or the payment id of a receipt
   billNo: string | null;
+  receiptNo?: string | null;  // a receipt's number ("RCPT/26-27/0057"), sent by the POS from 29 Nov 2026
   kind: 'bill' | 'receipt';
   state: 'printed' | 'settled';
   totalPaise: number;
@@ -57,7 +58,7 @@ export type Issue =
   | { type: 'old'; itemId: string; docAt: number }
   | { type: 'discount'; captionPaise: number; billPaise: number };
 export interface ProofRow {
-  key: string; billNo: string | null; kind: 'bill' | 'receipt'; state: 'printed' | 'settled'; totalPaise: number; at: number; label: string | null;
+  key: string; billNo: string | null; receiptNo?: string | null; kind: 'bill' | 'receipt'; state: 'printed' | 'settled'; totalPaise: number; at: number; label: string | null;
   modes: { mode: PosMode; amountPaise: number }[];
   status: RowStatus;
   proof: Evidence[];
@@ -83,6 +84,7 @@ const digits = (s: string) => s.replace(/\D/g, '');
 export function billsNamed(ref: string, bills: ProofBill[]): ProofBill[] {
   const r = alnum(ref);
   if (!r) return [];
+  if (RECEIPT_NO.test(ref.trim())) return bills.filter((b) => b.receiptNo && alnum(b.receiptNo) === r);
   const full = bills.filter((b) => b.billNo && (alnum(b.billNo) === r || (digits(r).length >= 6 && digits(b.billNo) === digits(r))));
   if (full.length) return full;
   if (!/^\d{1,4}$/.test(r)) return [];
@@ -141,6 +143,15 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
     }
   }
   const loose = () => [...posts.values()].filter((p) => !p.bills.size);
+  // 1b. A receipt number the POS did not send (receipts before 29 Nov 2026 went without one): the one receipt of the
+  //     shift with no number whose amount is the one posted.
+  for (const p of loose()) {
+    const named = p.items.some((i, n) => p.captions[n].refs.some((x) => RECEIPT_NO.test(x)) || (i.kind === 'bill' && RECEIPT_NO.test(i.billNo?.trim() ?? '')));
+    if (!named) continue;
+    const amounts = new Set([...p.items.map((i) => i.amountPaise), ...p.captions.flatMap((c) => c.tenders.map((t) => t.amountPaise))].filter((x): x is number => !!x));
+    const hits = bills.filter((b) => b.kind === 'receipt' && !b.receiptNo && amounts.has(b.totalPaise));
+    if (hits.length === 1) attach(p, hits[0], 'receipt no. and amount');
+  }
   const tenders = bills.flatMap((b) => b.tenders.map((t) => ({ b, t })));
   const hasProof = (b: ProofBill, kind: ProofItem['kind']) => [...posts.values()].some((p) => p.bills.has(b.key) && p.items.some((i) => i.kind === kind));
 
@@ -270,7 +281,7 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
     const needsAny = [...modes.keys()].some((m) => m !== 'cash' && NEEDS_PROOF.includes(m));
     const status: RowStatus = b.state === 'printed' ? 'waiting'
       : differences.length ? 'difference' : missing.length ? 'missing' : needsAny || proof.length ? 'matched' : 'not_needed';
-    return { key: b.key, billNo: b.billNo, kind: b.kind, state: b.state, totalPaise: b.totalPaise, at: b.at, label: b.label,
+    return { key: b.key, billNo: b.billNo, receiptNo: b.receiptNo ?? null, kind: b.kind, state: b.state, totalPaise: b.totalPaise, at: b.at, label: b.label,
       modes: [...modes].map(([mode, amountPaise]) => ({ mode, amountPaise })), status, proof, differences, missing, issues };
   };
   const rows = bills.filter((b) => !b.context).map(rowOf);
@@ -315,16 +326,17 @@ export async function loadShiftBills(db: DB, bid: string, day: string): Promise<
     `SELECT id, bill_no, place, guest_name, printed_at, total_paise, discount_paise + settle_discount_paise AS discount_paise
      FROM pos_bills WHERE business_id = ? AND shift_day = ? ORDER BY settled_at`, bid, day);
   const lines = await all<{ bill_id: string | null; payment_id: string; mode: PosMode; amount_paise: number; payment_total_paise: number;
-    card_approval: string | null; card_last4: string | null; debtor_name: string | null; paid_at: number }>(db,
-    `SELECT bill_id, payment_id, mode, amount_paise, payment_total_paise, card_approval, card_last4, debtor_name, paid_at
-     FROM pos_payment_lines WHERE business_id = ? AND shift_day = ? ORDER BY paid_at`, bid, day);
+    card_approval: string | null; card_last4: string | null; debtor_name: string | null; paid_at: number; receipt_no: string | null }>(db,
+    `SELECT l.bill_id, l.payment_id, l.mode, l.amount_paise, l.payment_total_paise, l.card_approval, l.card_last4, l.debtor_name, l.paid_at,
+       CASE WHEN l.bill_id IS NULL THEN (SELECT json_extract(m.body, '$.receiptNo') FROM pos_messages m WHERE m.id = l.message_id) END AS receipt_no
+     FROM pos_payment_lines l WHERE l.business_id = ? AND l.shift_day = ? ORDER BY l.paid_at`, bid, day);
   const tender = (l: (typeof lines)[number]) => ({ paymentId: l.payment_id, mode: l.mode, amountPaise: l.amount_paise, totalPaise: l.payment_total_paise,
     cardApproval: l.card_approval, cardLast4: l.card_last4, paidAt: l.paid_at });
   const bills: ProofBill[] = rows.map((b) => ({ key: b.id, billNo: b.bill_no, kind: 'bill', state: 'settled', totalPaise: b.total_paise,
     discountPaise: b.discount_paise, at: b.printed_at, label: b.place ?? b.guest_name, tenders: lines.filter((l) => l.bill_id === b.id).map(tender) }));
   const receipts = new Map<string, ProofBill>();
   for (const l of lines.filter((x) => !x.bill_id)) {
-    const r = receipts.get(l.payment_id) ?? { key: l.payment_id, billNo: null, kind: 'receipt' as const, state: 'settled' as const, totalPaise: 0, discountPaise: 0,
+    const r = receipts.get(l.payment_id) ?? { key: l.payment_id, billNo: null, receiptNo: l.receipt_no, kind: 'receipt' as const, state: 'settled' as const, totalPaise: 0, discountPaise: 0,
       at: l.paid_at, label: l.debtor_name, tenders: [] };
     r.totalPaise += l.amount_paise;
     r.tenders.push(tender(l));
