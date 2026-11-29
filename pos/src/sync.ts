@@ -7,6 +7,8 @@ import type { Env } from './types';
 
 /** Message kinds added 29 Nov 2026 (bills for reconciliation): kept until Bookr stores them, never dropped as rejected. */
 const NEW_KINDS = new Set(['bill_open', 'bill_changed']);
+/** The same, in SQL: left out of a send while Bookr cannot store them. */
+const HELD_SQL = "AND NOT (kind IN ('bill_open', 'bill_changed') OR (kind = 'shift_closed' AND json_extract(body, '$.drawerCounted') = 0))";
 /** A message a Bookr from before 29 Nov 2026 cannot store yet: the new kinds, and a shift closed with no drawer count. */
 const waitsForBookr = (m: { kind: string; body: string }) => {
   if (NEW_KINDS.has(m.kind)) return true;
@@ -43,8 +45,10 @@ export async function sendOutbox(env: Env, businessId: string, fetcher: typeof f
   const key = link?.key ?? null;
   const base = env.BOOKR_URL?.replace(/\/+$/, '');
   const rows = await all<{ id: string; kind: string; body: string }>(db,
-    // Messages waiting for a newer Bookr go after the rest, so they never hold the others up.
-    "SELECT id, kind, body FROM outbox WHERE business_id = ? AND sent_at IS NULL ORDER BY coalesce(last_error LIKE 'Waiting for Bookr%', 0), created_at, rowid LIMIT 50", businessId);
+    // Until Bookr stores them (BOOKR_RECON = '1', set once Bookr is deployed with them), the new kinds and an uncounted
+    // shift_closed are not sent at all: a Bookr that rejects a message remembers it, and would answer "duplicate" later.
+    `SELECT id, kind, body FROM outbox WHERE business_id = ? AND sent_at IS NULL ${env.BOOKR_RECON === '1' ? '' : HELD_SQL}
+      ORDER BY coalesce(last_error LIKE 'Waiting for Bookr%', 0), created_at, rowid LIMIT 50`, businessId);
   if (!rows.length) return { sent: 0, rejected: 0, waiting: 0 };
   const waiting = async () => (await all<{ n: number }>(db, 'SELECT count(*) AS n FROM outbox WHERE business_id = ? AND sent_at IS NULL', businessId))[0].n;
   if (!key || !base) return { sent: 0, rejected: 0, waiting: await waiting(), error: 'Bookr is not connected yet (BOOKR_URL and BOOKR_KEYS).' };

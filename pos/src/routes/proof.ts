@@ -17,7 +17,9 @@ proofRoutes.use(`${B}/*`, requireStaff);
 
 type Tender = { paymentId: string; mode: string; amountPaise: number; totalPaise: number; cardApproval: string | null; cardLast4: string | null; paidAt: number };
 export interface ProofBill { key: string; billNo: string | null; kind: 'bill' | 'receipt'; state: 'printed' | 'settled'; totalPaise: number; discountPaise: number;
-  at: number; label: string | null; tenders: Tender[] }
+  at: number; label: string | null; tenders: Tender[];
+  /** A receipt's number, and the stay whose room bill it went on (29 Nov 2026): the list shows it and opens that bill. */
+  receiptNo?: string | null; stayId?: string | null }
 
 /** The shift's bills (printed or settled in it, and any still unpaid) and receipts, as Bookr's list wants them. */
 /** `open`: also bills still unpaid from earlier shifts (today's shift only, so a past day or a range lists each bill once). */
@@ -36,9 +38,15 @@ export async function shiftBills(db: DB, bid: string, day: string, open = true):
      WHERE a.business_id = ? AND a.bill_id IN (SELECT b.id FROM bills b WHERE b.business_id = ? AND (b.shift_day = ? OR (? = 1 AND b.status = 'printed'))
        UNION SELECT a2.bill_id FROM allocations a2 JOIN payments p2 ON p2.id = a2.payment_id WHERE p2.business_id = ? AND p2.shift_day = ?)
      ORDER BY p.at`, bid, bid, day, o, bid, day);
-  const receipts = await all<Tender & { settlementId: string; debtor: string | null }>(db,
+  // Who a receipt is from (29 Nov 2026): its credit account, else the room bill it went on (room and guest), else the
+  // guest of an advance taken at the desk.
+  const receipts = await all<Tender & { settlementId: string; debtor: string | null; receiptNo: string | null; stayId: string | null }>(db,
     `SELECT s.id AS settlementId, p.id AS paymentId, p.mode, p.amount_paise AS amountPaise, p.amount_paise AS totalPaise, p.card_approval AS cardApproval,
-       p.card_last4 AS cardLast4, p.at AS paidAt, d.name AS debtor
+       p.card_last4 AS cardLast4, p.at AS paidAt, s.receipt_no AS receiptNo,
+       coalesce(d.name, (SELECT st.room || ' · ' || st.guest_name FROM debtor_entries e JOIN debtor_accounts da ON da.id = e.account_id JOIN stays st ON st.id = da.stay_id
+         WHERE e.payment_id = p.id LIMIT 1), (SELECT da.name FROM debtor_entries e JOIN debtor_accounts da ON da.id = e.account_id WHERE e.payment_id = p.id LIMIT 1),
+         (SELECT 'Advance · ' || g.guest_name FROM desk_advances g WHERE g.settlement_id = s.id LIMIT 1)) AS debtor,
+       (SELECT da.stay_id FROM debtor_entries e JOIN debtor_accounts da ON da.id = e.account_id WHERE e.payment_id = p.id LIMIT 1) AS stayId
      FROM settlements s JOIN payments p ON p.settlement_id = s.id LEFT JOIN debtor_accounts d ON d.id = p.debtor_account_id
      WHERE s.business_id = ? AND s.kind = 'receipt' AND s.shift_day = ? AND NOT EXISTS (SELECT 1 FROM receipt_cancels rc WHERE rc.settlement_id = s.id) ORDER BY p.at`, bid, day);
   const tender = ({ paymentId, mode, amountPaise, totalPaise, cardApproval, cardLast4, paidAt }: Tender): Tender =>
@@ -48,7 +56,8 @@ export async function shiftBills(db: DB, bid: string, day: string, open = true):
   const bySettlement = new Map<string, ProofBill>();
   for (const r of receipts) {
     const x = bySettlement.get(r.settlementId) ?? { key: r.settlementId, billNo: null, kind: 'receipt' as const, state: 'settled' as const, totalPaise: 0,
-      discountPaise: 0, at: r.paidAt, label: r.debtor, tenders: [] };
+      discountPaise: 0, at: r.paidAt, label: r.debtor, tenders: [], receiptNo: r.receiptNo, stayId: r.stayId };
+    if (r.stayId && !x.stayId) x.stayId = r.stayId;
     if (r.debtor && !x.label) x.label = r.debtor;
     x.totalPaise += r.amountPaise;
     x.tenders.push(tender(r));
@@ -62,6 +71,7 @@ export async function proofList(env: Env, bid: string, day: string, startHour: n
   const bills = await shiftBills(env.DB, bid, day, open);
   const link = bookrLink(env, bid);
   const local = { day, bills: bills.map((b) => ({ key: b.key, billNo: b.billNo, kind: b.kind, state: b.state, totalPaise: b.totalPaise, at: b.at, label: b.label,
+    receiptNo: b.receiptNo ?? null, stayId: b.stayId ?? null,
     modes: b.tenders.map((t) => ({ mode: t.mode, amountPaise: t.amountPaise })) })) };
   if (!link) return { connected: false, ...local };
   try {

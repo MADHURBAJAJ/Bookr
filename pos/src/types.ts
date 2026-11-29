@@ -6,6 +6,8 @@ export interface Env {
   POS_SETUP_TOKEN?: string;
   /** Bookr's address, e.g. https://bookr.example.com (a setting, not a secret). */
   BOOKR_URL?: string;
+  /** '1' once Bookr stores bill_open, bill_changed and an uncounted shift_closed (29 Nov 2026); until then they wait here. */
+  BOOKR_RECON?: string;
   /** Worker secret: the key Bookr gave each business, JSON {"<business id>": "<key>"}. Never sent to the browser. */
   BOOKR_KEYS?: string;
   ASSETS?: { fetch: typeof fetch };
