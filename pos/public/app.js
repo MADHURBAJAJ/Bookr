@@ -5499,7 +5499,7 @@ function countView(st) {
         <p class="small quiet">After the shift: print the sheet, count at the bar counter and in the store, then type it in with the time it was counted. Live: count now on this screen, row by row. Stock changes only when a manager approves.</p>` : ''}`
       : html`<p class="quiet">${isMgr() ? 'Make a count list first: pick the categories and items to count (New count list).' : 'A manager makes the count list first.'}</p>`}
     ${(ui.cs ?? []).length ? html`<h3 style="margin-top:12px">Counts</h3><div class="scroll"><table class="t"><thead><tr><th>Started</th><th>List</th><th>How</th><th>By</th><th class="num">Rows</th><th>Status</th></tr></thead><tbody>
-      ${ui.cs.map((k) => html`<tr class="userow" tabindex="0" data-act="ckOpen" data-id="${k.id}" style="cursor:pointer"><td>${dateTime(k.createdAt)}</td><td>${k.list ?? k.store}</td><td>${k.mode === 'live' ? 'Live' : `From paper${k.countedAt ? ` · counted ${dateTime(k.countedAt)}` : ''}`}</td>
+      ${ui.cs.map((k) => html`<tr class="userow" tabindex="0" data-act="ckOpen" data-id="${k.id}" style="cursor:pointer"><td>${dateTime(k.firstAt ?? k.createdAt)}${k.firstAt && k.firstAt - k.createdAt > 3_600_000 ? html`<div class="small quiet">opened ${dateTime(k.createdAt)}</div>` : ''}</td><td>${k.list ?? k.store}</td><td>${k.mode === 'live' ? 'Live' : `From paper${k.countedAt ? ` · counted ${dateTime(k.countedAt)}` : ''}`}</td>
         <td>${k.byName ?? ''}${k.onPhone ? html` <span class="small quiet">· phone</span>` : ''}</td><td class="num">${k.rows}</td><td><span class="status ${k.status === 'waiting' || k.status === 'sent_back' ? 'warn' : k.status === 'approved' ? 'ok' : 'mute'}">${status[k.status]}</span></td></tr>`)}</tbody></table></div>` : ''}
   </section>`;
 }
@@ -7168,6 +7168,35 @@ const STAFF_JOBS = [
 ];
 /** This phone's Staff app: the business, who is signed in, their jobs and the job open now. Kept across redraws. */
 let staff = null;
+/**
+ * The phone takes a new version by itself (29 Nov 2026). An app left open in the background keeps the code it opened with,
+ * so on coming back to it, and every few minutes, it asks whether the app has changed and reloads, but only when it is
+ * safe: nobody typing, no count rows or served photos waiting to send. Otherwise it tries again at the next check.
+ */
+const staffVersion = { tag: null };
+const appTag = async () => {
+  try { const r = await fetch('/app.js', { method: 'HEAD', cache: 'no-cache' }); return r.ok ? r.headers.get('etag') ?? r.headers.get('last-modified') : null; } catch { return null; }
+};
+const staffSafeToReload = () => {
+  const a = document.activeElement;
+  if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT')) return false;
+  const sv = ui.sv;
+  if (sv?.pending?.length || sv?.shot || sv?.sending) return false;
+  if (sv?.app === 'count' && sv.ck && Object.keys(caQueueOf(sv.ck.count.id)).length) return false;
+  return true;
+};
+async function staffCheckVersion() {
+  if (!staffPath() || document.visibilityState !== 'visible') return;
+  const tag = await appTag();
+  if (!tag) return;
+  if (!staffVersion.tag) { staffVersion.tag = tag; return; }
+  if (tag !== staffVersion.tag && staffSafeToReload()) location.reload();
+}
+if (staffPath()) {
+  staffCheckVersion();
+  setInterval(staffCheckVersion, 3 * 60_000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') staffCheckVersion(); });
+}
 const staffJobsOf = (access) => STAFF_JOBS.filter((j) => j.has(access));
 async function staffApp(bid, job) {
   document.body.classList.remove('desk');

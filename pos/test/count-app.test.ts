@@ -170,3 +170,33 @@ describe('Bar Count app', () => {
     expect((await q('SELECT status FROM stock_counts WHERE id = ?', id))[0].status).toBe('waiting');
   });
 });
+
+describe('a count opened one evening and counted the next morning', () => {
+  it('is dated by the day it was counted; an empty count from an earlier day is left behind and a new one begins', async () => {
+    const s = await business();
+    const { B, owner, ok, businessId } = s;
+    await ok(owner.post(`${B}/servers`, { name: 'Bindu', phone: '9800022209', pin: '482919', access: ['bar_count'] }));
+    const p = await phone(businessId, '9800022209', '482919');
+    const today = (await ok(p.get('/count/me'))).today;
+    const DAY = 86_400_000;
+    // Opened yesterday, nothing typed: shown nowhere today, and starting again gives a new count.
+    const old = (await ok(p.post('/count/start', { listId: s.bar }))).id;
+    await q('UPDATE stock_counts SET created_at = created_at - ? WHERE id = ?', DAY, old);
+    expect((await ok(p.get('/count/me'))).mine).toEqual([]);
+    const fresh = (await ok(p.post('/count/start', { listId: s.bar }))).id;
+    expect(fresh).not.toBe(old);
+    expect((await q('SELECT status FROM stock_counts WHERE id = ?', old))[0].status).toBe('draft');   // not deleted
+    // Opened yesterday, counted today: today's count.
+    await q('UPDATE stock_counts SET created_at = created_at - ? WHERE id = ?', DAY, fresh);
+    await ok(p.put(`/count/counts/${fresh}`, { lines: [{ itemId: s.rum, place1: 750, place2: 0, typedAt: Date.now() }] }));
+    const me = await ok(p.get('/count/me'));
+    expect(me.mine.map((k: any) => [k.id, k.day])).toEqual([[fresh, today]]);
+    expect(me.lists.find((l: any) => l.id === s.bar).last.day).toBe(today);
+    expect((await ok(p.get(`/count/counts/${fresh}`))).day).toBe(today);
+    // Counted rows from an earlier day keep the count going.
+    expect((await ok(p.post('/count/start', { listId: s.bar }))).id).toBe(fresh);
+    // At the PC: the count shows when it was counted.
+    const pc = (await ok(owner.get(`${B}/stock/count-sessions`))).counts.find((k: any) => k.id === fresh);
+    expect(pc.firstAt).toBeGreaterThan(pc.createdAt);
+  });
+});

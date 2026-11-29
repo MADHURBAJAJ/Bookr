@@ -266,7 +266,7 @@ const staffActor = (c: Context<AppEnv>): Actor => ({ staff: c.get('staff').id, s
 stockCountRoutes.get(`${B}/stock/count-sessions`, requireAction('stock.count'), async (c) => {
   const bid = c.get('businessId');
   const rows = await all(c.env.DB, `SELECT k.id, k.mode, k.status, k.counted_at AS countedAt, k.sent_at AS sentAt, k.decided_at AS decidedAt, k.created_at AS createdAt,
-      s.name AS store, l.name AS list, coalesce(st.name, sv.name) AS byName, k.by_server IS NOT NULL AS onPhone, (SELECT count(*) FROM stock_count_lines x WHERE x.count_id = k.id) AS rows
+      (SELECT min(x.at) FROM stock_count_lines x WHERE x.count_id = k.id) AS firstAt, s.name AS store, l.name AS list, coalesce(st.name, sv.name) AS byName, k.by_server IS NOT NULL AS onPhone, (SELECT count(*) FROM stock_count_lines x WHERE x.count_id = k.id) AS rows
     FROM stock_counts k JOIN stock_stores s ON s.id = k.store_id LEFT JOIN count_lists l ON l.id = k.list_id LEFT JOIN staff st ON st.id = k.by_staff LEFT JOIN servers sv ON sv.id = k.by_server
     WHERE k.business_id = ? AND (k.status IN ('draft', 'waiting', 'sent_back') OR k.created_at > ?) AND k.status <> 'dropped' ORDER BY k.created_at DESC LIMIT 50`, bid, now() - 14 * 86_400_000);
   return c.json({ counts: rows, canApprove: await canApprove(c) });
