@@ -6058,13 +6058,13 @@ async function settingsScreen(tab = 'menu') {
     if (tab === 'categories') body = html`<section class="panel"><h2>Categories and GST</h2>
       <p class="quiet small">Each item takes its GST from its own setting if it has one, else from its category here, else from the billing name on the bill. A billing name not registered for GST charges none. Check rates with your CA.</p>${errorBox()}
       <p class="quiet small">KOT works the same way: each item follows its category unless the item says otherwise. "No KOT" items go on the order and the bill but never to a station (cigarettes, room charges).</p>
-      <p class="quiet small">Serve in: the minutes from the KOT to the table, for every item of the category (an item can have its own). Empty: not timed. Servers mark food served on their phones; late items show on the tables screen and the Daily check.</p>
+      <p class="quiet small">Serve in: the minutes from the KOT to the table, for every item of the category (an item can have its own). Empty: not on the Serve app. Servers mark food served on their phones; late items show on the tables screen and the Daily check.</p>
       <div class="scroll"><table class="t cards"><thead><tr><th>Category</th><th class="num">Items</th><th>GST</th><th>KOT</th><th>Station</th><th>Serve in (min)</th></tr></thead><tbody>
         ${cache.menuCats.map((c) => html`<tr><td data-label="Category"><strong>${c.name}</strong></td><td data-label="Items" class="num">${cache.menu.filter((m) => m.active && m.category.toLowerCase() === c.name.toLowerCase()).length}</td>
           <td data-label="GST"><select class="in" data-act-change="catTax" data-id="${c.id}" aria-label="GST for ${c.name}">${taxChoices(false).map(([v, t]) => html`<option value="${v}" ${taxValue(c) === v ? 'selected' : ''}>${t}</option>`)}</select></td>
           <td data-label="KOT"><select class="in" data-act-change="catKot" data-id="${c.id}" aria-label="KOT for ${c.name}"><option value="yes">Print KOT</option><option value="no" ${c.kot === 0 ? 'selected' : ''}>No KOT</option></select></td>
           <td data-label="Station">${c.kot === 0 ? html`<span class="quiet small">Not sent anywhere</span>` : html`<select class="in" data-act-change="catStation" data-id="${c.id}" aria-label="Station for ${c.name}">${activeStations().map((x) => html`<option value="${x.id}" ${c.stationId === x.id ? 'selected' : ''}>${x.name}</option>`)}</select>`}</td>
-          <td data-label="Serve in (min)">${c.kot === 0 ? html`<span class="quiet small">No KOT</span>` : html`<input class="in" style="width:90px" inputmode="numeric" maxlength="3" data-act-change="catServe" data-id="${c.id}" value="${c.serveMins ?? ''}" placeholder="Not timed" aria-label="Serve in minutes for ${c.name}">`}</td></tr>`)}</tbody></table></div></section>`;
+          <td data-label="Serve in (min)">${c.kot === 0 ? html`<span class="quiet small">No KOT</span>` : html`<input class="in" style="width:90px" inputmode="numeric" maxlength="3" data-act-change="catServe" data-id="${c.id}" value="${c.serveMins ?? ''}" placeholder="Not on Serve app" aria-label="Serve in minutes for ${c.name}">`}</td></tr>`)}</tbody></table></div></section>`;
     if (tab === 'addons') body = addonsTab();
     if (tab === 'stations') body = stationsTab();
     if (tab === 'tables') body = tablesSettings();
@@ -7923,19 +7923,19 @@ actions.catServe = async (d, el) => {
   const v = el.value.trim();
   await api('PUT', `${B()}/menu-categories/${d.id}`, { serveMins: v === '' ? null : v });
   const c = cache.menuCats.find((x) => x.id === d.id); c.serveMins = v === '' ? null : Number(v);
-  flash = { kind: 'ok', text: `${c.name}: ${v === '' ? 'not timed' : `serve in ${v} min`}.` }; rerender();
+  flash = { kind: 'ok', text: `${c.name}: ${v === '' ? 'not on the Serve app' : `serve in ${v} min`}.` }; rerender();
 };
-/** An item's serve time for the menu list: its own, its category's, or not timed. */
+/** An item's serve time for the menu list: its own, its category's, or not on the Serve app. */
 function serveText(m) {
   const cat = catOf(m)?.serveMins ?? null;
-  if (m.serveMins === 0) return 'Not timed · own';
+  if (m.serveMins === 0) return 'Not on Serve app · own';
   if (m.serveMins != null) return `Serve ${m.serveMins} min · own`;
-  return cat ? `Serve ${cat} min · category` : 'Not timed';
+  return cat ? `Serve ${cat} min · category` : 'Not on Serve app · category';
 }
 const itemServeField = () => {
   const cat = (cache.menuCats ?? []).find((c) => c.name.toLowerCase() === String(ui.iCat ?? '').toLowerCase())?.serveMins ?? null;
-  return html`<label class="f">Serve in (minutes)<input class="in" inputmode="numeric" data-model="iServe" value="${ui.iServe ?? ''}" placeholder="${cat ? `${cat}: its category` : 'Not timed'}" aria-describedby="isv-n">
-    <span class="small quiet" id="isv-n" style="font-weight:400">Empty: as its category (${cat ? `${cat} min` : 'not timed'}). 0: never timed.</span></label>`;
+  return html`<label class="f">Serve in (minutes)<input class="in" inputmode="numeric" data-model="iServe" value="${ui.iServe ?? ''}" placeholder="${cat ? `${cat}: its category` : 'Not on Serve app'}" aria-describedby="isv-n">
+    <span class="small quiet" id="isv-n" style="font-weight:400">Empty: as its category (${cat ? `${cat} min` : 'not on the Serve app'}). 0: not on the Serve app.</span></label>`;
 };
 
 // ----- Daily check and Reports
