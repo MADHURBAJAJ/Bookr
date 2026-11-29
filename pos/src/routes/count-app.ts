@@ -18,7 +18,7 @@ import { shiftDayAt } from '../billing';
 import { addDays } from '../../../src/time';
 import type { AppEnv } from '../types';
 import { currentServer, type Access, type Server } from './serve';
-import { approveCount, backCount, countOf, countOut, groupsOf, itemsAll, saveLines, sendCount, type Actor, type CountRow, type List } from './stock-counts';
+import { approveCount, backCount, countOf, countOut, groupsOf, inHandAt, itemsAll, saveLines, sendCount, type Actor, type CountRow, type List } from './stock-counts';
 
 export const countAppRoutes = new Hono<AppEnv>();
 
@@ -125,6 +125,16 @@ countAppRoutes.get('/count/counts/:id', async (c) => {
   const k = await countFor(c, s, c.req.param('id'));
   const b = await loadBusiness(c.env.DB, s.businessId);
   return c.json({ ...(await countOut(c.env.DB, s.businessId, k)), day: dayOf(b, k.created_at), now: now(), mine: k.by_server === s.id, canApprove: approves(s) && k.status === 'waiting' });
+});
+
+// In hand now, for the phone's refresh (every minute while a count is open, on each category change and on coming back to
+// the app; owner, 28 Nov 2026). One lookup for the whole store, so a refresh stays light however many rows are counted.
+countAppRoutes.get('/count/counts/:id/hand', async (c) => {
+  const s = await person(c);
+  const k = await countFor(c, s, c.req.param('id'));
+  const t = now();
+  const hand = await inHandAt(c.env.DB, s.businessId, k.store_id, t);
+  return c.json({ now: t, hand: Object.fromEntries(hand) });
 });
 
 // Rows as they are typed. The phone sends each row with the time it was typed, and sends again what the Wi-Fi dropped.

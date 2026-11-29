@@ -7500,7 +7500,7 @@ async function countAppScreen(bid) {
   await ui.sv.tick();
   stopCount();
   // Rows waiting for the Wi-Fi go as soon as it is back; the home screen refreshes now and then.
-  countTimer = setInterval(() => { if (ui.sv?.app !== 'count') return stopCount(); if (ui.sv?.ck) caFlush(); else if (ui.sv?.screen === 'home') ui.sv.tick(); }, 8000);
+  countTimer = setInterval(() => { if (ui.sv?.app !== 'count') return stopCount(); if (ui.sv?.ck) { caFlush(); caTick(); } else if (ui.sv?.screen === 'home') ui.sv.tick(); }, 8000);
 }
 window.addEventListener('online', () => { if (ui.sv?.app === 'count' && ui.sv?.ck) caFlush(); });
 
@@ -7648,7 +7648,7 @@ function paintCountSheet(top) {
     ${k.status === 'sent_back' ? html`<div class="msg warn" style="display:block">Sent back by the owner${k.note ? `: ${k.note}` : ''}. Count the rows marked "count again".</div>` : ''}
     <input class="in" id="caQ" type="search" placeholder="Search an item" value="${sv.q}" aria-label="Search an item">
     ${q ? '' : html`<div class="ca-catbar"><button class="ca-catbtn" type="button" data-act="caGrid" aria-expanded="${sv.grid ? 'true' : 'false'}"><span id="caCatName">${sv.cat} · ${cd} of ${ct}</span><span>${sv.grid ? 'Close ▴' : 'Categories ▾'}</span></button>
-      <div class="ca-asof">${sv.stale ? `No Wi-Fi: in hand as of ${time(sv.asOf)}` : `In hand as of ${time(sv.asOf)} · updated each time you change category`}</div>
+      <div class="ca-asof">${sv.stale ? `No Wi-Fi: in hand as of ${time(sv.asOf)}` : `In hand as of ${time(sv.asOf)} · updated every minute and on each category change`}</div>
       ${sv.grid ? html`<div class="ca-grid">${cats.map((c) => { const [d, t] = catCount(c); return html`<button type="button" class="ca-gc ${c === sv.cat ? 'on' : ''} ${d === t ? 'full' : ''}" data-act="caCat" data-c="${c}"><b>${c}</b><span class="small">${d === t ? 'All counted ✓' : `${d} of ${t}`}</span></button>`; })}</div>` : ''}</div>`}
     ${body}
   </div>
@@ -7711,33 +7711,51 @@ actions.caStart = async (d) => { try { const r = await serveCall('POST', '/count
 actions.caOpen = async (d) => caLoad(d.id, 'count').catch((e) => { ui.sv.err = e.message; paintCount(); });
 actions.caCheck = async (d) => caLoad(d.id, 'check').catch((e) => { ui.sv.err = e.message; paintCount(); });
 actions.caHome = async () => { const sv = ui.sv; if (sv.ck && sv.screen === 'count') await caFlush(); Object.assign(sv, { ck: null, screen: 'home', err: null }); paintCount(); await sv.tick(); };
-actions.caCat = async (d) => { caSettle(); Object.assign(ui.sv, { cat: d.c, grid: false, openFin: null }); paintCount(); window.scrollTo(0, 0); await caRefresh(); };
+actions.caCat = async (d) => { caSettle(); Object.assign(ui.sv, { cat: d.c, grid: false, openFin: null, typedAt: 0 }); paintCount(); window.scrollTo(0, 0); await caFlush(); await caRefresh(); };
 /**
  * In hand is fetched again each time the category changes (owner, 28 Nov 2026): the bar is open while they count. A row not
  * yet finished whose stock went down says how much was sold since. Finished rows keep the stock from when they were typed.
  */
 async function caRefresh() {
-  const sv = ui.sv; if (!sv?.ck) return;
+  const sv = ui.sv; if (!sv?.ck || sv.refreshing) return;
   const id = sv.ck.count.id;
-  await caFlush();
+  sv.refreshing = true;
   try {
-    const fresh = await serveCall('GET', `/count/counts/${id}`);
+    // The light refresh: in hand now for the whole store, in one lookup. Finished rows keep the stock from when they were counted.
+    const { now: at, hand } = await serveCall('GET', `/count/counts/${id}/hand`);
     if (ui.sv !== sv || sv.ck?.count.id !== id || sv.screen !== 'count') return;
-    const before = new Map(sv.ck.groups.flatMap((g) => g.items).map((r) => [r.id, r.inHand]));
-    const sold = {};
-    for (const r of fresh.groups.flatMap((g) => g.items)) {
-      const b = before.get(r.id);
+    for (const r of sv.ck.groups.flatMap((g) => g.items)) {
+      if (sv.fin[r.id] !== undefined) continue;
+      const fresh = hand[r.id] ?? 0;
       // Sold since the count began showing it: kept across refreshes, added to when more goes.
-      const was = sv.sold?.[r.id] ?? 0; const more = b !== undefined && b > r.inHand ? b - r.inHand : 0;
-      if (sv.fin[r.id] === undefined && was + more > 0) sold[r.id] = was + more;
+      if (fresh < r.inHand) sv.sold = { ...sv.sold, [r.id]: (sv.sold?.[r.id] ?? 0) + (r.inHand - fresh) };
+      r.inHand = fresh;
+      r.diff = r.counted === null ? null : r.counted - fresh;
     }
-    Object.assign(sv, { ck: fresh, asOf: fresh.now ?? Date.now(), stale: false, sold });
-  } catch { sv.stale = true; }
-  // Drawn again without losing the box being typed in.
-  const a = document.activeElement; const keep = a?.dataset?.ca ? { ca: a.dataset.ca, k: a.dataset.k, at: a.selectionStart } : null;
-  paintCount();
-  if (keep) { const n = document.querySelector(`[data-ca="${keep.ca}"][data-k="${keep.k}"]`); n?.focus(); try { n?.setSelectionRange(keep.at, keep.at); } catch { /* numeric boxes */ } }
+    Object.assign(sv, { asOf: at ?? Date.now(), stale: false });
+  } catch { sv.stale = true; } finally { sv.refreshing = false; }
+  caRepaint();
 }
+/** Someone is typing: a box is in use, or something was typed in the last 10 seconds. */
+const caTyping = () => !!document.activeElement?.dataset?.ca || Date.now() - (ui.sv?.typedAt ?? 0) < 10_000;
+/** Draws the count again, but never while someone is typing: then it waits for the next tick. */
+function caRepaint(force = false) {
+  const sv = ui.sv; if (!sv || sv.screen !== 'count') return;
+  if (!force && caTyping()) { sv.needPaint = true; return; }
+  sv.needPaint = false;
+  const a = document.activeElement; const keep = a?.dataset?.ca ? { ca: a.dataset.ca, k: a.dataset.k, at: a.selectionStart } : null;
+  const y = window.scrollY;
+  paintCount();
+  window.scrollTo(0, y);
+  if (keep) { const n = document.querySelector(`[data-ca="${keep.ca}"][data-k="${keep.k}"]`); n?.focus({ preventScroll: true }); try { n?.setSelectionRange(keep.at, keep.at); } catch { /* numeric boxes */ } }
+}
+/** While a count is open: in hand every minute, and at once on coming back to the app (owner, 28 Nov 2026). */
+function caTick() {
+  const sv = ui.sv; if (!sv || sv.screen !== 'count' || !sv.ck || document.hidden) return;
+  if (sv.needPaint && !caTyping()) caRepaint();
+  if (Date.now() - (sv.asOf ?? 0) >= 60_000 && !caTyping()) caRefresh();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && ui.sv?.screen === 'count' && ui.sv?.ck) { caFlush(); caRefresh(); } });
 actions.caGrid = () => { ui.sv.grid = !ui.sv.grid; paintCount(); };
 actions.caReopen = (d) => { ui.sv.openFin = d.id; paintCount(); document.querySelector(`[data-row="${d.id}"] input`)?.focus(); };
 actions.caDone = (d) => {
@@ -7777,6 +7795,7 @@ root.addEventListener('input', (ev) => {
   if (el.id === 'caQ' && ui.sv?.app === 'count') { if (!el.value && ui.sv.q) caSettle(); ui.sv.q = el.value; const at = el.selectionStart; paintCount(); const n = document.getElementById('caQ'); n?.focus(); n?.setSelectionRange(at, at); return; }
   const itemId = el.dataset?.ca; const sv = ui.sv;
   if (!itemId || !sv?.ck) return;
+  sv.typedAt = Date.now();
   const r = sv.ck.groups.flatMap((g) => g.items).find((x) => x.id === itemId);
   const v = (sv.vals[itemId] ||= { w1: '', l1: '', w2: '', l2: '' });
   v[el.dataset.k] = el.value.replace(/[^\d]/g, '');
