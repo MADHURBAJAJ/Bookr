@@ -3681,7 +3681,8 @@ async function paymentsScreen(tab = '') {
         <td>${r.modes.length ? r.modes.map((m) => `${PROOF_MODE[m.mode] ?? m.mode} ${rs(m.amountPaise)}`).join(' + ') : html`<span class="quiet">not paid</span>`}</td>
         <td class="small">${r.proof.length ? r.proof.map((e) => html`<div>${proofText(e)}</div>`) : html`<span class="quiet">—</span>`}</td>
         <td>${tone ? html`<span class="status ${tone}">${label}</span>` : html`<span class="quiet small">${label}</span>`}
-          ${[...r.differences, ...r.missing].map((x) => html`<div class="small">${x}</div>`)}</td></tr>`;
+          ${[...r.differences, ...r.missing].map((x) => html`<div class="small">${x}</div>`)}
+          ${(r.roundOff ?? []).map((o) => html`<div class="small quiet">${PROOF_MODE[o.mode] ?? o.mode} ${rs(Math.abs(o.diffPaise))} ${o.diffPaise < 0 ? 'short' : 'over'} · round-off</div>`)}</td></tr>`;
     };
     const tableOf = (x) => {
       if (tab === 'extras') return x.extras.length ? html`<div class="scroll"><table class="t"><thead><tr><th>Posted</th><th>What</th><th>Caption</th><th>By</th></tr></thead><tbody>
@@ -3737,7 +3738,12 @@ async function paymentsScreen(tab = '') {
         ${kpi('Settled, no proof', String(n.missing), '', n.missing ? 'bad' : '')}
         ${kpi('Printed, not paid', String(n.waiting), '', 'warn')}
         ${kpi('Differences', String(n.diff), '', n.diff ? 'bad' : '')}
-        ${kpi('Extras', String(n.extras), 'proof with no POS bill')}</div>
+        ${kpi('Extras', String(n.extras), 'proof with no POS bill')}
+        ${(() => {
+          // Round-offs (owner, 29 Nov 2026): up to ₹50 off a bill is not a difference; the shift's shorts are added up and flagged over ₹100.
+          const ro = shifts.reduce((t, x) => ({ s: t.s + (x.d.roundOff?.shortPaise ?? 0), o: t.o + (x.d.roundOff?.overPaise ?? 0), n: t.n + (x.d.roundOff?.count ?? 0), f: t.f || !!x.d.roundOff?.flag }), { s: 0, o: 0, n: 0, f: false });
+          return ro.n ? kpi('Round-offs', `${rs(ro.s)} short`, `${rs(ro.o)} over · up to ₹50 a bill${ro.f ? ' · shorts over ₹100' : ''}`, ro.f ? 'bad' : '') : '';
+        })()}</div>
       ${live && first.reading ? html`<p class="small quiet">${first.reading} photo${first.reading === 1 ? ' is' : 's are'} being read.</p>` : ''}
       ${tabsNav('Payments', PROOF_TABS.map(([k, t]) => [k === 'bills' && p.mode === 'one' ? `#/payments/bills/${p.day}` : k ? `#/payments/${k}` : '#/payments',
         k && n[k] ? html`${t} <span class="status ${k === 'extras' ? 'info' : 'bad'}">${n[k]}</span>` : t, k]), tab)}

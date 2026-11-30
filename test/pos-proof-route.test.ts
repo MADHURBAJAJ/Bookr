@@ -121,11 +121,11 @@ describe('bills of other shifts, found by their number (28 Nov 2026)', () => {
     // Printed 7:49 am on 25 Nov: the 24 Nov shift. Proof posted 8:35 am: the 25 Nov shift.
     const printed = istToMs(2026, 11, 25, 7, 49);
     await sentBill('pb17', 'C261125017', '2026-11-24', 368, printed);
-    await add({ kind: 'upi', amount: 360, sent: istToMs(2026, 11, 25, 8, 35), caption: 'C261125017' });
+    await add({ kind: 'upi', amount: 300, sent: istToMs(2026, 11, 25, 8, 35), caption: 'C261125017' });
     const today = await ask({ businessId: bid, shiftDay: '2026-11-25', bills: [] });
     expect(today.json.extras).toEqual([]);
     expect(today.json.earlier.map((x: any) => [x.billNo, x.shiftDay, x.status, x.differences])).toEqual([
-      ['C261125017', '2026-11-24', 'difference', ['UPI ₹360 posted, settled ₹368 UPI']]]);
+      ['C261125017', '2026-11-24', 'difference', ['UPI ₹300 posted, settled ₹368 UPI']]]);
 
     // Its own shift: a row; and a bill photo posted three days later, naming it, is found too.
     await add({ kind: 'bill', amount: 368, billNo: 'C261125017', sent: istToMs(2026, 11, 28, 11, 0) });

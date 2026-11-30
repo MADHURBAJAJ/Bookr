@@ -57,6 +57,13 @@ export type Issue =
   | { type: 'mode'; posted: CaptionMode; settled: PosMode[]; postedPaise: number | null; itemId: string | null }
   | { type: 'old'; itemId: string; docAt: number }
   | { type: 'discount'; captionPaise: number; billPaise: number };
+/**
+ * Round-off (owner, 29 Nov 2026): a difference of up to ₹50 between the proof and the bill is round-off or tip, not a
+ * difference. The row is matched and shows it as a note; the shift's small shorts are added up, flagged over ₹100.
+ */
+export const ROUND_OFF_PAISE = 5000;
+export const ROUND_OFF_SHIFT_FLAG_PAISE = 10000;
+export interface RoundOff { mode: CaptionMode; diffPaise: number; key: string }
 export interface ProofRow {
   key: string; billNo: string | null; receiptNo?: string | null; kind: 'bill' | 'receipt'; state: 'printed' | 'settled'; totalPaise: number; at: number; label: string | null;
   modes: { mode: PosMode; amountPaise: number }[];
@@ -65,10 +72,14 @@ export interface ProofRow {
   differences: string[];
   missing: string[];
   issues: Issue[];
+  /** Differences of up to ₹50, shown as a note (negative: short). */
+  roundOff: RoundOff[];
 }
 export interface Extra { itemIds: string[]; kind: 'upi' | 'bill' | 'card'; amountPaise: number | null; sentAt: number; caption: string | null; sender: string | null; what: string }
 export interface EarlierRow extends ProofRow { shiftDay: string | null }
-export interface ProofList { rows: ProofRow[]; extras: Extra[]; earlier: EarlierRow[] }
+export interface ProofList { rows: ProofRow[]; extras: Extra[]; earlier: EarlierRow[];
+  /** The shift's round-offs: what came in short and over, each payment once; flagged when the shorts pass ₹100. */
+  roundOff: { shortPaise: number; overPaise: number; count: number; flag: boolean } }
 
 const MIN = 60_000;
 const NEEDS_PROOF: PosMode[] = ['cash', 'upi', 'card'];
@@ -228,6 +239,14 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
     const differences: string[] = [];
     const missing: string[] = [];
     const issues: Issue[] = [];
+    const roundOff: RoundOff[] = [];
+    // A difference of up to ₹50: round-off or tip, kept as a note (the issue stays for the WhatsApp checks).
+    const small = (mode: CaptionMode, posted_: number, need: number, nos: string[]) => {
+      const diff = posted_ - need;
+      if (diff === 0 || Math.abs(diff) > ROUND_OFF_PAISE) return false;
+      roundOff.push({ mode, diffPaise: diff, key: `${mode}|${nos.length ? [...nos].sort().join('+') : b.key}` });
+      return true;
+    };
     const posted = (kind: 'upi' | 'card') => proof.filter((e) => e.kind === kind);
     const said = (mode: CaptionMode) => captions.flatMap((c) => c.tenders.filter((t) => t.mode === mode));
     if (b.state === 'settled') {
@@ -239,7 +258,7 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
           const written = notes.filter((n) => n.amountPaise != null).reduce((s, n) => s + n.amountPaise!, 0);
           const all = together('cash', (p) => p.captions.some((c) => c.tenders.some((t) => t.mode === 'cash')));
           if (need && written && written !== all.need) {
-            differences.push(`Cash ${rs(written)} in caption, settled ${rs(all.need)} cash${all.names}`);
+            if (!small('cash', written, all.need, all.nos)) differences.push(`Cash ${rs(written)} in caption, settled ${rs(all.need)} cash${all.names}`);
             issues.push({ type: 'amount', mode, postedPaise: written, settledPaise: all.need, bills: all.nos });
           }
           if (!need && notes.length) {
@@ -253,7 +272,7 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
         if (need && !ev.length) { missing.push(mode === 'upi' ? 'No UPI screenshot' : 'No card slip'); issues.push({ type: 'missing', mode }); }
         const all = together(mode, (p) => p.items.some((i) => i.kind === mode));
         if (need && ev.length && got && got !== all.need) {
-          differences.push(`${NAME[mode]} ${rs(got)} posted, settled ${rs(all.need)} ${NAME[mode]}${all.names}`);
+          if (!small(mode, got, all.need, all.nos)) differences.push(`${NAME[mode]} ${rs(got)} posted, settled ${rs(all.need)} ${NAME[mode]}${all.names}`);
           issues.push({ type: 'amount', mode, postedPaise: got, settledPaise: all.need, bills: all.nos });
         }
         if (!need && ev.length && !(all.many && got === all.need)) {
@@ -282,7 +301,7 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
     const status: RowStatus = b.state === 'printed' ? 'waiting'
       : differences.length ? 'difference' : missing.length ? 'missing' : needsAny || proof.length ? 'matched' : 'not_needed';
     return { key: b.key, billNo: b.billNo, receiptNo: b.receiptNo ?? null, kind: b.kind, state: b.state, totalPaise: b.totalPaise, at: b.at, label: b.label,
-      modes: [...modes].map(([mode, amountPaise]) => ({ mode, amountPaise })), status, proof, differences, missing, issues };
+      modes: [...modes].map(([mode, amountPaise]) => ({ mode, amountPaise })), status, proof, differences, missing, issues, roundOff };
   };
   const rows = bills.filter((b) => !b.context).map(rowOf);
   // Bills of other shifts with proof posted in this one.
@@ -309,7 +328,13 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
       caption: p.items.map((i) => i.caption).filter(Boolean).join(' / ') || null, sender: first.sender, what });
   }
   extras.sort((a, b) => a.sentAt - b.sentAt);
-  return { rows, extras, earlier };
+  // Each payment's round-off once, however many bills it paid.
+  const seen = new Map<string, number>();
+  for (const r of rows) for (const x of r.roundOff) seen.set(x.key, x.diffPaise);
+  const diffs = [...seen.values()];
+  const shortPaise = diffs.filter((d) => d < 0).reduce((t, d) => t - d, 0);
+  return { rows, extras, earlier, roundOff: { shortPaise, overPaise: diffs.filter((d) => d > 0).reduce((t, d) => t + d, 0), count: diffs.length,
+    flag: shortPaise > ROUND_OFF_SHIFT_FLAG_PAISE } };
 }
 
 function settledAs(modes: Map<PosMode, number>) {
