@@ -7578,13 +7578,13 @@ function proofDesk(sv, d) {
     const u = sv.open; const more = (u.diffPaise ?? 0) > 0;
     // A read problem with no amount to compare (not a payment, the same UTR again): only "Wrong screenshot".
     if (u.diffPaise == null) return html`<div class="sv-body pf-body"><div class="pf-toast warn">${u.note ?? 'Bookr could not use this screenshot.'}</div>
-      ${u.id ? html`<a class="pf-shot" href="/api/serve/proof/uploads/${u.id}/file" target="_blank" rel="noopener">See the screenshot</a>` : ''}
+      ${u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">See the screenshot</button>` : ''}
       <div class="pf-opts"><button class="pf-opt" type="button" data-act="pfWhy" data-r="wrong">Wrong screenshot</button></div>
       <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
     const opts = more ? [['tip', 'Tip'], ['other_receipt', `Also pays something else: take a receipt in the POS for ${rs(Math.abs(u.diffPaise))}, then tick it`], ['wrong', 'Wrong screenshot']]
       : [['discount', 'Discount'], ['part_cash', `${rs(Math.abs(u.diffPaise ?? 0))} paid in cash`], ['wrong', 'Wrong screenshot']];
     return html`<div class="sv-body pf-body"><div class="pf-toast warn">In Needs you: screenshot ${rs(u.amountPaise ?? 0)}, ticked ${rs(u.tickedPaise ?? 0)}</div>
-      ${u.id ? html`<a class="pf-shot" href="/api/serve/proof/uploads/${u.id}/file" target="_blank" rel="noopener">See the screenshot</a>` : ''}
+      ${u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">See the screenshot</button>` : ''}
       <div class="pf-ask">Why ${rs(Math.abs(u.diffPaise ?? 0))} ${more ? 'more' : 'less'}?</div>
       <div class="pf-opts">${opts.map(([k, t]) => html`<button class="pf-opt" type="button" data-act="pfWhy" data-r="${k}">${t}</button>`)}</div>
       <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
@@ -7658,6 +7658,23 @@ function proofAdvances(sv, d) {
 }
 actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; paintProof(); };
 actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.delete(d.ref); paintProof(); };
+/**
+ * The screenshot inside the app (1 Dec 2026): a link opened a browser tab that does not carry the Staff app's sign-in, so
+ * the photo is fetched here (with the sign-in) and shown over the screen.
+ */
+actions.pfSeeShot = async (d) => {
+  const r = await fetch(`/api/serve/proof/uploads/${encodeURIComponent(d.id)}/file`, { credentials: 'same-origin' });
+  if (!r.ok) throw new ApiError(r.status === 401 ? 'Please sign in with your PIN.' : 'The screenshot could not be opened.', r.status);
+  const blob = await r.blob();
+  const url = URL.createObjectURL(blob);
+  const box = document.createElement('div');
+  box.className = 'pf-view';
+  box.innerHTML = asHtml(html`<div class="pf-view-in">${blob.type === 'application/pdf' ? html`<iframe src="${url}" title="Payment proof"></iframe>` : html`<img src="${url}" alt="Payment screenshot">`}</div>
+    <button type="button" class="pf-view-x">Close</button>`);
+  const close = () => { box.remove(); URL.revokeObjectURL(url); };
+  box.addEventListener('click', (ev) => { if (ev.target === box || ev.target.closest('.pf-view-x')) close(); });
+  document.body.appendChild(box);
+};
 actions.pfTickAll = (d) => { for (const r of d.refs.split(',')) { if (d.on) ui.sv.sel.add(r); else ui.sv.sel.delete(r); } paintProof(); };
 actions.pfOlder = () => { ui.sv.showOlder = true; paintProof(); };
 actions.pfPick = (d) => { ui.sv.pick = d.id; paintProof(); };
