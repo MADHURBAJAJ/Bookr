@@ -6,6 +6,18 @@ import { Client, dispose, q, setupBusiness } from './helpers';
 import { istDay } from '../../src/time';
 
 afterAll(dispose);
+/**
+ * A time `mins` minutes ago, but not before this shift began (8 am India time) (30 Nov 2026): run between 8:00 and 8:50 am,
+ * "50 minutes ago" fell in the shift before and the shift's lists came back empty. The real clock is kept: offline mode
+ * reads it itself.
+ */
+function earlier(mins: number) {
+  const t = Date.now();
+  const ist = new Date(t + 19_800_000);
+  let start = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate(), 8) - 19_800_000;
+  if (start > t) start -= 86_400_000;
+  return Math.max(t - mins * 60_000, start + 1000);
+}
 
 const yymmdd = (t: number) => istDay(t).slice(2).replace(/-/g, '');
 
@@ -38,7 +50,7 @@ describe('offline mode', () => {
     const s = await ready();
     const { B, owner, counter, ok } = s;
     await ok(owner.post(`${B}/devices/${s.deviceId}/offline`));
-    const at = Date.now() - 50 * 60_000;
+    const at = earlier(50);
     const local = crypto.randomUUID();
     const localBill = crypto.randomUUID();
     const send = (stepId: string, x: Record<string, unknown>) => ok(counter.post(`${B}/offline/replay`, { stepId, ...x }));
@@ -93,7 +105,7 @@ describe('offline mode', () => {
     const s = await ready();
     const { B, owner, counter, ok } = s;
     await ok(owner.post(`${B}/devices/${s.deviceId}/offline`));
-    const at = Date.now() - 10 * 60_000;
+    const at = earlier(10);
     const local = crypto.randomUUID();
     const send = (stepId: string, x: Record<string, unknown>) => counter.post(`${B}/offline/replay`, { stepId, ...x });
     await ok(send(`${local}:open`, { at, localId: local, method: 'POST', path: '/orders', body: { kind: 'table', place: 'T11' } }));
@@ -125,7 +137,7 @@ describe('offline mode', () => {
     const stay = (await ok(counter.post(`${B}/stays`, { room: 'XII', guestName: 'Sample Guest' }))).id;
     await ok(counter.post(`${B}/stays/${stay}/charges`, { amount: '2500', note: 'Room' }));
     const bill = await ok(counter.get(`${B}/stays/${stay}/bill`));
-    const at = Date.now() - 5 * 60_000;
+    const at = earlier(5);
     const fy = (await q('SELECT fy_start_month FROM businesses WHERE id = ?', s.businessId))[0];
     expect(fy).toBeTruthy();
     const me = await ok(counter.get('/me'));
