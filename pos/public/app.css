@@ -1373,3 +1373,21 @@ button.pf-row { cursor: pointer; }
 .pf-spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--pri); border-radius: 50%; animation: pfsp .9s linear infinite; vertical-align: -2px; }
 @keyframes pfsp { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .pf-spin { animation: none; } }
+
+/* Payment proof, bigger tiles and the action bar (owner, 1 Dec 2026). */
+.pf-it { padding: 13px 14px; font-size: 15px; border-width: 1.5px; min-height: 64px; }
+.pf-it .pl { font-weight: 750; font-size: 16.5px; } .pf-it .gu { font-weight: 500; }
+.pf .amt { font-size: 17px; font-weight: 800; }
+.pf-it input[type="checkbox"], .pf-it input[type="radio"] { width: 24px; height: 24px; outline: 2px solid var(--quiet); outline-offset: -2px; border-radius: 6px; }
+.pf-it input:checked { outline-color: var(--pri); }
+.pf-it:has(input:checked) { border-color: var(--pri); background: var(--pri-tint); }
+.pf-link { all: unset; color: var(--pri); font-weight: 700; cursor: pointer; padding: 2px 4px; }
+.pf-fold { all: unset; box-sizing: border-box; text-align: center; border: 1px dashed var(--line); border-radius: 12px; padding: 12px; color: var(--quiet); font-size: 14px; cursor: pointer; }
+.pf-row { padding: 13px 14px; font-size: 15px; }
+.pf-act { position: fixed; left: 0; right: 0; bottom: var(--stbar, 0px); z-index: 4; max-width: 520px; margin: 0 auto; background: var(--top); color: #fff;
+  padding: 10px 14px 12px; display: grid; gap: 8px; box-shadow: 0 -4px 14px rgba(0, 0, 0, .25); }
+.pf-act .l { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 14.5px; } .pf-act .big { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.pf-act .b { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pf-act button { border: 0; border-radius: 12px; padding: 13px; font: 700 15.5px var(--font, inherit); background: #fff; color: #134e4a; cursor: pointer; }
+.pf-acting { padding-bottom: 150px; }
+.pf-it input[type="radio"] { border-radius: 50%; outline: none; box-shadow: 0 0 0 2px var(--quiet); } .pf-it input[type="radio"]:checked { box-shadow: 0 0 0 2px var(--pri); }

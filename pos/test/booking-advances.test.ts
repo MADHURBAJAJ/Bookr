@@ -86,5 +86,11 @@ describe('booking team advances', () => {
     expect([400, 415]).toContain((await desk.call('POST', '/serve/proof/uploads?items=a:12345678-aaaa&how=upload', undefined)).status);
     const waiter = await phone('9800022277', '482918');
     expect((await waiter.get('/serve/proof')).status).toBe(403);
+    // One person with both jobs (owner, 30 Nov 2026): each job asked for by name, each with its own lists.
+    await ok(owner.post(`${B}/servers`, { name: 'Sample Both', phone: '9800022266', pin: '482919', access: ['payment_proof', 'booking_advances'] }));
+    const both = await phone('9800022266', '482919');
+    expect((await both.get('/serve/proof?job=desk')).json).toMatchObject({ job: 'desk' });
+    expect((await both.get('/serve/proof?job=booking')).json).toMatchObject({ job: 'booking' });
+    expect((await desk.get('/serve/proof?job=booking')).status).toBe(403);
   });
 });

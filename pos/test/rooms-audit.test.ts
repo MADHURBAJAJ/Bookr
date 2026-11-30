@@ -1,7 +1,7 @@
 // Rooms after the hotel manager's audit (25 Nov 2026): bill to a company or another room, the company on the invoice, room
 // credit notes, no-shows, extending a stay, the night audit, Form C, the guest register, housekeeping, room moves, editing
 // a reservation, and room sales in reports and the GST working. All names, numbers and amounts are invented.
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { dispose, q, setupBusiness } from './helpers';
 
 afterAll(dispose);
@@ -22,27 +22,38 @@ async function hotel() {
 
 describe('rooms after the audit', () => {
   it('a company pays: balance moved to its credit account, its GSTIN on the invoice (B2B in the GST working); room sales report', async () => {
-    const s = await hotel();
-    const { B, counter, ok, mgr, day } = s;
-    const st = await s.stay('X', 'Company Guest');
-    expect((await counter.post(`${B}/stays/${st}/transfer`, { to: 'credit', newCredit: { name: 'Sample Travels', phone: '9800070707' } })).status).toBe(403);
-    let bill = await ok(counter.post(`${B}/stays/${st}/transfer`, { to: 'credit', newCredit: { name: 'Sample Travels', phone: '9800070707' }, ...mgr }));
-    expect(bill.balancePaise).toBe(0);
-    const out = await ok(counter.post(`${B}/stays/${st}/check-out`, { billTo: { name: 'Sample Travels', gstin: '29ABCDE1234F1Z5' } }));
-    expect(out.bill.invoice).toMatchObject({ billToName: 'Sample Travels', billToGstin: '29ABCDE1234F1Z5', totalPaise: 210_000, gstRateBp: 500 });
-    expect((await ok(counter.get(`${B}/credit-accounts`))).accounts).toMatchObject([{ name: 'Sample Travels', balancePaise: 210_000, oldestDays: 0 }]);
-    // Reprint after check-out; a room credit note (manager) takes GST back at the invoice's rate.
-    bill = await ok(counter.get(`${B}/stays/${st}/bill`));
-    expect(bill.invoice.invoiceNo).toMatch(/^CR\d{4}-0001$/);
-    const invId = (await q('SELECT id FROM room_invoices WHERE stay_id = ?', st))[0].id;
-    expect((await counter.post(`${B}/room-invoices/${invId}/credit-note`, { amount: '3000', reason: 'Too much', refundMode: 'none', ...mgr })).status).toBe(400);
-    const cn = await ok(counter.post(`${B}/room-invoices/${invId}/credit-note`, { amount: '210', reason: 'AC not working one night', refundMode: 'none', ...mgr }));
-    expect(cn.cnNo).toMatch(/^RCN\/\d\d-\d\d\/0001$/);
-    expect(cn.bill.invoice.creditNotes).toMatchObject([{ totalPaise: 21_000, taxablePaise: 20_000, cgstPaise: 500, sgstPaise: 500 }]);
-    const rep = await ok(s.owner.get(`${B}/reports/rooms?from=${day}&to=${day}`));
-    expect(rep.totals).toMatchObject({ invoices: 1, totalPaise: 189_000 });
-    const gst = await ok(s.owner.get(`${B}/reports/gstr1?month=${day.slice(0, 7)}`));
-    expect(gst.rooms[0]).toMatchObject({ b2b: [{ gstin: '29ABCDE1234F1Z5', totalPaise: 210_000 }], b2cs: [{ ratePct: 5, taxablePaise: -20_000 }] });
+    // 00:30 on 1 Dec in India: still the 30 Nov shift, but the invoice is dated 1 Dec, and its GST month is the date printed
+    // on it (owner, 30 Nov 2026), as for restaurant bills. A fixed clock, so the test does not depend on when it runs.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 10, 30, 19, 0));
+    try {
+      const s = await hotel();
+      const { B, counter, ok, mgr, day } = s;
+      const st = await s.stay('X', 'Company Guest');
+      expect((await counter.post(`${B}/stays/${st}/transfer`, { to: 'credit', newCredit: { name: 'Sample Travels', phone: '9800070707' } })).status).toBe(403);
+      let bill = await ok(counter.post(`${B}/stays/${st}/transfer`, { to: 'credit', newCredit: { name: 'Sample Travels', phone: '9800070707' }, ...mgr }));
+      expect(bill.balancePaise).toBe(0);
+      const out = await ok(counter.post(`${B}/stays/${st}/check-out`, { billTo: { name: 'Sample Travels', gstin: '29ABCDE1234F1Z5' } }));
+      expect(out.bill.invoice).toMatchObject({ billToName: 'Sample Travels', billToGstin: '29ABCDE1234F1Z5', totalPaise: 210_000, gstRateBp: 500 });
+      expect((await ok(counter.get(`${B}/credit-accounts`))).accounts).toMatchObject([{ name: 'Sample Travels', balancePaise: 210_000, oldestDays: 0 }]);
+      // Reprint after check-out; a room credit note (manager) takes GST back at the invoice's rate.
+      bill = await ok(counter.get(`${B}/stays/${st}/bill`));
+      expect(bill.invoice.invoiceNo).toMatch(/^CR\d{4}-0001$/);
+      const invId = (await q('SELECT id FROM room_invoices WHERE stay_id = ?', st))[0].id;
+      expect((await counter.post(`${B}/room-invoices/${invId}/credit-note`, { amount: '3000', reason: 'Too much', refundMode: 'none', ...mgr })).status).toBe(400);
+      const cn = await ok(counter.post(`${B}/room-invoices/${invId}/credit-note`, { amount: '210', reason: 'AC not working one night', refundMode: 'none', ...mgr }));
+      expect(cn.cnNo).toMatch(/^RCN\/\d\d-\d\d\/0001$/);
+      expect(cn.bill.invoice.creditNotes).toMatchObject([{ totalPaise: 21_000, taxablePaise: 20_000, cgstPaise: 500, sgstPaise: 500 }]);
+      const rep = await ok(s.owner.get(`${B}/reports/rooms?from=${day}&to=${day}`));
+      expect(rep.totals).toMatchObject({ invoices: 1, totalPaise: 189_000 });
+      expect(day).toBe('2026-11-30');
+      expect(out.bill.invoice.at).toBe(Date.UTC(2026, 10, 30, 19, 0));
+      expect((await ok(s.owner.get(`${B}/reports/gstr1?month=2026-11`))).rooms).toEqual([]);
+      const gst = await ok(s.owner.get(`${B}/reports/gstr1?month=2026-12`));
+      expect(gst.rooms[0]).toMatchObject({ b2b: [{ gstin: '29ABCDE1234F1Z5', totalPaise: 210_000 }], b2cs: [{ ratePct: 5, taxablePaise: -20_000 }] });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a group pays from one room; a room move; housekeeping after check-out; extending a stay', async () => {
