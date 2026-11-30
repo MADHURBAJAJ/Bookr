@@ -9,7 +9,7 @@
 
 import { all, newId, now, one, stmt, type DB } from './db';
 import type { Env } from './types';
-import { loadProof, loadShiftBills, matchProof, shiftWindow, type Issue, type ProofBill, type ProofItem, type ProofRow } from './posProof';
+import { contextBills, loadProof, loadShiftBills, matchProof, shiftWindow, type Issue, type ProofBill, type ProofItem, type ProofRow } from './posProof';
 import { addDays, istDay, istToMs, shiftDayOf } from './time';
 import { RECEIPT_NO, readCaption } from './waCaption';
 
@@ -33,26 +33,29 @@ const MODE: Record<string, string> = { cash: 'cash', upi: 'UPI', card: 'card', r
 
 // ----- the messages (as approved: Hinglish, "Reply:", "karo", "and")
 
+/** "Bill C261129048", or "Receipt RCPT/26-27/0057 (Ms. Guest)" / "Receipt I A · Guest" for money received on an account. */
+const doc = (name: string) => /^(RCPT\/|receipt )/i.test(name) ? `Receipt ${name.replace(/^receipt /i, '')}` : `Bill ${name}`;
+
 export const MSG = {
   less: (bill: string, billP: number, got: number, what: 'UPI' | 'card slip') => what === 'UPI'
-    ? `${POSTER}Bill ${bill}: bill ${rs(billP)}, UPI ${rs(got)} aaya (${rs(billP - got)} kam). Reply: discount, cash, ya doosra screenshot.`
-    : `${POSTER}Bill ${bill}: bill ${rs(billP)}, card slip ${rs(got)} (${rs(billP - got)} kam). Reply: discount, cash, ya doosri slip.`,
+    ? `${POSTER}${doc(bill)}: bill ${rs(billP)}, UPI ${rs(got)} aaya (${rs(billP - got)} kam). Reply: discount, cash, ya doosra screenshot.`
+    : `${POSTER}${doc(bill)}: bill ${rs(billP)}, card slip ${rs(got)} (${rs(billP - got)} kam). Reply: discount, cash, ya doosri slip.`,
   more: (bill: string, billP: number, got: number, what: 'UPI' | 'card slip') => what === 'UPI'
-    ? `${POSTER}Bill ${bill}: bill ${rs(billP)}, UPI ${rs(got)} aaya (${rs(got - billP)} zyada). Reply: tip, ya kis doosre bill ka hai.`
-    : `${POSTER}Bill ${bill}: bill ${rs(billP)}, card slip ${rs(got)} (${rs(got - billP)} zyada). Reply: tip, ya kis doosre bill ka hai.`,
+    ? `${POSTER}${doc(bill)}: bill ${rs(billP)}, UPI ${rs(got)} aaya (${rs(got - billP)} zyada). Reply: tip, ya kis doosre bill ka hai.`
+    : `${POSTER}${doc(bill)}: bill ${rs(billP)}, card slip ${rs(got)} (${rs(got - billP)} zyada). Reply: tip, ya kis doosre bill ka hai.`,
   noProof: (bill: string, p: number, mode: 'upi' | 'card') => mode === 'upi'
-    ? `${POSTER}Bill ${bill} · ${rs(p)} UPI: abhi tak UPI screenshot nahi aaya. Isi bill pe reply karke bhejo.`
-    : `${POSTER}Bill ${bill} · ${rs(p)} card: abhi tak card slip nahi aayi. Isi bill pe reply karke bhejo.`,
+    ? `${POSTER}${doc(bill)} · ${rs(p)} UPI: abhi tak UPI screenshot nahi aaya. Isi bill pe reply karke bhejo.`
+    : `${POSTER}${doc(bill)} · ${rs(p)} card: abhi tak card slip nahi aayi. Isi bill pe reply karke bhejo.`,
   reminder: (bill: string, p: number, mode: 'upi' | 'card') => mode === 'upi'
-    ? `${POSTER}Reminder: bill ${bill} · ${rs(p)} UPI ka screenshot abhi bhi nahi aaya.`
-    : `${POSTER}Reminder: bill ${bill} · ${rs(p)} card ki slip abhi bhi nahi aayi.`,
+    ? `${POSTER}Reminder: ${doc(bill).replace(/^Bill /, 'bill ')} · ${rs(p)} UPI ka screenshot abhi bhi nahi aaya.`
+    : `${POSTER}Reminder: ${doc(bill).replace(/^Bill /, 'bill ')} · ${rs(p)} card ki slip abhi bhi nahi aayi.`,
   nothing: (bill: string, p: number, at: number) =>
-    `Bill ${bill} · ${rs(p)} UPI POS mein ${clock(at)} pe settle hua, par yahan kuch post nahi hua. Bill and UPI screenshot post karo.`,
+    `${doc(bill)} · ${rs(p)} UPI POS mein ${clock(at)} pe settle hua, par yahan kuch post nahi hua. Bill and UPI screenshot post karo.`,
   split: (bill: string, cash: number, upi: number) =>
-    `${POSTER}Bill ${bill}: cash ${rs(cash)} + UPI ${rs(upi)} se paid hai. ${rs(upi)} ka UPI screenshot abhi nahi aaya.`,
+    `${POSTER}${doc(bill)}: cash ${rs(cash)} + UPI ${rs(upi)} se paid hai. ${rs(upi)} ka UPI screenshot abhi nahi aaya.`,
   failed: (bill: string | null, pending: boolean, card: boolean) => card
-    ? `${POSTER}${bill ? `Bill ${bill}: ` : ''}ye card slip declined hai. Payment dobara lo.`
-    : `${POSTER}${bill ? `Bill ${bill}: ` : ''}is screenshot mein payment ${pending ? 'pending' : 'failed'} hai. Guest se check karo.`,
+    ? `${POSTER}${bill ? `${doc(bill)}: ` : ''}ye card slip declined hai. Payment dobara lo.`
+    : `${POSTER}${bill ? `${doc(bill)}: ` : ''}is screenshot mein payment ${pending ? 'pending' : 'failed'} hai. Guest se check karo.`,
   sameUtr: (utr: string, p: number | null, other: string) =>
     `${POSTER}Ye UPI (ref …${utr.slice(-4)}${p ? `, ${rs(p)}` : ''}) pehle hi ${other} ke liye post ho chuka hai. Is bill ka apna screenshot bhejo.`,
   unreadable: () => `${POSTER}Ye screenshot padha nahi ja raha. Saaf screenshot bhejo.`,
@@ -63,9 +66,9 @@ export const MSG = {
     ? `${POSTER}Receipt ${no}${p ? ` · ${rs(p)}` : ''}: POS mein nahi mili. Reply: POS ka receipt number.`
     : `${POSTER}${no ? `Bill ${no}` : 'Ye bill'}${p ? ` · ${rs(p)}` : ''}: POS mein nahi mila. Reply: POS ka bill number.`,
   mode: (bill: string, pos: string, photo: string, p: number | null, options: string) =>
-    `${POSTER}Bill ${bill}: POS mein ${pos} hai, par ${photo === 'cash' ? `photo pe cash${p ? ` ${rs(p)}` : ''} likha hai` : `ye photo${p ? ` ${rs(p)} ka` : ''} ${photo === 'upi' ? 'UPI' : 'card slip'} hai`}. Sahi kya hai? Reply: ${options}.`,
-  cancelled: (bill: string, p: number, at: number) => `Bill ${bill} · ${rs(p)} ${clock(at)} pe cancel hua. Reply: reason.`,
-  altered: (bill: string, before: number, after: number) => `Bill ${bill} print ke baad badla gaya: ${rs(before)} → ${rs(after)}. Reply: reason.`,
+    `${POSTER}${doc(bill)}: POS mein ${pos} hai, par ${photo === 'cash' ? `photo pe cash${p ? ` ${rs(p)}` : ''} likha hai` : `ye photo${p ? ` ${rs(p)} ka` : ''} ${photo === 'upi' ? 'UPI' : 'card slip'} hai`}. Sahi kya hai? Reply: ${options}.`,
+  cancelled: (bill: string, p: number, at: number) => `${doc(bill)} · ${rs(p)} ${clock(at)} pe cancel hua. Reply: reason.`,
+  altered: (bill: string, before: number, after: number) => `${doc(bill)} print ke baad badla gaya: ${rs(before)} → ${rs(after)}. Reply: reason.`,
 };
 
 // ----- what staff reply
@@ -247,7 +250,9 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
 
   // Each settled bill.
   let smallShort = 0;
-  const bill = (r: ProofRow) => r.billNo ?? r.receiptNo ?? (r.label ? `receipt ${r.label}` : 'receipt');
+  // A receipt by its number and who it is for (30 Nov 2026), so messages and the 8 am summary name it.
+  const bill = (r: ProofRow) => r.billNo
+    ?? (r.receiptNo ? `${r.receiptNo}${r.label ? ` (${r.label})` : ''}` : `receipt ${r.label ?? ''}`.trim());
   for (const r of list.rows) {
     if (r.state !== 'settled') continue;
     const b = bills.find((y) => y.key === r.key)!;
@@ -272,7 +277,7 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
         if (Math.abs(diff) <= TOLERANCE_PAISE) {
           react(main.itemId);
           if (diff < 0) smallShort += -diff;
-          checks.push({ topic: `small:${r.key}:${x.mode}`, scenario: 2, billNo: r.billNo, itemId: main.itemId, diffPaise: diff,
+          checks.push({ topic: `small:${r.key}:${x.mode}`, scenario: 2, billNo: bill(r), itemId: main.itemId, diffPaise: diff,
             note: `${MODE[x.mode]} ${rs(Math.abs(diff))} ${diff < 0 ? 'short' : 'over'} (round-off or tip)`, flag: false, done: true });
           continue;
         }
@@ -283,7 +288,7 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
         const big = Math.abs(diff) * 100 > TIP_FLAG_PCT * x.settledPaise;
         const scenario = x.mode === 'card' ? 20 : 3;
         const ok = a && a.as !== 'unclear';
-        checks.push({ topic, scenario, billNo: r.billNo, itemId: main.itemId, diffPaise: diff,
+        checks.push({ topic, scenario, billNo: bill(r), itemId: main.itemId, diffPaise: diff,
           note: `${what === 'UPI' ? 'UPI' : 'Card slip'} ${rs(x.postedPaise)}, settled ${rs(x.settledPaise)} (${rs(Math.abs(diff))} ${side === 'less' ? 'less' : 'more'})`,
           flag: !!ok && big && (a!.as === 'tip' || a!.as === 'discount'),
           ask: x.mode === 'cash' ? undefined : { text: side === 'less' ? MSG.less(bill(r), x.settledPaise, x.postedPaise, what) : MSG.more(bill(r), x.settledPaise, x.postedPaise, what),
@@ -294,7 +299,7 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
         const opts = ['cash', 'card', 'upi'].filter((m) => both.has(m)).map((m) => MODE[m]);
         const item = x.itemId ? byId.get(x.itemId) : anyItem;
         if (!item) continue;
-        checks.push({ topic: `mode:${r.key}`, scenario: 15, billNo: r.billNo, itemId: item.id, diffPaise: null,
+        checks.push({ topic: `mode:${r.key}`, scenario: 15, billNo: bill(r), itemId: item.id, diffPaise: null,
           note: `POS says ${pos}, the photo says ${MODE[x.posted]}`, flag: false,
           ask: { text: MSG.mode(bill(r), pos, x.posted, x.postedPaise, opts.length >= 2 ? opts.slice(0, 2).join(' ya ') : `${opts[0]} ya ${pos}`), quote: item.messageId, groupId: item.groupId } });
       } else if (x.type === 'missing' && (x.mode === 'upi' || x.mode === 'card')) {
@@ -302,15 +307,15 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
         const need = r.modes.find((m) => m.mode === x.mode)!.amountPaise;
         const quoteItem = photo ? byId.get(photo.itemId) ?? null : null;
         if (x.mode === 'upi' && !r.proof.length) {
-          checks.push({ topic: `missing:${r.key}:upi`, scenario: 5, billNo: r.billNo, itemId: null, diffPaise: null,
+          checks.push({ topic: `missing:${r.key}:upi`, scenario: 5, billNo: bill(r), itemId: null, diffPaise: null,
             note: `UPI ${rs(need)} settled ${clock(paid)}, nothing posted`, flag: false,
             ask: { text: MSG.nothing(bill(r), need, paid), quote: null, groupId: null } });
         } else if (x.mode === 'upi' && cash) {
-          checks.push({ topic: `missing:${r.key}:upi`, scenario: 23, billNo: r.billNo, itemId: quoteItem?.id ?? null, diffPaise: null,
+          checks.push({ topic: `missing:${r.key}:upi`, scenario: 23, billNo: bill(r), itemId: quoteItem?.id ?? null, diffPaise: null,
             note: `Cash ${rs(cash)} + UPI ${rs(need)}: no UPI screenshot`, flag: false,
             ask: { text: MSG.split(bill(r), cash, need), quote: quoteItem?.messageId ?? null, groupId } });
         } else if (quoteItem || x.mode === 'card') {
-          checks.push({ topic: `missing:${r.key}:${x.mode}`, scenario: x.mode === 'upi' ? 4 : 19, billNo: r.billNo, itemId: quoteItem?.id ?? null, diffPaise: null,
+          checks.push({ topic: `missing:${r.key}:${x.mode}`, scenario: x.mode === 'upi' ? 4 : 19, billNo: bill(r), itemId: quoteItem?.id ?? null, diffPaise: null,
             note: `${x.mode === 'upi' ? 'No UPI screenshot' : 'No card slip'} for ${rs(need)}`, flag: false,
             ask: { text: MSG.noProof(bill(r), need, x.mode), quote: quoteItem?.messageId ?? null, groupId, reminder: MSG.reminder(bill(r), need, x.mode) } });
         }
@@ -318,11 +323,11 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
         const before = b.at - x.docAt;
         const item = byId.get(x.itemId);
         if (before >= ADVANCE_MS) {
-          checks.push({ topic: `old:${r.key}`, scenario: 8, billNo: r.billNo, itemId: x.itemId, diffPaise: null,
+          checks.push({ topic: `old:${r.key}`, scenario: 8, billNo: bill(r), itemId: x.itemId, diffPaise: null,
             note: `Paid ${Math.round(before / ADVANCE_MS)} day(s) before the bill: advance?`, flag: false });
         } else if (before >= OLD_MS) {
           if (item) react(item.id);
-          checks.push({ topic: `old:${r.key}`, scenario: 8, billNo: r.billNo, itemId: x.itemId, diffPaise: null,
+          checks.push({ topic: `old:${r.key}`, scenario: 8, billNo: bill(r), itemId: x.itemId, diffPaise: null,
             note: `Paid ${Math.round(before / (60 * MIN))} h before the bill`, flag: false, done: true });
         }
       }
@@ -330,7 +335,7 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
     // The proof came: an earlier "no screenshot" check is done.
     for (const mode of ['upi', 'card'] as const) {
       if (r.modes.some((m) => m.mode === mode) && !r.issues.some((x) => x.type === 'missing' && x.mode === mode)) {
-        checks.push({ topic: `missing:${r.key}:${mode}`, scenario: mode === 'upi' ? 4 : 19, billNo: r.billNo, itemId: null, diffPaise: null, note: '', flag: false, done: true });
+        checks.push({ topic: `missing:${r.key}:${mode}`, scenario: mode === 'upi' ? 4 : 19, billNo: bill(r), itemId: null, diffPaise: null, note: '', flag: false, done: true });
       }
     }
   }
@@ -372,8 +377,8 @@ export function summaryText(day: string, open: { scenario: number; billNo: strin
   const diffs = open.filter((c) => [3, 15, 20].includes(c.scenario));
   const other = open.filter((c) => [6, 7, 10, 11, 24, 30, 31].includes(c.scenario));
   const lines: string[] = [];
-  if (noProof.length) lines.push(`· ${noProof.length} bill${noProof.length > 1 ? 's' : ''} bina proof: ${noProof.map((c) => c.billNo).join(', ')}`);
-  if (diffs.length) lines.push(`· ${diffs.length} amount/mode difference: ${diffs.map((c) => `${c.billNo}${c.diffPaise ? ` (${rs(Math.abs(c.diffPaise))} ${c.diffPaise < 0 ? 'kam' : 'zyada'})` : ''}`).join(', ')}`);
+  if (noProof.length) lines.push(`· ${noProof.length} bill${noProof.length > 1 ? 's' : ''} bina proof: ${noProof.map((c) => c.billNo ?? 'receipt').join(', ')}`);
+  if (diffs.length) lines.push(`· ${diffs.length} amount/mode difference: ${diffs.map((c) => `${c.billNo ?? 'receipt'}${c.diffPaise ? ` (${rs(Math.abs(c.diffPaise))} ${c.diffPaise < 0 ? 'kam' : 'zyada'})` : ''}`).join(', ')}`);
   if (other.length) lines.push(`· ${other.length} sawaal ka jawab nahi aaya`);
   if (unpaid.length) lines.push(`· ${unpaid.length} bill close pe unpaid: ${unpaid.map((u) => `${u.billNo} ${rs(u.paise)}`).join(', ')}`);
   return lines.length ? `Shift ${dayName(day)}, abhi bhi pending:\n${lines.join('\n')}` : null;
@@ -459,8 +464,10 @@ async function takeReplies(db: DB, bid: string, t: number) {
 /** One business, one shift: plan and queue. */
 export async function checkShift(db: DB, bid: string, day: string, t = now()) {
   const [from, to] = shiftWindow(day, START_HOUR);
-  const bills = await loadShiftBills(db, bid, day);
-  const { items, pairs } = await shiftItems(db, bid, from, to, bills.map((b) => b.billNo));
+  const own = await loadShiftBills(db, bid, day);
+  const { items, pairs } = await shiftItems(db, bid, from, to, own.map((b) => b.billNo));
+  // Bills of other shifts the proof names, so their posts are not taken for this shift's bills (30 Nov 2026).
+  const bills = [...own, ...await contextBills(db, bid, own, items)];
   const prior = await all<{ id: string; topic: string; state: string; answer_json: string | null; asked_at: number | null; reminded_at: number | null }>(db,
     'SELECT id, topic, state, answer_json, asked_at, reminded_at FROM wa_checks WHERE business_id = ? AND shift_day = ?', bid, day);
   const plan = planShift(day, t, bills, items, pairs, prior.map((p) => ({ topic: p.topic, state: p.state, answer: p.answer_json ? JSON.parse(p.answer_json) as Answer : null })), await shiftEvents(db, bid, day));
@@ -484,7 +491,7 @@ export async function checkShift(db: DB, bid: string, day: string, t = now()) {
         c.ask && groupId ? t : null, t, t));
       if (c.ask && groupId) ss.push(queueMessage(db, bid, groupId, id, c.ask.text, c.ask.quote, t, `id = '${id}'`));
     } else {
-      ss.push(stmt(db, 'UPDATE wa_checks SET note = ?, diff_paise = ?, flag = max(flag, ?), updated_at = ? WHERE id = ?', c.note, c.diffPaise, c.flag ? 1 : 0, t, p.id));
+      ss.push(stmt(db, 'UPDATE wa_checks SET note = ?, diff_paise = ?, flag = max(flag, ?), bill_no = coalesce(bill_no, ?), updated_at = ? WHERE id = ?', c.note, c.diffPaise, c.flag ? 1 : 0, c.billNo, t, p.id));
       if (p.state === 'open' && c.ask?.reminder && groupId && p.asked_at && !p.reminded_at && t - p.asked_at >= REMIND_AFTER) {
         ss.push(stmt(db, 'UPDATE wa_checks SET reminded_at = ? WHERE id = ? AND reminded_at IS NULL', t, p.id),
           queueMessage(db, bid, groupId, p.id, c.ask.reminder, c.ask.quote, t, `id = '${p.id}' AND reminded_at = ${t}`));
