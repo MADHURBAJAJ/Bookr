@@ -3052,6 +3052,8 @@ actions.rcPrint = async (d) => {
 };
 function folioLabel(l) {
   const no = l.receiptNo ? ` ${l.receiptNo}` : '';
+  // A booking team advance Bookr confirmed (1 Dec 2026): named as theirs, with how it was paid.
+  if ((l.kind === 'advance' || l.kind === 'receipt') && l.source === 'djubo') return `Advance (booking team)${no} · ${l.via === 'bank' ? 'bank transfer' : 'UPI'}`;
   const how = l.mode ? ` · ${MODE_NAME[l.mode] ?? l.mode}` : '';
   return ({
     room_rent: l.bookingRef ? `Room rent (Djubo ${l.bookingRef})` : l.note ?? 'Room charge',
@@ -3242,6 +3244,7 @@ function roomBillPanel(r) {
         return html`<div class="msg ok" style="display:block;width:100%">${r.djuboCovered.map((x) => html`<div><strong>Djubo ${rs(x.deskPaidPaise)} (${x.extRef}) · covered by ${x.coveredBy.join(', ')}</strong></div>`)}
           <div class="small">Total due ${rs(due)} · received ${rs(due - Math.max(0, r.balancePaise))} · <strong>balance to take ${rs(Math.max(0, r.balancePaise))}</strong></div></div>`;
       })() : ''}
+      ${r.teamPendingPaise > 0 ? html`<div class="msg warn" style="display:block;width:100%"><strong>${rs(r.teamPendingPaise)} booking team advance not yet confirmed by Bookr.</strong> Varun to add the proof. Check-out goes ahead.</div>` : ''}
       ${r.balancePaise === 0 && !djWait.length ? (() => {
         // One click (25 Nov 2026): the form opens only for a company invoice, or when a manager must approve (no room rent).
         const rentUnknown = !!(r.booking?.fromReport && r.booking.amountPaise == null);
@@ -3598,6 +3601,7 @@ function staySummaryRows(bill) {
   for (const l of lines) {
     const off = -l.amountPaise;
     if (l.kind === 'prepaid') add(l.note || 'Paid before arrival', off);
+    else if ((l.kind === 'advance' || l.kind === 'receipt') && l.source === 'djubo') add(`Advance (booking team) · ${l.via === 'bank' ? 'bank transfer' : 'UPI'}`, off);
     else if (['receipt', 'advance', 'deposit', 'refund'].includes(l.kind)) add(l.mode && modeName[l.mode] ? `Paid at the hotel · ${modeName[l.mode]}` : 'Paid at the hotel', off);
     else if (l.kind === 'transfer' && l.amountPaise < 0) add(l.note || 'Moved to an account', off);
   }
@@ -5914,6 +5918,7 @@ async function exceptionsScreen(day = me.business.shiftDay) {
     `Bill numbers: ${broken.length ? 'gaps found' : 'unbroken'}`,
     d.serving?.timed ? `Served late: ${d.serving.late} of ${d.serving.timed} items${d.serving.notMarked ? ` · ${d.serving.notMarked} not marked` : ''}` : '',
     d.unpaid.length ? `Sent to kitchen, not paid: ${d.unpaid.length}${oldUnpaid ? ` (${oldUnpaid} overdue)` : ''}` : '',
+    (d.teamNotReceived ?? []).length ? `Checked out with a booking team advance never received: ${d.teamNotReceived.map((x) => `${x.room} · ${x.guest} ${rs(x.amountPaise)}`).join(' · ')}` : '',
     (d.cancelledReceipts ?? []).length ? `Receipts cancelled: ${d.cancelledReceipts.map((x) => `${x.receiptNo} ${rs(x.totalPaise)} (${x.reason}, ${x.byName ?? ''})`).join(' · ')}` : '',
   ].filter(Boolean).join('\n');
   // ----- Sent to the kitchen or bar, not paid (25 Nov 2026): five ways food leaves with no money, and who.
@@ -6059,6 +6064,10 @@ async function exceptionsScreen(day = me.business.shiftDay) {
       <p class="quiet small">Bottles and other price-at-billing items, with the price typed and who typed it.</p>
       <div class="scroll"><table class="t"><thead><tr><th>Bill</th><th>Item</th><th class="num">Qty</th><th class="num">Price typed</th><th class="num">Lowest allowed</th><th>Typed by</th></tr></thead><tbody>
         ${d.typedPrices.map((x) => html`<tr><td>${x.billNo}</td><td>${x.name}</td><td class="num">${x.qty}</td><td class="num"><strong>${rs(x.pricePaise)}</strong></td><td class="num">${x.minPricePaise == null ? '—' : rs(x.minPricePaise)}</td><td>${x.byName ?? ''}</td></tr>`)}</tbody></table></div></section>` : ''}
+    ${(d.teamNotReceived ?? []).length ? html`<section class="panel" style="margin-top:16px;border-color:var(--bad)"><h2>Checked out with a booking team advance never received</h2>
+      <p class="small quiet">The booking team entered an advance in Djubo, the guest checked out with it counted as paid, then Djubo took it off and Bookr never confirmed it. Decide: put it on the guest's credit account, or write it off.</p>
+      <div class="scroll"><table class="t"><thead><tr><th>Room</th><th>Guest</th><th>Checked out</th><th class="num">Never received</th></tr></thead><tbody>
+        ${d.teamNotReceived.map((x) => html`<tr><td>${x.room}</td><td>${x.guest}</td><td>${x.checkedOutAt ? dateTime(x.checkedOutAt) : ''}</td><td class="num" style="color:var(--bad);font-weight:700">${rs(x.amountPaise)}</td></tr>`)}</tbody></table></div></section>` : ''}
     ${d.unpaid.length ? html`<section class="panel" style="margin-top:16px"><h2>Sent to kitchen, not paid (right now)</h2>
       <p class="small quiet">Every order holding food or drinks already sent to the kitchen or bar, with no paid bill. Old ones (tabs past ${me.business.tab_age_days ?? 3} days, others past 6 hours) are in red.</p>
       <div class="scroll"><table class="t"><thead><tr><th>Where</th><th>State</th><th class="num">Sent</th><th class="num">Open for</th></tr></thead><tbody>

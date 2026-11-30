@@ -225,6 +225,14 @@ async function invoiceHistory(db: DB, bid: string, id: string) {
   for (const n of cns) steps.push({ at: n.at, what: `Credit note ${n.cn_no} · ${rs(n.total_paise)}`, detail: `"${n.reason}" · ${n.refund_mode === 'none' ? 'no money given back' : `given back by ${MODE[n.refund_mode] ?? n.refund_mode}`}`,
     by: n.who, tone: 'bad' });
   if (i.checked_out_at) steps.push({ at: i.checked_out_at + 1, what: 'Checked out' });
+  // A booking team advance Bookr confirmed after check-out (1 Dec 2026): its receipt, linked to this stay.
+  const late = await all<{ id: string; receipt_no: string; at: number; amount: number; via: string | null }>(db, `SELECT st.id, st.receipt_no, st.at,
+      (SELECT sum(amount_paise) FROM payments p WHERE p.settlement_id = st.id) AS amount, (SELECT max(via) FROM payments p WHERE p.settlement_id = st.id) AS via
+    FROM settlements st JOIN booking_advances a ON a.id = st.advance_id JOIN bookings k ON k.id = a.booking_id
+    WHERE st.business_id = ?1 AND (k.stay_id = ?2 OR k.match_id IN (SELECT id FROM bookings WHERE stay_id = ?2))
+      AND NOT EXISTS (SELECT 1 FROM debtor_entries e JOIN payments p ON p.id = e.payment_id WHERE p.settlement_id = st.id)`, bid, i.stay_id);
+  for (const x of late) steps.push({ at: x.at, what: `Booking team advance confirmed · ${rs(x.amount)}`, detail: x.via === 'bank' ? 'bank transfer' : 'UPI', tone: 'good',
+    link: { kind: 'receipt', id: x.id, no: x.receipt_no } });
   steps.sort((x, y) => x.at - y.at);
   return { kind: 'invoice' as const, id: i.id, no: i.invoice_no, state: i.checked_out_at ? 'Checked out' : 'In house', guest: `Room ${i.room} · ${i.guest_name}`,
     totalPaise: i.total_paise, stay: `${i.check_in} → ${i.check_out}`, stayId: i.stay_id, by: i.who, steps, links: [] as Link[], checkDay: null as string | null };

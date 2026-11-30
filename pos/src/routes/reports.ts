@@ -1,6 +1,7 @@
 // Reports the POS gives on its own, before it is connected to Bookr: sales by billing name with GST, by payment mode and by
 // item; discounts and complimentary bills; and who owes what, aged, with each account's statement (GET /debtors/:id).
 import { noRentOf, waitingOf } from './shifts';
+import { teamNotReceived } from '../booking-advances';
 import { Hono } from 'hono';
 import { all, one, type DB } from '../../../src/db';
 import { date, fail } from '../../../src/http';
@@ -192,6 +193,8 @@ export async function dailyCheckData(db: DB, b: Business, bid: string, day: stri
   const cancelledReceiptsOfDay = await cancelledReceipts(db, bid, day);
   return {
     day, fy, cancelledReceipts: cancelledReceiptsOfDay,
+    // Checked out with a booking team advance never received (1 Dec 2026): a manager decides.
+    teamNotReceived: await teamNotReceived(db, bid),
     // Djubo money reception marked this day that POS receipts on the room bill cover (28 Nov 2026): not asked about, listed.
     djuboCovered: (await deskAll(db, bid)).filter((r) => r.coveredBy.length && r.deskPaidAt && shiftDayAt(r.deskPaidAt, b.shift_start_hour) === day)
       .map((r) => ({ extRef: r.extRef, guestName: r.guestName, enteredBy: r.enteredBy, deskPaidPaise: r.deskPaidPaise, coveredBy: r.coveredBy })),
