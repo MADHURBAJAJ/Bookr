@@ -11,7 +11,7 @@ import { runWaQueue } from '../waRead';
 import { noteLink } from '../waLink';
 import { PairError, pairByHand, unpair } from '../waPair';
 import { ackSend, checksCounts, checksList, closeCheck, nextSends, noteSmall, postGroupIds, runChecks } from '../waChecks';
-import { addGroup, confirmAgreeing, confirmItem, confirmPair, editGroup, editItem, groupsView, inbox, InboxError, itemFile, rejectItem,
+import { addGroup, addPause, markItems, MARKS, pausesView, removePause, unmarkItem, type AskMark, confirmAgreeing, confirmItem, confirmPair, editGroup, editItem, groupsView, inbox, InboxError, itemFile, rejectItem,
   restoreItem, setPostChecks, TABS, type ItemEdit, type Tab } from '../waInbox';
 import { shiftDayOf } from '../time';
 import { ingestText, TextMeta } from '../wa';
@@ -209,6 +209,40 @@ waInboxRoutes.post(`${B}/pairs`, requireRole('wa.review'), async (c) => {
 
 waInboxRoutes.delete(`${B}/pairs/:id`, requireRole('wa.review'), async (c) => {
   await act(() => unpair(c.env.DB, c.get('businessId'), idParam(c), c.get('user').id));
+  return c.json({ ok: true });
+});
+
+// Don't ask / Ignore (30 Nov 2026): Owner or Accountant of this business. Reason optional for both.
+const markOf = (v: unknown): AskMark => (typeof v === 'string' && (MARKS as readonly string[]).includes(v) ? v as AskMark : fail(400, "Mark is no_ask or ignore."));
+waInboxRoutes.post(`${B}/items/mark`, requireRole('wa.review'), async (c) => {
+  const b = await body(c);
+  const ids = Array.isArray(b.itemIds) ? [...new Set(b.itemIds.filter((x): x is string => typeof x === 'string' && isUuid(x)))] : [];
+  if (!ids.length || ids.length > 200) fail(400, 'Choose up to 200 photos.');
+  const n = await act(() => markItems(c.env.DB, c.get('businessId'), c.get('user').id, ids, markOf(b.mark), optText(b.reason, 'Reason', 200) ?? null));
+  return c.json({ marked: n });
+});
+
+waInboxRoutes.post(`${B}/items/:id/unmark`, requireRole('wa.review'), async (c) => {
+  await act(() => unmarkItem(c.env.DB, c.get('businessId'), c.get('user').id, idParam(c)));
+  return c.json({ ok: true });
+});
+
+waInboxRoutes.get(`${B}/pauses`, requireRole('wa.review'), async (c) => c.json(await pausesView(c.env.DB, c.get('businessId'))));
+
+/** A paused window: fromAt and toAt as "YYYY-MM-DD HH:MM" India time, at most a day long. */
+waInboxRoutes.post(`${B}/pauses`, requireRole('wa.review'), async (c) => {
+  const b = await body(c);
+  const at = (v: unknown, label: string) => {
+    const m = typeof v === 'string' ? /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(v.trim()) : null;
+    return m ? istToMs(+m[1], +m[2], +m[3], +m[4], +m[5]) : fail(400, `${label} must be a date and time.`);
+  };
+  const id = await act(() => addPause(c.env.DB, c.get('businessId'), c.get('user').id,
+    { fromAt: at(b.from, 'From'), toAt: at(b.to, 'To'), mark: markOf(b.mark), reason: optText(b.reason, 'Reason', 200) ?? null }));
+  return c.json({ id }, 201);
+});
+
+waInboxRoutes.delete(`${B}/pauses/:id`, requireRole('wa.review'), async (c) => {
+  await act(() => removePause(c.env.DB, c.get('businessId'), c.get('user').id, idParam(c)));
   return c.json({ ok: true });
 });
 

@@ -10577,11 +10577,12 @@ function waButtons(c, tab) {
   if (tab !== 'pending') {
     const r = [btn('Put back', `data-wa="restore" data-id="${one.id}"`)];
     if (tab === 'duplicate') r.push(btn('Reject', `data-wa="reject" data-id="${one.id}"`));
+    r.push(html`<details class="menu"><summary class="btn plain wa-b" aria-label="More">⋯</summary><div class="menu-pop" style="min-width:200px">${[u, b, x].flatMap((it) => waMarkButtons(it, btn))}</div></details>`);
     return r;
   }
   const open = btn(waOpen.has(c.key) ? 'Close' : 'Open', `data-waopen="${c.key}"`);
-  if (x) return [open, btn('Reject', `data-wa="reject" data-id="${x.id}"`)];
-  const menu = (items) => html`<details class="menu"><summary class="btn plain wa-b" aria-label="More">⋯</summary><div class="menu-pop" style="min-width:200px">${items}</div></details>`;
+  const menu = (items) => html`<details class="menu"><summary class="btn plain wa-b" aria-label="More">⋯</summary><div class="menu-pop" style="min-width:200px">${items}${[u, b, x].flatMap((it) => waMarkButtons(it, btn))}</div></details>`;
+  if (x) return [open, menu([btn('Reject', `data-wa="reject" data-id="${x.id}"`)])];
   if (c.pair) {
     const primary = c.diffPaise > 0 ? btn(`Tip ₹${rs(c.diffPaise)}`, `data-wa="confirm" data-pair="${c.pair.id}" data-tip="1"`, false)
       : c.diffPaise === 0 && !waUnclear(u) && !waUnclear(b) && waSure(c) ? btn('Confirm', `data-wa="confirm" data-pair="${c.pair.id}"`, false) : null;
@@ -10623,10 +10624,66 @@ function waDetail(biz, c, singles) {
     </div></div>`;
 }
 
+// Don't ask / Ignore (approved 30 Nov 2026, mock dont-ask v3): marks on a photo or a paused window, and what Bookr did.
+const waSel = new Set();
+const WA_MARK = { no_ask: "Don't ask", ignore: 'Ignored' };
+const waSpan = (p) => `${timeOf(p.fromAt)}–${timeOf(p.toAt)}`;
+function waMarkChip(it) {
+  if (!it) return '';
+  if (it.mark) return html`<span class="chip mute" title="${it.mark.reason ?? ''}">${WA_MARK[it.mark.mark]} · ${it.mark.by ?? ''}</span>`;
+  if (it.pause) return html`<span class="chip mute">${it.pause.mark === 'ignore' ? 'Ignored' : 'Not asked'} · paused ${waSpan(it.pause)}</span>`;
+  return '';
+}
+/** One line per photo: what Bookr posted about it in the group, the staff reply, the ✅, or that it did not ask. */
+function waBookrLine(its) {
+  const parts = [];
+  for (const it of its) waBookrParts(it, parts);
+  if (!parts.length) parts.push(its.some((it) => it.mark?.mark === 'ignore' || it.pause?.mark === 'ignore') ? 'Nothing posted: ignored' : 'Nothing posted');
+  return html`<div class="tiny wa-bk"><strong>Bookr</strong> ${parts.map((x, i) => html`${i ? ' · ' : ''}${x}`)}</div>`;
+}
+function waBookrParts(it, parts) {
+  const b = it.bookr;
+  for (const m of b?.messages ?? []) {
+    const said = m.status === 'queued' ? html`will post: “${m.text}”` : m.status === 'dropped' ? html`did not post: “${m.text}”` : m.status === 'failed' ? html`could not post: “${m.text}”`
+      : html`${timeOf(m.at)} asked: “${m.text}”`;
+    const reply = m.reply ? html` · Staff replied: “${m.reply.text}”${m.reply.understood ? ' ✅' : ' · not understood, so no ✅'}` : m.status === 'sent' ? ' · no reply yet' : '';
+    parts.push(html`${said}${reply}`);
+  }
+  if (b?.tickedAt) parts.push(html`✅ ${timeOf(b.tickedAt)}`);
+  const why = it.mark ? `marked ${WA_MARK[it.mark.mark]}` : it.pause ? `paused ${waSpan(it.pause)}` : 'not asked yet';
+  for (const n of b?.unasked ?? []) parts.push(html`Not asked (${why}): ${n}`);
+}
+function waMarkButtons(it, btn) {
+  if (!it) return [];
+  const what = it.kind === 'bill' ? ' bill' : it.kind === 'upi' ? ' UPI' : '';
+  if (it.mark) return [btn(`${it.mark.mark === 'ignore' ? 'Stop ignoring' : 'Ask again'}${what}`, `data-wa="unmark" data-id="${it.id}"`)];
+  return [btn(`Don't ask${what}`, `data-wa="no_ask" data-id="${it.id}"`), btn(`Ignore${what}`, `data-wa="ignore" data-id="${it.id}"`)];
+}
+function waPauseBlock(p) {
+  const today = new Date(Date.now() + IST_MS).toISOString().slice(0, 10), yday = addDaysIso(today, -1);
+  const hist = p.history ?? [];
+  const what = (h) => h.action === 'wa.pause.add' || h.action === 'wa.pause.remove'
+    ? `${h.action === 'wa.pause.add' ? 'Paused' : 'Removed pause'} ${h.fromAt ? `${dayLabel(new Date(h.fromAt + IST_MS).toISOString().slice(0, 10))} ${waSpan(h)}` : ''} · ${WA_MARK[h.mark] ?? ''}`
+    : `${h.action === 'wa.ask_unmark' ? `Took off ${WA_MARK[h.mark] ?? ''}` : WA_MARK[h.mark] ?? ''} · ${h.photo ? `${h.photo.kind ?? 'photo'}${h.photo.amountPaise != null ? ` ₹${rs(h.photo.amountPaise)}` : ''} ${timeOf(h.photo.sentAt)}` : 'photo'}`;
+  return html`<details class="card wa-pause" ${p.pauses.length ? 'open' : ''}><summary><strong>Pause questions for a time</strong>${p.pauses.length ? html` <span class="chip mute">${p.pauses.length} paused</span>` : ''}</summary>
+    <form class="form-row" data-wapause style="gap:8px;align-items:flex-end;margin-top:8px">
+      <div class="field" style="flex:0 1 150px"><label>Day</label><select name="day"><option value="${today}">Today, ${dayLabel(today)}</option><option value="${yday}">Yesterday, ${dayLabel(yday)}</option></select></div>
+      <div class="field" style="flex:0 1 110px"><label>From</label><input type="time" name="from" required></div>
+      <div class="field" style="flex:0 1 110px"><label>To</label><input type="time" name="to" required></div>
+      <div class="field" style="flex:0 1 150px"><label>For photos in it</label><select name="mark"><option value="no_ask">Don't ask</option><option value="ignore">Ignore</option></select></div>
+      <div class="field" style="flex:1 1 180px"><label>Reason (optional)</label><input name="reason" maxlength="200"></div>
+      <button class="btn wa-b" type="submit">Pause</button><span class="form-msg"></span></form>
+    <div class="tiny">Applies to everything posted in that window, now and if posted late. Don't ask: no question or reminder, ✅ still goes. Ignore: nothing posted, not matched.</div>
+    ${p.pauses.map((x) => html`<div class="pc-ln"><span>${dayLabel(new Date(x.fromAt + IST_MS).toISOString().slice(0, 10))} ${waSpan(x)} · ${WA_MARK[x.mark]} · ${x.photos} photo${x.photos === 1 ? '' : 's'} · ${x.by ?? ''}, ${timeOf(x.at)}${x.reason ? ` · ${x.reason}` : ''}</span>
+      <button type="button" class="btn plain wa-b" data-waunpause="${x.id}">Remove</button></div>`)}
+    ${hist.length ? html`<details style="margin-top:6px"><summary class="tiny">History</summary>${hist.map((h) => html`<div class="pc-ln tiny"><span>${when(h.at)}</span><span>${h.by ?? ''}</span><span>${what(h)}</span><span>${h.reason ?? ''}</span></div>`)}</details>` : ''}
+  </details>`;
+}
+
 async function whatsappView(biz, query) {
   const q = new URLSearchParams(query ?? '');
   const tab = WA_TABS.some(([k]) => k === q.get('tab')) ? q.get('tab') : 'pending';
-  const d = await api('GET', `/businesses/${biz.id}/wa/inbox?tab=${tab}`);
+  const [d, pz] = await Promise.all([api('GET', `/businesses/${biz.id}/wa/inbox?tab=${tab}`), api('GET', `/businesses/${biz.id}/wa/pauses`)]);
   const l = d.listener;
   // The PC is on but WhatsApp unlinked it (phase 5): the heartbeat still comes, so say so rather than "on".
   const unlinked = !l.never && !l.offline && ['not_linked', 'logged_out'].includes(l.state);
@@ -10641,14 +10698,17 @@ async function whatsappView(biz, query) {
   const singles = d.shifts.flatMap((s) => s.cards).filter((c) => !c.pair && !c.other).map((c) => c.upi ?? c.bill);
   const card = (c) => {
     const { chip, by } = waLines(c, tab);
+    const its = [c.upi, c.bill, c.other].filter(Boolean);
     const bill = c.bill?.billNo ?? (c.upi?.caption && /^\d{3,}$/.test(c.upi.caption.trim()) ? c.upi.caption.trim() : null);
     return html`<div class="wa-row ${tab === 'pending' && c.pair && c.diffPaise !== 0 ? 'warn' : ''}" data-wacard="${c.key}">
       <div class="wa-main">
         <div class="wa-ths">${c.other ? waThumb(biz, c.other, 'Photo') : html`${waThumb(biz, c.upi, 'UPI photo')}${waThumb(biz, c.bill, 'Bill')}`}</div>
         <div style="flex:1;min-width:0">
-          <div class="wa-l1"><span class="mono"><strong>${bill ?? (c.upi ? 'UPI' : '—')}</strong></span> ${chip}${by}
+          <div class="wa-l1">${its.map((it) => html`<input type="checkbox" class="wa-sel" data-wasel="${it.id}" aria-label="Select ${it.kind ?? 'photo'}" ${waSel.has(it.id) ? 'checked' : ''}>`)}
+            <span class="mono"><strong>${bill ?? (c.upi ? 'UPI' : '—')}</strong></span> ${chip}${by}${its.map(waMarkChip)}
             ${c.pair && tab === 'pending' ? html`<span class="tiny wa-conf" title="How sure Bookr is that these two go together (0-100)">${c.pair.confidence}</span>` : ''}</div>
           <div class="tiny wa-l2">${waFigures(c)}</div>
+          ${waBookrLine(its)}
         </div>
         <div class="wa-btns">${waButtons(c, tab)}</div>
       </div>
@@ -10667,6 +10727,11 @@ async function whatsappView(biz, query) {
     ${banner}
     <div class="wa-tabs">${WA_TABS.map(([k, w]) => html`<a class="btn plain wa-b ${k === tab ? 'on' : ''}" href="#/b/${biz.id}/whatsapp${k === 'pending' ? '' : `?tab=${k}`}">${w} ${d.counts[k]}</a>`)}
       <a class="tiny" style="margin-left:auto" href="#/b/${biz.id}/wagroups">Groups</a></div>
+    ${waPauseBlock(pz)}
+    <div class="wa-selbar card" id="waselbar" ${waSel.size ? '' : 'hidden'}><strong id="waseln">${waSel.size} selected</strong>
+      <input id="wareason" placeholder="Reason (optional)" maxlength="200" style="flex:1 1 160px;min-width:0">
+      <button type="button" class="btn wa-b" data-wamark="no_ask">Don't ask</button><button type="button" class="btn plain wa-b" data-wamark="ignore">Ignore</button>
+      <button type="button" class="btn plain wa-b" data-waclear>Clear</button></div>
     <div id="wamsg"></div>
     ${d.shifts.length ? d.shifts.map(shiftBlock) : html`<section class="card"><div class="note">${tab === 'pending' ? 'Nothing to check.' : 'None.'}</div></section>`}
     ${tab === 'pending' && d.shifts.length ? html`<div class="tiny">⋯ = Confirm another way, Unpair, Reject. The grey number is how sure Bookr is that the two go together (0–100). Confirming books nothing yet: Reconcile will offer it.</div>` : ''}`));
@@ -10687,6 +10752,8 @@ async function whatsappView(biz, query) {
     if (a === 'unpair') return run(b, () => api('DELETE', `${W}/pairs/${pair}`));
     if (a === 'reject') return run(b, () => api('POST', `${W}/items/${id}/reject`));
     if (a === 'restore') return run(b, () => api('POST', `${W}/items/${id}/restore`));
+    if (a === 'no_ask' || a === 'ignore') return run(b, () => api('POST', `${W}/items/mark`, { itemIds: [id], mark: a }));
+    if (a === 'unmark') return run(b, () => api('POST', `${W}/items/${id}/unmark`));
     if (a === 'cash') return run(b, () => api('POST', `${W}/items/${id}/confirm`, { paidAs: 'cash' }));
     if (a === 'alone') return run(b, () => api('POST', `${W}/items/${id}/confirm`, {}));
     if (a === 'pair') {
@@ -10695,6 +10762,24 @@ async function whatsappView(biz, query) {
       return run(b, async () => { await api('POST', `${W}/pairs`, { upiItemId: upi, billItemId: bill }); waOpen.clear(); });
     }
   }));
+  const bar = app.querySelector('#waselbar');
+  app.querySelectorAll('[data-wasel]').forEach((cb) => cb.addEventListener('change', () => {
+    if (cb.checked) waSel.add(cb.dataset.wasel); else waSel.delete(cb.dataset.wasel);
+    bar.hidden = !waSel.size; app.querySelector('#waseln').textContent = `${waSel.size} selected`;
+  }));
+  app.querySelector('[data-waclear]')?.addEventListener('click', () => { waSel.clear(); again(); });
+  app.querySelectorAll('[data-wamark]').forEach((b) => b.addEventListener('click', () => run(b, async () => {
+    await api('POST', `${W}/items/mark`, { itemIds: [...waSel], mark: b.dataset.wamark, reason: app.querySelector('#wareason').value });
+    waSel.clear();
+  })));
+  const pf = app.querySelector('[data-wapause]');
+  if (pf) onSubmit(pf, async (x) => {
+    // A window past midnight ends the next day.
+    const end = x.to <= x.from ? addDaysIso(x.day, 1) : x.day;
+    await api('POST', `${W}/pauses`, { from: `${x.day} ${x.from}`, to: `${end} ${x.to}`, mark: x.mark, reason: x.reason });
+    await again();
+  });
+  app.querySelectorAll('[data-waunpause]').forEach((b) => b.addEventListener('click', () => run(b, () => api('DELETE', `${W}/pauses/${b.dataset.waunpause}`))));
   app.querySelectorAll('[data-waedit]').forEach((f) => onSubmit(f, async (x) => {
     await api('PATCH', `${W}/items/${f.dataset.waedit}`, { kind: x.kind, amount: x.amount, ...('utr' in x ? { utr: x.utr } : {}), ...('billNo' in x ? { billNo: x.billNo } : {}), paidAt: x.paidAt });
     await again();
@@ -10735,7 +10820,8 @@ async function payChecksView(biz, dayArg) {
     ${pcOpen.has(key) ? html`<div class="more">${items.map(photo)}${msg ? html`<span class="tiny">Sent: “${msg}”</span>` : ''}</div>` : ''}
     <div class="form-msg"></div></div>`;
   const one = (c, main = 'Done') => tile({ key: c.id, no: c.billNo ?? (c.kind === 'which' || c.kind === 'photo' ? '' : 'Receipt'), ids: [c.id], main, items: c.itemId ? [c.itemId] : [], msg: c.message,
-    chips: html`${chip(c)}${c.state === 'answered' ? html`<span class="chip ok">Replied</span>` : ''}${c.flag ? html`<span class="chip info">For owner</span>` : ''}`,
+    chips: html`${chip(c)}${c.state === 'answered' ? html`<span class="chip ok">Replied</span>` : ''}${c.flag ? html`<span class="chip info">For owner</span>` : ''}${c.mark
+      ? html`<span class="chip mute">${c.mark.pausedFrom != null ? `${c.mark.mark === 'ignore' ? 'Ignored' : 'Not asked'} · paused ${timeOf(c.mark.pausedFrom)}–${timeOf(c.mark.pausedTo)}` : `${c.mark.mark === 'ignore' ? 'Ignored' : "Don't ask"} · ${c.mark.by ?? ''}`}</span>` : ''}`,
     line: html`${c.note}${when2(c) ? ` · ${when2(c)}` : ''}${c.answer ? html`<div>“${c.answerText ?? ''}” → ${c.answer}</div>` : ''}` });
   const inPos = (c) => c.kind !== 'which' && c.kind !== 'photo';
   const waiting = C.filter((c) => c.state === 'open' && inPos(c) && c.kind !== 'summary');

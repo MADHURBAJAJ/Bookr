@@ -9,7 +9,7 @@
 
 import { all, newId, now, one, stmt, type DB } from './db';
 import type { Env } from './types';
-import { contextBills, loadProof, loadShiftBills, matchProof, shiftWindow, type Issue, type ProofBill, type ProofItem, type ProofRow } from './posProof';
+import { contextBills, loadProof, loadShiftBills, MARK_SQL, matchProof, shiftWindow, type Issue, type ProofBill, type ProofItem, type ProofRow } from './posProof';
 import { addDays, istDay, istToMs, shiftDayOf } from './time';
 import { RECEIPT_NO, readCaption } from './waCaption';
 
@@ -422,6 +422,10 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
     if (r.status === 'matched' || coveredBy.has(r.key)) fine.push(`amount:${r.key}:upi`, `amount:${r.key}:card`, `amount:${r.key}:cash`, `mode:${r.key}`, `missing:${r.key}:upi`, `missing:${r.key}:card`);
     for (const e of r.proof) fine.push(`which:${e.itemId}`, `photo:${e.itemId}`);
   }
+  // Don't ask (30 Nov 2026): no question or reminder about a marked photo, whether the check is on it or quotes it.
+  // The check is still made and listed, and the ✅ still goes.
+  const quiet = new Set(items.filter((i) => i.noAsk).flatMap((i) => [i.id, i.messageId]));
+  if (quiet.size) for (const c of checks) if (c.ask && ((c.itemId && quiet.has(c.itemId)) || (c.ask.quote && quiet.has(c.ask.quote)))) delete c.ask;
   return { reacts: [...reacts].map(([messageId, groupId]) => ({ messageId, groupId })), checks, fine };
 }
 
@@ -447,10 +451,10 @@ async function shiftItems(db: DB, bid: string, from: number, to: number, billNos
   const { items, pairs } = await loadProof(db, bid, from, to, billNos);
   const extra = await all<{ id: string; group_id: string; utr: string | null; read_status: string; legible: string | null; pay: string | null; card: string | null;
     kind: ProofItem['kind']; amount_paise: number | null; bill_no: string | null; card_approval: string | null; caption: string | null; sent_at: number; doc_at: number | null;
-    wa_message_id: string; reply_to_id: string | null; sender: string | null; status: string }>(db,
+    wa_message_id: string; reply_to_id: string | null; sender: string | null; status: string; mark: string | null }>(db,
     `SELECT i.id, i.group_id, i.utr, i.read_status, json_extract(i.extracted_json, '$.reading.legible') AS legible,
        json_extract(i.extracted_json, '$.reading.upi.status') AS pay, json_extract(i.extracted_json, '$.reading.card.status') AS card,
-       i.kind, i.amount_paise, i.bill_no, i.card_approval, i.caption, i.sent_at, i.doc_at, i.wa_message_id, i.reply_to_id, coalesce(i.sender_name, i.sender_number) AS sender, i.status
+       i.kind, i.amount_paise, i.bill_no, i.card_approval, i.caption, i.sent_at, i.doc_at, i.wa_message_id, i.reply_to_id, coalesce(i.sender_name, i.sender_number) AS sender, i.status, ${MARK_SQL} AS mark
      FROM wa_items i JOIN wa_groups g ON g.id = i.group_id
      WHERE i.business_id = ? AND g.pos_proof = 1 AND g.post_checks = 1 AND i.sent_at BETWEEN ? AND ?
        AND (i.kind IS NULL OR i.kind NOT IN ('bill_register', 'expense_list', 'cash_summary'))`, bid, from - 6 * 60 * MIN, to + 6 * 60 * MIN);
@@ -461,12 +465,12 @@ async function shiftItems(db: DB, bid: string, from: number, to: number, billNos
   });
   // Photos loadProof leaves out: a failed payment (set aside when read) and photos that could not be read.
   for (const r of extra) {
-    if (out.some((i) => i.id === r.id)) continue;
+    if (out.some((i) => i.id === r.id) || r.mark === 'ignore') continue;
     const failedPay = r.read_status === 'read' && r.status === 'rejected' && (r.pay === 'failed' || r.card === 'declined');
     if (r.read_status !== 'failed' && !failedPay) continue;
     out.push({ id: r.id, kind: r.kind, amountPaise: r.amount_paise, billNo: r.bill_no, cardApproval: r.card_approval, caption: r.caption, sentAt: r.sent_at,
       docAt: r.doc_at, messageId: r.wa_message_id, replyTo: r.reply_to_id, sender: r.sender, groupId: r.group_id, utr: r.utr, readFailed: r.read_status === 'failed',
-      legible: r.legible, payStatus: failedPay ? (r.kind === 'card' ? 'declined' : 'failed') : null, senderName: r.sender });
+      legible: r.legible, payStatus: failedPay ? (r.kind === 'card' ? 'declined' : 'failed') : null, senderName: r.sender, ...(r.mark === 'no_ask' ? { noAsk: true } : {}) });
   }
   return { items: out, pairs };
 }
@@ -660,16 +664,20 @@ export async function postGroupIds(db: DB): Promise<string[]> {
 export async function checksList(db: DB, bid: string, day: string) {
   const rows = await all<{ id: string; scenario: number; topic: string; bill_no: string | null; note: string; flag: number; state: string; diff_paise: number | null; asked_at: number | null; reminded_at: number | null;
     answer_text: string | null; answer_json: string | null; answer_by: string | null; answered_at: number | null; closed_at: number | null; closed_by_name: string | null; created_at: number;
-    text: string | null; item_id: string | null; sender: string | null; sent_at: number | null }>(db,
+    text: string | null; item_id: string | null; sender: string | null; sent_at: number | null; mark: string | null; mark_by: string | null; pause_from: number | null; pause_to: number | null }>(db,
     `SELECT c.id, c.scenario, c.topic, c.bill_no, c.note, c.flag, c.state, c.diff_paise, c.asked_at, c.reminded_at, c.answer_text, c.answer_json, c.answer_by, c.answered_at, c.closed_at,
        u.name AS closed_by_name, c.created_at, c.item_id, coalesce(i.sender_name, i.sender_number) AS sender, i.sent_at,
+       CASE WHEN i.id IS NULL THEN NULL ELSE ${MARK_SQL} END AS mark, mu.name AS mark_by,
+       CASE WHEN i.ask_mark IS NULL THEN (SELECT p.from_at FROM wa_pauses p WHERE p.business_id = i.business_id AND p.removed_at IS NULL AND i.sent_at >= p.from_at AND i.sent_at < p.to_at ORDER BY p.mark = 'ignore' DESC, p.created_at DESC LIMIT 1) END AS pause_from,
+       CASE WHEN i.ask_mark IS NULL THEN (SELECT p.to_at FROM wa_pauses p WHERE p.business_id = i.business_id AND p.removed_at IS NULL AND i.sent_at >= p.from_at AND i.sent_at < p.to_at ORDER BY p.mark = 'ignore' DESC, p.created_at DESC LIMIT 1) END AS pause_to,
        (SELECT o.text FROM wa_outbox o WHERE o.check_id = c.id AND o.kind = 'message' ORDER BY o.created_at LIMIT 1) AS text
-     FROM wa_checks c LEFT JOIN wa_items i ON i.id = c.item_id LEFT JOIN users u ON u.id = c.closed_by
+     FROM wa_checks c LEFT JOIN wa_items i ON i.id = c.item_id LEFT JOIN users u ON u.id = c.closed_by LEFT JOIN users mu ON mu.id = i.ask_mark_by
      WHERE c.business_id = ? AND c.shift_day = ? ORDER BY c.state = 'closed', c.flag DESC, c.created_at`, bid, day);
   return rows.map((r) => ({ id: r.id, scenario: r.scenario, kind: r.topic.split(':')[0], billNo: r.bill_no, note: r.note, flag: !!r.flag, state: r.state, diffPaise: r.diff_paise,
     askedAt: r.asked_at, remindedAt: r.reminded_at, itemId: r.item_id, sender: r.sender, sentAt: r.sent_at,
     message: r.text?.replace(POSTER, '@') ?? null, answer: r.answer_json ? answerLine(JSON.parse(r.answer_json) as Answer, r.answer_by) : null, answerText: r.answer_text,
-    answeredAt: r.answered_at, closedAt: r.closed_at, closedBy: r.closed_by_name, createdAt: r.created_at }));
+    answeredAt: r.answered_at, closedAt: r.closed_at, closedBy: r.closed_by_name, createdAt: r.created_at,
+    mark: r.mark ? { mark: r.mark, by: r.mark_by, pausedFrom: r.pause_from, pausedTo: r.pause_to } : null }));
 }
 
 /** The figures at the top of the list: photos ticked in the shift, and paid bills that need no proof (room, credit, cash...). */
