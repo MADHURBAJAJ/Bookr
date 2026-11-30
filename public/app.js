@@ -255,7 +255,7 @@ const NAV = [
   // Payment checks (approved 29 Nov 2026): what Bookr ticked and asked in the Guest payment group, for the accountant.
   { key: 'paychecks', label: 'Payment checks', needs: 'wa.review', group: 'Daily work', when: (b) => !b.cashBooks },
   // Payment proof (approved 30 Nov 2026): staff tick the UPI bills and receipts one payment covers and add its screenshot.
-  { key: 'proof', label: 'Payment proof', needs: 'proof.add', group: 'Daily work', when: (b) => !b.cashBooks },
+  { key: 'proof', label: 'Payment proof', needs: 'proof.review', group: 'Daily work', when: (b) => !b.cashBooks },
   // Restaurant POS (approved 14 Nov 2026): its bills, receipts and shift closes, and Connect POS.
   { key: 'pos', label: 'POS', needs: 'sales.view', group: 'Daily work', when: (b) => !b.cashBooks },
   { key: 'reports', label: 'Reports', needs: 'reports.view', group: 'Books', screens: ['reports', 'funds', 'pending', 'statement', 'bills'] },
@@ -10812,7 +10812,7 @@ async function proofView(biz) {
   const base = `/businesses/${biz.id}/proof`;
   const [d, found] = await Promise.all([api('GET', base), st.q.trim().length >= 2 ? api('GET', `${base}/search?q=${encodeURIComponent(st.q.trim())}`) : null]);
   const R = (p) => `₹${rs(p)}`;
-  const tkey = (i) => `${i.kind === 'bill' ? 'b' : 'r'}:${i.key}`;
+  const tkey = (i) => `${i.kind === 'bill' ? 'b' : 'r'}:${i.id}`;
   // Ticks stay only for what is still in the list.
   const listed = new Map([...d.waiting, ...(found?.groups ?? []).flatMap((g) => g.items)].map((i) => [tkey(i), i]));
   for (const k of [...st.ticks.keys()]) if (!listed.has(k)) st.ticks.delete(k);
@@ -10832,7 +10832,7 @@ async function proofView(biz) {
     const chip = u.status === 'explained' ? html`<span class="chip info">${PROOF_REASON_LABEL[u.reason] ?? u.reason}</span>`
       : dir === 'none' ? html`<span class="chip bad">Check</span>` : html`<span class="chip ${dir === 'more' ? 'wait' : 'bad'}">Paid ${R(Math.abs(u.diffPaise))} ${dir}</span>`;
     const btns = u.status === 'needs' ? PROOF_REASONS[dir].map(([k, t]) => html`<button type="button" class="btn plain wa-b" data-pfwhy="${u.id}" data-why="${k}">${t}</button>`) : [];
-    const close = d.me.reviewer ? html`<button type="button" class="btn wa-b" data-pfclose="${u.id}">Close</button>` : '';
+    const close = html`<button type="button" class="btn wa-b" data-pfclose="${u.id}">Close</button>`;
     return upTile(u, { chips: chip, more: html`<div class="more">${btns}${close}</div>` });
   };
   const doneChip = (u) => (u.status === 'matched' ? html`<span class="chip ok">Matched</span>`
@@ -10844,18 +10844,21 @@ async function proofView(biz) {
   if (found) {
     body = found.groups.length ? found.groups.map((g) => html`<div class="pc-h">${g.name}${g.phone ? html` <span class="tiny">${g.phone}</span>` : ''}</div>
       ${g.items.length ? g.items.map(itemRow) : html`<div class="tiny">Nothing to add proof for.</div>`}
-      ${g.owe.map((o) => html`<div class="pc-ln pf-owe"><span class="mono">${o.billNo}</span><span>${o.mode === 'room' ? 'Room' : 'Credit'} · ${dayLabel(o.shiftDay)}</span><span class="a">${R(o.amountPaise)}</span></div>`)}
+      ${g.owe.map((o) => html`<div class="pc-ln pf-owe"><span class="mono">${o.no}</span><span>${o.mode === 'room' ? 'Room' : 'Credit'} · ${dayLabel(o.shiftDay)}</span><span class="a">${R(o.amountPaise)}</span></div>`)}
       ${g.owe.length ? html`<div class="tiny">Grey: on credit or room, no proof. Its payment comes on a POS receipt.</div>` : ''}`)
       : html`<div class="tiny" style="padding:12px 0">Nothing found in the last 7 days. Money that is not in the list needs a receipt in the POS first.</div>`;
   } else if (st.tab === 'waiting') {
     body = html`${d.waiting.length ? d.waiting.map(itemRow) : html`<div class="tiny" style="padding:12px 0">Nothing waiting this shift.</div>`}
-      ${d.reading.length ? html`<div class="pc-h">Reading <span class="chip">${d.reading.length}</span></div>${d.reading.map((u) => upTile(u, { chips: html`<span class="chip mute">Reading…</span>` }))}` : ''}`;
+      ${d.reading.length ? html`<div class="pc-h">Reading <span class="chip">${d.reading.length}</span></div>${d.reading.map((u) => upTile(u, { chips: html`<span class="chip mute">Reading…</span>` }))}` : ''}
+      ${d.advances?.length ? html`<div class="pc-h">Booking advances (Staff app) <span class="chip">${d.advances.length}</span></div>${d.advances.map((a) => html`<div class="pc-t">
+        <div class="r1"><span class="mono">${a.bookingNo}</span><span class="chip ${a.status === 'confirmed' ? 'ok' : a.status === 'waiting' || a.status === 'reading' ? 'mute' : 'wait'}">${{ waiting: 'Waiting', reading: 'Reading…', pending: 'Djubo to correct', needs: 'Check', confirmed: `Confirmed · ${a.mode === 'bank' ? 'bank' : 'UPI'}` }[a.status]}</span><span class="sp"><strong>${R(a.amountPaise)}</strong></span></div>
+        <div class="r2">${[a.guestName, a.stayFrom && a.stayTo ? `stay ${a.stayFrom} to ${a.stayTo}` : '', a.note].filter(Boolean).join(' · ')}</div></div>`)}` : ''}`;
   } else if (st.tab === 'needs') {
     body = d.needs.length ? d.needs.map(needTile) : html`<div class="tiny" style="padding:12px 0">Nothing needs you.</div>`;
   } else {
     body = d.done.length ? d.done.map((u) => upTile(u, { chips: doneChip(u) })) : html`<div class="tiny" style="padding:12px 0">Nothing done yet this shift.</div>`;
   }
-  render(shell(biz, 'proof', 'Payment proof', d.me.posName ? `Your receipts from the POS (${d.me.posName}).` : `${dayLabel(d.shiftDay)} shift. Tick what one payment is for, then add its screenshot. Cash needs no proof.`, html`
+  render(shell(biz, 'proof', 'Payment proof', `${dayLabel(d.shiftDay)} shift. Tick what one payment is for, then add its screenshot. Cash needs no proof.`, html`
     <section class="card pf-top" style="gap:8px">
       <input type="search" id="pfq" placeholder="Name, phone, room, bill or receipt no." value="${st.q}" autocomplete="off">
       ${found ? '' : html`<div class="seg" role="tablist">${tabs.map(([k, t, n]) => html`<button type="button" role="tab" class="${st.tab === k ? 'on' : ''}" data-pftab="${k}">${t}${n ? ` ${n}` : ''}</button>`)}</div>`}
@@ -13322,7 +13325,7 @@ async function routeInner() {
       if (screen === 'paychecks') return biz.actions.includes('wa.review') && !biz.cashBooks ? payChecksView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'wagroups') return biz.actions.includes('wa.review') ? waGroupsView(biz) : go(home(biz));
       if (screen === 'pos') return posView(biz, query);
-      if (screen === 'proof') return biz.actions.includes('proof.add') && !biz.cashBooks ? proofView(biz) : go(home(biz));
+      if (screen === 'proof') return biz.actions.includes('proof.review') && !biz.cashBooks ? proofView(biz) : go(home(biz));
       if (item?.phase) return laterView(biz, screen);
       if (!biz.actions.includes('reports.view')) return go(home(biz));
       return dashboardView(biz);

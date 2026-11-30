@@ -13,6 +13,7 @@ import { fail, isUuid } from '../http';
 import { IST_OFFSET_MS, shiftDayOf } from '../time';
 import { addGroup, editGroup, groupsView, InboxError } from '../waInbox';
 import { askLink, LinkError, linkView } from '../waLink';
+import { recheckAdvance } from '../proof';
 import { contextBills, loadProof, loadShiftBills, matchProof, shiftWindow, type PosMode, type ProofBill } from '../posProof';
 
 export const posRoutes = new Hono<AppEnv>();
@@ -120,22 +121,30 @@ async function file(db: DB, bid: string, id: string, kind: string, body: Obj): P
     }
     if (k !== 'receipt' && k !== 'advance') throw new Bad('kind must be receipt or advance.');
     const acc = obj(body.account, 'account');
+    // 30 Nov 2026: the receipt the POS issues once Bookr confirmed a Djubo booking advance.
+    const advanceId = str(body, 'advanceId', true);
     const pays = body.payments;
     if (!Array.isArray(pays) || !pays.length) throw new Bad('payments are missing.');
     const out = [];
     for (const raw of pays) {
       const p = obj(raw, 'payment');
       const mode = str(p, 'mode')!;
-      if (!['cash', 'upi', 'card'].includes(mode)) throw new Bad('A receipt is paid by cash, UPI or card.');
+      if (!['cash', 'upi', 'card', 'bank'].includes(mode)) throw new Bad('A receipt is paid by cash, UPI, card or bank transfer.');
       const amount = int(p, 'amountPaise')!;
       if (amount <= 0) throw new Bad('A payment amount is not above zero.');
       // 30 Nov 2026: the guest's phone (on the payment or the account), and a receipt the POS issued by itself for a
       // Djubo advance (source "djubo", takenBy the booking person) for the proof app.
       out.push(stmt(db, `INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise, payment_total_paise, account_id,
-          pay_account, card_approval, card_last4, debtor_name, debtor_phone, source, taken_by, paid_at, shift_day) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          pay_account, card_approval, card_last4, debtor_name, debtor_phone, source, taken_by, advance_id, utr, paid_at, shift_day)
+          VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         newId(), bid, id, str(p, 'paymentId'), k, mode, amount, amount, await bookrAccount(db, bid, str(p, 'bookrAccountId', true)), str(p, 'payAccountName', true),
         str(p, 'cardApproval', true), str(p, 'cardLast4', true), str(acc, 'name'), phoneOf(str(p, 'debtorPhone', true) ?? str(acc, 'phone', true)),
-        str(body, 'source', true), str(body, 'takenBy', true), at, shiftDayOf(at)));
+        str(body, 'source', true), str(body, 'takenBy', true), advanceId, str(p, 'utr', true), at, shiftDayOf(at)));
+    }
+    // The receipt for a booking advance Bookr confirmed: it leaves the confirmed list the POS asks for.
+    if (advanceId) {
+      out.push(stmt(db, `UPDATE pos_booking_advances SET receipt_payment_id = ?, receipt_no = ?, receipt_at = ? WHERE business_id = ? AND advance_id = ?`,
+        str(obj(pays[0], 'payment'), 'paymentId'), str(body, 'receiptNo', true), at, bid, advanceId));
     }
     return out;
   }
@@ -206,6 +215,39 @@ export const phoneOf = (v: string | null | undefined) => {
   return d.length >= 10 ? d.slice(-10) : d.length >= 6 ? d : null;
 };
 
+/** Files one booking_advance message: the advance as the POS now has it, and the message itself. A changed amount is
+ *  checked again against the screenshot already added (see src/proof.ts). */
+async function fileAdvance(db: DB, bid: string, id: string, body: Obj | null, t: number): Promise<{ ok: true } | { ok: false; error: string }> {
+  const keep = (outcome: 'stored' | 'rejected', advanceId: string | null, note: string | null) => stmt(db,
+    'INSERT INTO pos_advance_messages (id, business_id, advance_id, body, outcome, note, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    id, bid, advanceId, JSON.stringify(body ?? {}), outcome, note, t);
+  try {
+    if (!body) throw new Bad('body is missing.');
+    const advanceId = str(body, 'advanceId')!;
+    const amount = int(body, 'amountPaise')!;
+    const cancelled = body.cancelled === true || amount <= 0;
+    if (amount < 0) throw new Bad('amountPaise is below zero.');
+    const day = (k: string) => { const v = str(body, k, true); if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Bad(`${k} must be a date.`); return v; };
+    const row = [str(body, 'bookingNo'), str(body, 'guestName'), phoneOf(str(body, 'guestPhone', true)), str(body, 'room', true), day('stayFrom'), day('stayTo'),
+      amount, str(body, 'takenBy'), phoneOf(str(body, 'takenByPhone', true)), int(body, 'enteredAt'), cancelled ? 1 : 0, id, t];
+    await db.batch([
+      keep('stored', advanceId, null),
+      stmt(db, `INSERT INTO pos_booking_advances (business_id, advance_id, booking_no, guest_name, guest_phone, room, stay_from, stay_to, amount_paise, taken_by,
+          taken_by_phone, entered_at, cancelled, message_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (business_id, advance_id) DO UPDATE SET booking_no = excluded.booking_no, guest_name = excluded.guest_name, guest_phone = excluded.guest_phone,
+          room = excluded.room, stay_from = excluded.stay_from, stay_to = excluded.stay_to, amount_paise = excluded.amount_paise, taken_by = excluded.taken_by,
+          taken_by_phone = excluded.taken_by_phone, entered_at = excluded.entered_at, cancelled = excluded.cancelled, message_id = excluded.message_id,
+          updated_at = excluded.updated_at`, bid, advanceId, ...row),
+    ]);
+    await recheckAdvance(db, bid, advanceId);
+    return { ok: true };
+  } catch (e) {
+    if (!(e instanceof Bad)) throw e;
+    await keep('rejected', null, e.message).run();
+    return { ok: false, error: e.message };
+  }
+}
+
 posRoutes.post('/pos/messages', async (c) => {
   const auth = c.req.header('Authorization') ?? '';
   const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
@@ -223,11 +265,17 @@ posRoutes.post('/pos/messages', async (c) => {
     const m = raw && typeof raw === 'object' ? (raw as Obj) : {};
     const id = typeof m.id === 'string' && isUuid(m.id) ? m.id : null;
     if (!id) { results.push({ id: String(m.id ?? ''), result: 'rejected', error: 'Message id must be a UUID.' }); continue; }
-    const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_event_messages WHERE id = ?', id, id);
+    const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_event_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_advance_messages WHERE id = ?', id, id, id);
     if (have) { results.push({ id, result: have.business_id === bid ? 'duplicate' : 'rejected', ...(have.business_id === bid ? {} : { error: 'Message id already used.' }) }); continue; }
     const kind = typeof m.kind === 'string' ? m.kind : '';
     const body = m.body && typeof m.body === 'object' ? (m.body as Obj) : null;
     const t = now();
+    // A Djubo booking advance (30 Nov 2026): kept in pos_advance_messages and pos_booking_advances.
+    if (kind === 'booking_advance') {
+      const r = await fileAdvance(db, bid, id, body, t);
+      results.push(r.ok ? { id, result: 'stored' } : { id, result: 'rejected', error: r.error });
+      continue;
+    }
     // bill_open and bill_changed (29 Nov 2026) are kept in pos_event_messages; everything else in pos_messages.
     const event = kind === 'bill_open' || kind === 'bill_changed';
     const save = (outcome: 'stored' | 'rejected', note: string | null) => stmt(db,

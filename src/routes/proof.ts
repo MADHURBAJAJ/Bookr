@@ -1,164 +1,159 @@
 import { Hono, type Context } from 'hono';
 import type { AppEnv } from '../types';
 import { requireRole } from '../auth';
-import { newId, now, one, stmt, type DB } from '../db';
+import { one } from '../db';
+import { sha256 } from '../crypto';
 import { body, fail, isUuid, text } from '../http';
-import { can } from '../permissions';
-import { MAX_UPLOAD_BYTES, serveStored, sniffImage, storageKey } from '../files';
-import { addDays, shiftDayOf } from '../time';
-import { forViewer, openItems, posNames, REASONS, runProofQueue, search, SEARCH_DAYS, uploadsOf, type Reason } from '../proof';
+import { MAX_UPLOAD_BYTES, serveStored, sniffImage } from '../files';
+import { now, stmt } from '../db';
+import { shiftDayOf } from '../time';
+import { addUpload, advancesView, confirmedAdvances, deskView, giveReason, parseItems, ProofError, runProofQueue, search, type Adder } from '../proof';
 
 /**
- * The payment proof app (30 Nov 2026; see src/proof.ts). Staff (proof.add) see this shift's UPI bills and receipts
- * still without proof, tick what one payment covers and add its screenshot; the Owner and Accountant (proof.review)
- * also close what staff explained.
- * - GET  /businesses/:id/proof                         { shiftDay, waiting, reading, needs, done, me }
- * - GET  /businesses/:id/proof/search?q=               { groups: [{ name, phone, items, owe }] }
- * - POST /businesses/:id/proof/uploads?items=b:<billId>,r:<paymentId>&how=camera|upload   raw JPEG/PNG/PDF body
- * - GET  /businesses/:id/proof/uploads/:uploadId/file
- * - POST /businesses/:id/proof/uploads/:uploadId/reason { reason: tip|other_receipt|discount|part_cash|wrong, note? }
- * - POST /businesses/:id/proof/uploads/:uploadId/close  { note? }   proof.review
+ * Payment proof (30 Nov 2026; see src/proof.ts). The screens are in the XOXO Staff app; the POS server calls the
+ * /pos/staff-proof routes with its key and says who is using it (staff = POS user name, staffPhone = their mobile), as
+ * query values. The Owner and Accountant (proof.review) see the same in Bookr and close what staff explained.
+ *
+ * Staff app (Authorization: Bearer <POS key>; ?businessId=&staff=&staffPhone= on every call):
+ * - GET  /pos/staff-proof                     { shiftDay, waiting, reading, needs, done, advances }
+ * - GET  /pos/staff-proof/search?q=           { groups: [{ name, phone, items, owe }] }
+ * - POST /pos/staff-proof/uploads?items=b:<billId>,r:<paymentId>,a:<advanceId>&how=camera|upload   raw JPEG/PNG/PDF body
+ * - GET  /pos/staff-proof/uploads/:uploadId/file
+ * - POST /pos/staff-proof/uploads/:uploadId/reason  { reason: tip|other_receipt|discount|part_cash|wrong }
+ * - GET  /pos/advances/confirmed              { confirmed: [{ advanceId, amountPaise, mode, payee, utr, confirmedAt }] }
+ * Bookr (signed in, proof.review):
+ * - GET  /businesses/:id/proof, /proof/search?q=, POST /proof/uploads?items=…, GET /proof/uploads/:uploadId/file,
+ *   POST /proof/uploads/:uploadId/reason, POST /proof/uploads/:uploadId/close { note? }
  */
 export const proofRoutes = new Hono<AppEnv>();
 
-const MAX_ITEMS = 20;
-
-async function viewer(c: Context<AppEnv>) {
-  const row = await one<{ pos_name: string | null }>(c.env.DB, 'SELECT pos_name FROM memberships WHERE business_id = ? AND user_id = ?',
-    c.get('businessId'), c.get('user').id);
-  return { posName: row?.pos_name?.trim() || null, reviewer: can(c.get('role'), 'proof.review') };
-}
-
-proofRoutes.get('/businesses/:businessId/proof', requireRole('proof.add'), async (c) => {
-  const db = c.env.DB;
-  const bid = c.get('businessId');
-  const me = await viewer(c);
-  const shiftDay = shiftDayOf(now());
-  const waiting = forViewer(await openItems(db, bid, [shiftDay]), me.posName, await posNames(db, bid));
-  // A booking person sees only their own screenshots; staff see the shift's; the Owner and Accountant also see what is
-  // still open from the last week.
-  const from = addDays(shiftDay, -(SEARCH_DAYS - 1));
-  const uploads = await uploadsOf(db, bid, `(u.shift_day = ? OR (? AND u.shift_day >= ? AND u.status IN ('needs', 'explained'))) AND (? IS NULL OR u.created_by = ?)`,
-    shiftDay, me.reviewer ? 1 : 0, from, me.posName ? c.get('user').id : null, c.get('user').id);
-  return c.json({
-    shiftDay,
-    me: { posName: me.posName, reviewer: me.reviewer },
-    waiting,
-    reading: uploads.filter((u) => u.status === 'reading'),
-    needs: uploads.filter((u) => u.status === 'needs' || (me.reviewer && u.status === 'explained')),
-    done: uploads.filter((u) => ['matched', 'roundoff', 'closed'].includes(u.status) || (!me.reviewer && u.status === 'explained')),
-  });
-});
-
-proofRoutes.get('/businesses/:businessId/proof/search', requireRole('proof.add'), async (c) => {
-  const me = await viewer(c);
-  const q = (c.req.query('q') ?? '').slice(0, 60);
-  return c.json(await search(c.env.DB, c.get('businessId'), q, shiftDayOf(now()), me.posName));
-});
-
-proofRoutes.post('/businesses/:businessId/proof/uploads', requireRole('proof.add'), async (c) => {
-  const db = c.env.DB;
-  const bid = c.get('businessId');
-  const userId = c.get('user').id;
-  const how = c.req.query('how') === 'camera' ? 'camera' : 'upload';
-  const wanted = [...new Set((c.req.query('items') ?? '').split(',').map((s) => s.trim()).filter(Boolean))];
-  if (!wanted.length) fail(400, 'Tick what this payment is for.');
-  if (wanted.length > MAX_ITEMS) fail(400, `Up to ${MAX_ITEMS} can be ticked for one screenshot.`);
-  // Only what is in the list can be ticked: a UPI bill or receipt of the last week, without proof, that this login sees.
-  const me = await viewer(c);
-  const today = shiftDayOf(now());
-  const open = forViewer(await openItems(db, bid, Array.from({ length: SEARCH_DAYS }, (_, k) => addDays(today, -k))), me.posName, await posNames(db, bid));
-  const byKey = new Map(open.map((i) => [`${i.kind === 'bill' ? 'b' : 'r'}:${i.key}`, i]));
-  const items = wanted.map((w) => byKey.get(w));
-  if (items.some((i) => !i)) fail(409, 'Something ticked already has proof or is not in the list any more. Refresh and tick again.');
-  const ticked = items.reduce((s, i) => s + i!.amountPaise, 0);
-
+const act = async <T>(fn: () => Promise<T>): Promise<T> => {
+  try { return await fn(); } catch (e) { if (e instanceof ProofError) fail(e.status, e.message); throw e; }
+};
+const nudge = (c: Context<AppEnv>) => {
+  try { c.executionCtx.waitUntil(runProofQueue(c.env).catch((e) => console.error('proof queue', e))); } catch { /* tests: no execution context */ }
+};
+async function fileBody(c: Context<AppEnv>) {
   const bytes = new Uint8Array(await c.req.arrayBuffer());
   if (!bytes.length) fail(400, 'Take a photo or choose a screenshot.');
   if (bytes.length > MAX_UPLOAD_BYTES) fail(400, 'The file is larger than 10 MB.');
   const type = sniffImage(bytes);
   if (!type) fail(400, 'Only a photo or screenshot (JPG or PNG) or a PDF can be added.');
-
-  const id = newId();
-  const key = storageKey(bid, `proof-${id}`);
-  await c.env.UPLOADS.put(key, bytes, { httpMetadata: { contentType: type } });
-  const t = now();
-  try {
-    await db.batch([
-      stmt(db, `INSERT INTO proof_uploads (id, business_id, created_by, created_at, how, file_key, media_type, size_bytes, shift_day, ticked_paise)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, bid, userId, t, how, key, type, bytes.length, today, ticked),
-      ...items.map((i) => stmt(db, `INSERT INTO proof_links (upload_id, business_id, target_kind, target_key, amount_paise) VALUES (?, ?, ?, ?, ?)`,
-        id, bid, i!.kind, i!.key, i!.amountPaise)),
-      stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, 'proof.add', 'proof_uploads', ?, NULL, ?, ?)`,
-        bid, userId, id, JSON.stringify({ how, tickedPaise: ticked, items: wanted }), t),
-    ]);
-  } catch (err) {
-    await c.env.UPLOADS.delete(key);
-    throw err;
-  }
-  // Two people ticking the same bill at the same moment: the later one gives way.
-  const clash = await one<{ x: number }>(db, `SELECT 1 AS x FROM proof_links k JOIN proof_links o ON o.business_id = k.business_id AND o.target_kind = k.target_kind
-      AND o.target_key = k.target_key AND o.upload_id != k.upload_id
-    JOIN proof_uploads ou ON ou.id = o.upload_id AND ou.status != 'removed' AND ou.created_at <= ?
-    WHERE k.upload_id = ? LIMIT 1`, t, id);
-  if (clash) {
-    await stmt(db, 'DELETE FROM proof_uploads WHERE id = ?', id).run();
-    await c.env.UPLOADS.delete(key);
-    fail(409, 'Someone else just added proof for one of these. Refresh and tick again.');
-  }
-  // Read it now, after answering, rather than waiting up to a minute for the minute job.
-  try { c.executionCtx.waitUntil(runProofQueue(c.env).catch((e) => console.error('proof queue', e))); } catch { /* tests: no execution context */ }
-  return c.json({ id, tickedPaise: ticked }, 201);
-});
-
-async function uploadFor(c: Context<AppEnv>, db: DB) {
+  return { bytes, type };
+}
+async function fileOf(c: Context<AppEnv>, bid: string) {
   const id = c.req.param('uploadId');
   if (!isUuid(id)) fail(404, 'Screenshot not found.');
-  const u = await one<{ id: string; created_by: string; file_key: string; status: string; diff_paise: number | null }>(db,
-    'SELECT id, created_by, file_key, status, diff_paise FROM proof_uploads WHERE id = ? AND business_id = ?', id, c.get('businessId'));
+  const u = await one<{ file_key: string }>(c.env.DB, 'SELECT file_key FROM proof_uploads WHERE id = ? AND business_id = ?', id, bid);
   if (!u) fail(404, 'Screenshot not found.');
-  // A booking person sees only their own; everyone else with proof.add sees all of the business's.
-  const me = await viewer(c);
-  if (me.posName && u.created_by !== c.get('user').id) fail(404, 'Screenshot not found.');
-  return u;
+  return serveStored(c, u.file_key);
 }
 
-proofRoutes.get('/businesses/:businessId/proof/uploads/:uploadId/file', requireRole('proof.add'), async (c) => {
-  const u = await uploadFor(c, c.env.DB);
-  return serveStored(c, u.file_key);
+// ---------- the Staff app, through the POS server
+
+/** The business the POS key proves, and the Staff app user. */
+async function posStaff(c: Context<AppEnv>) {
+  const auth = c.req.header('Authorization') ?? '';
+  const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const bid = c.req.query('businessId') ?? '';
+  if (!key || !isUuid(bid) || !(await one(c.env.DB, 'SELECT 1 AS ok FROM pos_links WHERE business_id = ? AND key_hash = ?', bid, await sha256(key)))) {
+    fail(401, 'This POS is not connected to that business.');
+  }
+  const staff = (c.req.query('staff') ?? '').trim().slice(0, 60);
+  const digits = (c.req.query('staffPhone') ?? '').replace(/\D/g, '');
+  return { bid, staff, staffPhone: digits.length >= 10 ? digits.slice(-10) : digits || null };
+}
+const needStaff = (s: { staff: string }) => { if (!s.staff) fail(400, 'staff is missing.'); };
+
+proofRoutes.get('/pos/staff-proof', async (c) => {
+  const { bid } = await posStaff(c);
+  const db = c.env.DB;
+  return c.json({ ...(await deskView(db, bid, shiftDayOf(now()), false)), advances: await advancesView(db, bid) });
 });
 
-proofRoutes.post('/businesses/:businessId/proof/uploads/:uploadId/reason', requireRole('proof.add'), async (c) => {
-  const db = c.env.DB;
-  const u = await uploadFor(c, db);
+proofRoutes.get('/pos/staff-proof/search', async (c) => {
+  const { bid } = await posStaff(c);
+  return c.json(await search(c.env.DB, bid, (c.req.query('q') ?? '').slice(0, 60), shiftDayOf(now())));
+});
+
+proofRoutes.post('/pos/staff-proof/uploads', async (c) => {
+  const s = await posStaff(c);
+  needStaff(s);
+  const wanted = await act(async () => parseItems(c.req.query('items') ?? ''));
+  const { bytes, type } = await fileBody(c);
+  const by: Adder = { staff: s.staff, staffPhone: s.staffPhone };
+  const r = await act(() => addUpload(c.env, s.bid, by, wanted, c.req.query('how') === 'camera' ? 'camera' : 'upload', bytes, type));
+  nudge(c);
+  return c.json(r, 201);
+});
+
+proofRoutes.get('/pos/staff-proof/uploads/:uploadId/file', async (c) => {
+  const { bid } = await posStaff(c);
+  return fileOf(c, bid);
+});
+
+proofRoutes.post('/pos/staff-proof/uploads/:uploadId/reason', async (c) => {
+  const s = await posStaff(c);
+  needStaff(s);
+  const id = c.req.param('uploadId');
+  if (!isUuid(id)) fail(404, 'Screenshot not found.');
   const data = await body(c);
-  const reason = data.reason as Reason;
-  if (typeof reason !== 'string' || !(reason in REASONS)) fail(400, 'Choose why.');
-  const note = text(data, 'note', 'Note', { optional: true, max: 300 });
-  if (u.status !== 'needs') fail(409, 'This screenshot does not need a reason now. Refresh.');
-  const status = reason === 'wrong' ? 'removed' : 'explained';
-  const t = now();
-  await db.batch([
-    stmt(db, `UPDATE proof_uploads SET status = ?, reason = ?, reason_by = ?, reason_at = ?, close_note = coalesce(?, close_note) WHERE id = ? AND status = 'needs'`,
-      status, reason, c.get('user').id, t, note, u.id),
-    stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, 'proof.reason', 'proof_uploads', ?, ?, ?, ?)`,
-      c.get('businessId'), c.get('user').id, u.id, JSON.stringify({ status: u.status }), JSON.stringify({ status, reason, note }), t),
-  ]);
-  return c.json({ ok: true, status });
+  const r = await act(() => giveReason(c.env.DB, s.bid, id, String(data.reason ?? ''), { userId: null, name: `Staff app · ${s.staff}` },
+    text(data, 'note', 'Note', { optional: true, max: 300 })));
+  return c.json({ ok: true, ...r });
+});
+
+proofRoutes.get('/pos/advances/confirmed', async (c) => {
+  const { bid } = await posStaff(c);
+  return c.json({ confirmed: await confirmedAdvances(c.env.DB, bid) });
+});
+
+// ---------- Bookr: the Owner and Accountant
+
+proofRoutes.get('/businesses/:businessId/proof', requireRole('proof.review'), async (c) => {
+  const db = c.env.DB;
+  const bid = c.get('businessId');
+  return c.json({ ...(await deskView(db, bid, shiftDayOf(now()), true)), advances: await advancesView(db, bid) });
+});
+
+proofRoutes.get('/businesses/:businessId/proof/search', requireRole('proof.review'), async (c) => {
+  return c.json(await search(c.env.DB, c.get('businessId'), (c.req.query('q') ?? '').slice(0, 60), shiftDayOf(now())));
+});
+
+proofRoutes.post('/businesses/:businessId/proof/uploads', requireRole('proof.review'), async (c) => {
+  const wanted = await act(async () => parseItems(c.req.query('items') ?? ''));
+  const { bytes, type } = await fileBody(c);
+  const r = await act(() => addUpload(c.env, c.get('businessId'), { userId: c.get('user').id }, wanted, c.req.query('how') === 'camera' ? 'camera' : 'upload', bytes, type));
+  nudge(c);
+  return c.json(r, 201);
+});
+
+proofRoutes.get('/businesses/:businessId/proof/uploads/:uploadId/file', requireRole('proof.review'), async (c) => fileOf(c, c.get('businessId')));
+
+proofRoutes.post('/businesses/:businessId/proof/uploads/:uploadId/reason', requireRole('proof.review'), async (c) => {
+  const id = c.req.param('uploadId');
+  if (!isUuid(id)) fail(404, 'Screenshot not found.');
+  const data = await body(c);
+  const r = await act(() => giveReason(c.env.DB, c.get('businessId'), id, String(data.reason ?? ''), { userId: c.get('user').id, name: c.get('user').name },
+    text(data, 'note', 'Note', { optional: true, max: 300 })));
+  return c.json({ ok: true, ...r });
 });
 
 proofRoutes.post('/businesses/:businessId/proof/uploads/:uploadId/close', requireRole('proof.review'), async (c) => {
   const db = c.env.DB;
-  const u = await uploadFor(c, db);
+  const id = c.req.param('uploadId');
+  if (!isUuid(id)) fail(404, 'Screenshot not found.');
+  const u = await one<{ status: string }>(db, 'SELECT status FROM proof_uploads WHERE id = ? AND business_id = ?', id, c.get('businessId'));
+  if (!u) fail(404, 'Screenshot not found.');
   const data = await body(c);
   const note = text(data, 'note', 'Note', { optional: true, max: 300 });
   if (!['needs', 'explained'].includes(u.status)) fail(409, 'Only a screenshot that needs a look can be closed. Refresh.');
   const t = now();
   await db.batch([
     stmt(db, `UPDATE proof_uploads SET status = 'closed', closed_by = ?, closed_at = ?, close_note = coalesce(?, close_note) WHERE id = ? AND status IN ('needs', 'explained')`,
-      c.get('user').id, t, note, u.id),
+      c.get('user').id, t, note, id),
     stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, 'proof.close', 'proof_uploads', ?, ?, ?, ?)`,
-      c.get('businessId'), c.get('user').id, u.id, JSON.stringify({ status: u.status }), JSON.stringify({ status: 'closed', note }), t),
+      c.get('businessId'), c.get('user').id, id, JSON.stringify({ status: u.status }), JSON.stringify({ status: 'closed', note }), t),
   ]);
   return c.json({ ok: true });
 });

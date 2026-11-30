@@ -1,5 +1,6 @@
-// Payment proof app (30 Nov 2026): staff tick UPI bills and receipts from the list, add one screenshot, Bookr reads it
-// and compares. Invented data only; Claude is mocked.
+// Payment proof (30 Nov 2026): the XOXO Staff app calls Bookr through the POS key; desk staff tick UPI bills and receipts
+// and add one screenshot, the booking team adds the screenshot for a Djubo booking advance. Invented data only; Claude
+// is mocked.
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/claude', async (importOriginal) => {
@@ -8,10 +9,10 @@ vi.mock('../src/claude', async (importOriginal) => {
 });
 
 import { OcrError, readWithClaude } from '../src/claude';
-import { runProofQueue, decide } from '../src/proof';
+import { runProofQueue, decide, decideAdvance } from '../src/proof';
+import { app } from '../src/app';
 import { shiftDayOf, addDays } from '../src/time';
-import type { WaReading } from '../src/waRead';
-import { addMember, businessWithAllRoles, Client, env, makeUser, resetDb, signIn, sql } from './helpers';
+import { businessWithAllRoles, Client, env, resetDb, sql } from './helpers';
 
 const mocked = vi.mocked(readWithClaude);
 vi.setConfig({ testTimeout: 60_000 });
@@ -20,17 +21,31 @@ afterAll(() => sql.end());
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const T = Date.now();
 const DAY = shiftDayOf(T);
-const reads = (rupees: string, utr = '400011112222', status = 'success'): WaReading => ({
-  kind: 'upi', legible: 'clear', bill: null, card: null, unclear: [],
+const reads = (rupees: string, utr = '400011112222', o: { status?: string; transfer?: 'upi' | 'bank' | null; payee?: string } = {}) => ({
+  kind: 'upi', legible: 'clear', bill: null, card: null, unclear: [], transfer: o.transfer === undefined ? 'upi' : o.transfer,
   upi: { amount: rupees, date: null, time: null, utr, app: 'GPay', payer_name: null, payer_vpa: null, payer_bank: null,
-    payee_name: 'Test Hostel', payee_vpa: 'test@icici', status: status as 'success' },
-});
+    payee_name: 'Test Hostel', payee_vpa: o.payee ?? 'test@icici', status: (o.status ?? 'success') as 'success' },
+}) as any;
 const env2 = { ...env, ANTHROPIC_API_KEY: 'test' } as any;
 
 let bid: string;
-let owner: Client, accountant: Client, staff: Client, viewer: Client;
+let owner: Client, accountant: Client, staff: Client;
 let key: string;
 const pos = (messages: unknown[]) => new Client().call('POST', '/pos/messages', { businessId: bid, messages }, { Authorization: `Bearer ${key}` });
+const who = (name = 'Ravi (test)', phone = '9000000001') => `businessId=${bid}&staff=${encodeURIComponent(name)}&staffPhone=${phone}`;
+const sa = async (method: string, path: string, o: { body?: unknown; raw?: Uint8Array; type?: string; name?: string; k?: string } = {}) => {
+  const sep = path.includes('?') ? '&' : '?';
+  const res = await app.request(`/api${path}${sep}${who(o.name)}`, {
+    method, headers: { Authorization: `Bearer ${o.k ?? key}`, ...(o.raw ? { 'Content-Type': o.type ?? 'image/png' } : o.body ? { 'Content-Type': 'application/json' } : {}) },
+    ...(o.raw ? { body: o.raw as any } : o.body ? { body: JSON.stringify(o.body) } : {}),
+  }, env);
+  const text = await res.text();
+  return { status: res.status, json: text && text.startsWith('{') ? JSON.parse(text) : null };
+};
+const add = (items: string[], how = 'upload', raw = PNG) => sa('POST', `/pos/staff-proof/uploads?items=${encodeURIComponent(items.join(','))}&how=${how}`, { raw });
+/** A PNG told apart by its last byte, so a read can be answered by file however the parallel reads are ordered. */
+const png = (n: number) => new Uint8Array([...PNG.slice(0, -1), n]);
+const view = () => sa('GET', '/pos/staff-proof');
 
 const settled = async (no: string, tenders: [string, number, string?][], paidAt: number, day = DAY, place = 'T4') => {
   const msg = crypto.randomUUID();
@@ -47,26 +62,30 @@ const settled = async (no: string, tenders: [string, number, string?][], paidAt:
   }
   return id;
 };
-const receipt = async (o: { no: string; rupees: number; name: string; phone?: string; at: number; mode?: string; takenBy?: string; kind?: string }) => {
+const receipt = async (o: { no: string; rupees: number; name: string; phone?: string; at: number; mode?: string; kind?: string; extra?: Record<string, unknown> }) => {
   const paymentId = 'rp-' + o.no;
   const r = await pos([{ id: crypto.randomUUID(), kind: 'receipt', body: { kind: o.kind ?? 'receipt', receiptNo: o.no, at: o.at, account: { name: o.name, ...(o.phone ? { phone: o.phone } : {}) },
-    payments: [{ paymentId, mode: o.mode ?? 'upi', amountPaise: o.rupees * 100 }], ...(o.takenBy ? { source: 'djubo', takenBy: o.takenBy } : {}) } }]);
-  expect(r.json.results[0].result).toBe('stored');
+    payments: [{ paymentId, mode: o.mode ?? 'upi', amountPaise: o.rupees * 100, utr: 'UTR' + o.no.slice(-4) }], ...(o.extra ?? {}) } }]);
+  expect(r.json.results[0]).toMatchObject({ result: 'stored' });
   return paymentId;
 };
-const P = () => `/businesses/${bid}/proof`;
-const add = (c: Client, items: string[], how = 'upload') => c.upload(`${P()}/uploads?items=${encodeURIComponent(items.join(','))}&how=${how}`, PNG, 'image/png');
+const advance = async (advanceId: string, rupees: number, more: Record<string, unknown> = {}) => {
+  const r = await pos([{ id: crypto.randomUUID(), kind: 'booking_advance', body: { advanceId, bookingNo: 'XOX9' + advanceId.slice(0, 4), guestName: 'Test Guest (test)',
+    guestPhone: '9100000000', stayFrom: addDays(DAY, 3), stayTo: addDays(DAY, 4), amountPaise: rupees * 100, takenBy: 'Booking Person (test)', takenByPhone: '',
+    enteredAt: T - 60_000, ...more } }]);
+  return r.json.results[0];
+};
 
 beforeEach(async () => {
   await resetDb();
   mocked.mockReset();
   const h = await businessWithAllRoles('Test Hostel');
   bid = h.bid;
-  ({ owner, accountant, entry_staff: staff, viewer } = h.clients);
+  ({ owner, accountant, entry_staff: staff } = h.clients);
   key = (await owner.post(`/businesses/${bid}/pos/link`)).json.key;
 });
 
-describe('the list', () => {
+describe('the desk list (Staff app)', () => {
   it('this shift: UPI bills and UPI receipts without proof, latest first; cash, card, credit and room are not listed', async () => {
     await settled('C1', [['upi', 500]], T - 50_000);
     await settled('C2', [['cash', 300]], T - 40_000);
@@ -76,12 +95,18 @@ describe('the list', () => {
     await settled('C0', [['upi', 999]], T - 60_000, addDays(DAY, -1));
     await receipt({ no: 'RCPT/26-27/0001', rupees: 900, name: 'Asha Rao (test)', phone: '+91 98200 11122', at: T - 10_000 });
     await receipt({ no: 'RCPT/26-27/0002', rupees: 400, name: 'Cash guest (test)', at: T - 5_000, mode: 'cash' });
-    const r = await staff.get(P());
+    const r = await view();
     expect(r.status).toBe(200);
-    expect(r.json.waiting.map((i: any) => [i.kind, i.no, i.amountPaise])).toEqual([
-      ['receipt', 'RCPT/26-27/0001', 90000], ['bill', 'C3', 20000], ['bill', 'C1', 50000]]);
-    expect(r.json.waiting[0]).toMatchObject({ label: 'Asha Rao (test)', phone: '9820011122' });
-    expect((await viewer.get(P())).status).toBe(403);
+    expect(r.json.waiting.map((i: any) => [i.kind, i.id, i.no, i.amountPaise])).toEqual([
+      ['receipt', 'rp-RCPT/26-27/0001', 'RCPT/26-27/0001', 90000], ['bill', 'pb-C3', 'C3', 20000], ['bill', 'pb-C1', 'C1', 50000]]);
+    expect(r.json.waiting[0]).toMatchObject({ label: 'Asha Rao (test)', phone: '9820011122', shiftDay: DAY });
+    expect(r.json.advances).toEqual([]);
+  });
+
+  it('refuses a wrong key, and a Bookr staff login no longer has the Bookr screen', async () => {
+    expect((await sa('GET', '/pos/staff-proof', { k: 'wrong' })).status).toBe(401);
+    expect((await staff.get(`/businesses/${bid}/proof`)).status).toBe(403);
+    expect((await accountant.get(`/businesses/${bid}/proof`)).status).toBe(200);
   });
 
   it('search is guest-wise, finds earlier shifts up to 7 days, and shows credit and room bills for information', async () => {
@@ -90,65 +115,64 @@ describe('the list', () => {
     await settled('C12', [['upi', 450]], T - 9 * 86400_000, addDays(DAY, -9));
     const pid = await receipt({ no: 'RCPT/26-27/0005', rupees: 900, name: 'Asha Rao (test)', phone: '9820011122', at: T - 1000 });
     for (const q of ['asha', '98200 11122', '0005']) {
-      const r = await staff.get(`${P()}/search?q=${encodeURIComponent(q)}`);
+      const r = await sa('GET', `/pos/staff-proof/search?q=${encodeURIComponent(q)}`);
       expect(r.json.groups).toHaveLength(1);
       const g = r.json.groups[0];
       expect(g.name).toBe('Asha Rao (test)');
-      expect(g.items.map((i: any) => i.key)).toEqual(expect.arrayContaining([pid]));
-      expect(g.owe).toEqual([expect.objectContaining({ billNo: 'C10', mode: 'credit', amountPaise: 90000 })]);
+      expect(g.items.map((i: any) => i.id)).toEqual(expect.arrayContaining([pid]));
+      expect(g.owe).toEqual([expect.objectContaining({ info: true, tickable: false, no: 'C10', mode: 'credit', amountPaise: 90000 })]);
     }
-    expect((await staff.get(`${P()}/search?q=C11`)).json.groups[0].items[0]).toMatchObject({ no: 'C11', shiftDay: addDays(DAY, -2) });
-    expect((await staff.get(`${P()}/search?q=C12`)).json.groups).toEqual([]);
+    expect((await sa('GET', '/pos/staff-proof/search?q=C11')).json.groups[0].items[0]).toMatchObject({ no: 'C11', shiftDay: addDays(DAY, -2) });
+    expect((await sa('GET', '/pos/staff-proof/search?q=C12')).json.groups).toEqual([]);
   });
 });
 
-describe('ticking and reading', () => {
-  it('matched, round-off and a difference that asks why', async () => {
+describe('desk screenshots', () => {
+  it('matched, round-off, and a difference that asks why; the accountant closes it in Bookr', async () => {
     await settled('C1', [['upi', 500]], T - 50_000);
     await settled('C2', [['upi', 300]], T - 40_000);
     await settled('C3', [['upi', 1000]], T - 30_000);
-    const a = await add(staff, ['b:pb-C1', 'b:pb-C2'], 'camera');
+    const a = await add(['b:pb-C1', 'b:pb-C2'], 'camera');
     expect(a).toMatchObject({ status: 201, json: { tickedPaise: 80000 } });
-    // Ticked already: not in the list any more.
-    expect((await add(staff, ['b:pb-C1'])).status).toBe(409);
-    const b = await add(staff, ['b:pb-C3']);
-    expect((await staff.get(P())).json.reading).toHaveLength(2);
+    expect((await add(['b:pb-C1'])).status).toBe(409);
+    await add(['b:pb-C3'], 'upload', png(9));
+    expect((await view()).json.reading).toHaveLength(2);
+    expect((await sql`SELECT created_by, staff_name, staff_phone FROM proof_uploads WHERE id = ${a.json.id}`)[0]).toEqual({ created_by: null, staff_name: 'Ravi (test)', staff_phone: '9000000001' });
 
-    mocked.mockResolvedValueOnce({ data: reads('800', '111'), model: 'test' }).mockResolvedValueOnce({ data: reads('1030', '222'), model: 'test' });
+    const byFile = async (_e: unknown, f: { bytes: Uint8Array }) => ({ data: f.bytes.at(-1) === 9 ? reads('1030', '222') : reads('800', '111'), model: 'test' });
+    mocked.mockImplementationOnce(byFile as any).mockImplementationOnce(byFile as any);
     expect(await runProofQueue(env2)).toEqual({ read: 2, failed: 0 });
-    let r = await staff.get(P());
+    let r = await view();
     expect(r.json.waiting).toEqual([]);
-    expect(r.json.done.map((u: any) => [u.status, u.diffPaise, u.items.map((i: any) => i.no)])).toEqual(expect.arrayContaining([
-      ['matched', 0, ['C1', 'C2']], ['roundoff', 3000, ['C3']]]));
+    expect(r.json.done.map((u: any) => [u.status, u.diffPaise, u.items.map((i: any) => i.no), u.by])).toEqual(expect.arrayContaining([
+      ['matched', 0, ['C1', 'C2'], 'Ravi (test)'], ['roundoff', 3000, ['C3'], 'Ravi (test)']]));
 
     await settled('C4', [['upi', 1000]], T - 20_000);
-    const c = await add(staff, ['b:pb-C4']);
+    const c = await add(['b:pb-C4']);
     mocked.mockResolvedValueOnce({ data: reads('1200', '333'), model: 'test' });
     await runProofQueue(env2);
-    r = await staff.get(P());
+    r = await view();
     expect(r.json.needs).toEqual([expect.objectContaining({ id: c.json.id, status: 'needs', diffPaise: 20000, amountPaise: 120000 })]);
-    expect((await staff.post(`${P()}/uploads/${c.json.id}/reason`, { reason: 'tip' })).json).toEqual({ ok: true, status: 'explained' });
-    // The accountant sees it to close; staff see it done.
-    expect((await staff.get(P())).json.needs).toEqual([]);
-    expect((await accountant.get(P())).json.needs.map((u: any) => [u.status, u.reason])).toEqual([['explained', 'tip']]);
-    expect((await staff.post(`${P()}/uploads/${c.json.id}/close`, {})).status).toBe(403);
-    expect((await accountant.post(`${P()}/uploads/${c.json.id}/close`, { note: 'Tip to staff' })).json).toEqual({ ok: true });
-    expect((await accountant.get(P())).json.needs).toEqual([]);
-    expect(b.status).toBe(201);
+    expect((await sa('POST', `/pos/staff-proof/uploads/${c.json.id}/reason`, { body: { reason: 'tip' } })).json).toEqual({ ok: true, status: 'explained' });
+    expect((await view()).json.needs).toEqual([]);
+    expect((await accountant.get(`/businesses/${bid}/proof`)).json.needs.map((u: any) => [u.status, u.reason])).toEqual([['explained', 'tip']]);
+    expect((await accountant.post(`/businesses/${bid}/proof/uploads/${c.json.id}/close`, { note: 'Tip to staff' })).json).toEqual({ ok: true });
+    expect((await accountant.get(`/businesses/${bid}/proof`)).json.needs).toEqual([]);
+    expect((await sa('GET', `/pos/staff-proof/uploads/${c.json.id}/file`)).status).toBe(200);
   });
 
-  it('a wrong screenshot puts its ticks back in the list; a UTR seen before and a failed payment need a look', async () => {
+  it('a wrong screenshot puts its ticks back; a UTR seen before needs a look', async () => {
     await settled('C1', [['upi', 500]], T - 50_000);
     await settled('C2', [['upi', 700]], T - 40_000);
-    const a = await add(staff, ['b:pb-C1']);
+    const a = await add(['b:pb-C1']);
     mocked.mockResolvedValueOnce({ data: reads('250', '999'), model: 'test' });
     await runProofQueue(env2);
-    expect((await staff.get(P())).json.needs[0]).toMatchObject({ diffPaise: -25000 });
-    expect((await staff.post(`${P()}/uploads/${a.json.id}/reason`, { reason: 'wrong' })).json.status).toBe('removed');
-    expect((await staff.get(P())).json.waiting.map((i: any) => i.no)).toEqual(['C2', 'C1']);
+    expect((await view()).json.needs[0]).toMatchObject({ diffPaise: -25000 });
+    expect((await sa('POST', `/pos/staff-proof/uploads/${a.json.id}/reason`, { body: { reason: 'wrong' } })).json.status).toBe('removed');
+    expect((await view()).json.waiting.map((i: any) => i.no)).toEqual(['C2', 'C1']);
 
-    const b = await add(staff, ['b:pb-C1']);
-    const c = await add(staff, ['b:pb-C2']);
+    const b = await add(['b:pb-C1']);
+    const c = await add(['b:pb-C2']);
     mocked.mockResolvedValueOnce({ data: reads('500', '555'), model: 'test' }).mockResolvedValueOnce({ data: reads('700', '555'), model: 'test' });
     await runProofQueue(env2);
     const st = Object.fromEntries((await sql`SELECT id, status, read_note FROM proof_uploads`).map((x: any) => [x.id, x]));
@@ -163,7 +187,7 @@ describe('ticking and reading', () => {
 
   it('reading that fails three times needs a look; a busy reader does not count', async () => {
     await settled('C1', [['upi', 500]], T - 50_000);
-    const a = await add(staff, ['b:pb-C1']);
+    const a = await add(['b:pb-C1']);
     mocked.mockRejectedValueOnce(new OcrError(503, 'Busy', true));
     await runProofQueue(env2);
     expect((await sql`SELECT read_status, read_tries FROM proof_uploads`)[0]).toEqual({ read_status: 'waiting', read_tries: 0 });
@@ -171,41 +195,89 @@ describe('ticking and reading', () => {
     expect((await sql`SELECT read_status, status FROM proof_uploads WHERE id = ${a.json.id}`)[0]).toEqual({ read_status: 'failed', status: 'needs' });
   });
 
-  it('refuses what is not in the list: cash bills, credit bills, unknown keys, and a file that is not an image', async () => {
+  it('refuses what is not in the list, a file that is not an image, and a missing staff name', async () => {
     await settled('C1', [['cash', 500]], T - 50_000);
     await settled('C2', [['credit', 500, 'Asha Rao (test)']], T - 40_000);
     await settled('C3', [['upi', 500]], T - 30_000);
-    expect((await add(staff, ['b:pb-C1'])).status).toBe(409);
-    expect((await add(staff, ['b:pb-C2'])).status).toBe(409);
-    expect((await add(staff, ['r:nope'])).status).toBe(409);
-    expect((await add(staff, [])).status).toBe(400);
-    const bad = await staff.upload(`${P()}/uploads?items=b:pb-C3`, new Uint8Array([1, 2, 3]), 'image/png');
-    expect(bad.status).toBe(400);
+    expect((await add(['b:pb-C1'])).status).toBe(409);
+    expect((await add(['b:pb-C2'])).status).toBe(409);
+    expect((await add(['r:nope'])).status).toBe(409);
+    expect((await add([])).status).toBe(400);
+    expect((await sa('POST', '/pos/staff-proof/uploads?items=b:pb-C3', { raw: new Uint8Array([1, 2, 3]) })).status).toBe(400);
+    expect((await sa('POST', '/pos/staff-proof/uploads?items=b:pb-C3', { raw: PNG, name: '' })).status).toBe(400);
     expect(Number((await sql`SELECT count(*) AS n FROM proof_uploads`)[0].n)).toBe(0);
   });
 });
 
-describe("a booking person's own list (Djubo advances)", () => {
-  it('receipts taken by Varun show only in the login with that POS name', async () => {
-    const varunUser = await makeUser('varun');
-    await addMember(bid, varunUser.id, 'entry_staff');
-    const varun = await signIn(varunUser.email);
-    expect((await owner.patch(`/businesses/${bid}/members/${varunUser.id}/pos-name`, { posName: 'Varun' })).json).toEqual({ ok: true, posName: 'Varun' });
-    expect((await staff.patch(`/businesses/${bid}/members/${varunUser.id}/pos-name`, { posName: 'X' })).status).toBe(403);
+describe('booking advances (Djubo)', () => {
+  it('exact match confirms; the POS issues the receipt, which never shows on the desk list', async () => {
+    const id = crypto.randomUUID();
+    expect(await advance(id, 2250)).toMatchObject({ result: 'stored' });
+    let v = await view();
+    expect(v.json.advances).toEqual([expect.objectContaining({ kind: 'advance', id, guestName: 'Test Guest (test)', amountPaise: 225000, status: 'waiting',
+      stayFrom: addDays(DAY, 3), stayTo: addDays(DAY, 4) })]);
+    expect((await add([`a:${id}`, 'b:x'])).status).toBe(400);
+    const u = await add([`a:${id}`]);
+    expect(u).toMatchObject({ status: 201, json: { tickedPaise: 225000 } });
+    expect((await view()).json.advances[0].status).toBe('reading');
+    expect((await view()).json.reading).toEqual([]);
+    mocked.mockResolvedValueOnce({ data: reads('2250', 'ADV1', { payee: 'test@icici' }), model: 'test' });
+    await runProofQueue(env2);
+    v = await view();
+    expect(v.json.advances[0]).toMatchObject({ status: 'confirmed', mode: 'upi' });
+    const conf = await sa('GET', '/pos/advances/confirmed');
+    expect(conf.json.confirmed).toEqual([expect.objectContaining({ advanceId: id, amountPaise: 225000, mode: 'upi', payee: 'test@icici', utr: 'ADV1' })]);
 
-    await settled('C1', [['upi', 500]], T - 50_000);
-    const adv = await receipt({ no: 'RCPT/26-27/0009', rupees: 2000, name: 'Booking guest (test)', at: T - 1000, kind: 'advance', takenBy: 'Varun' });
-    expect((await sql`SELECT source, taken_by FROM pos_payment_lines WHERE payment_id = ${adv}`)[0]).toEqual({ source: 'djubo', taken_by: 'Varun' });
-    expect((await staff.get(P())).json.waiting.map((i: any) => i.no)).toEqual(['C1']);
-    expect((await varun.get(P())).json.waiting.map((i: any) => i.no)).toEqual(['RCPT/26-27/0009']);
-    expect((await varun.get(`${P()}/search?q=C1`)).json.groups).toEqual([]);
-    expect((await add(varun, ['b:pb-C1'])).status).toBe(409);
-    expect((await add(staff, [`r:${adv}`])).status).toBe(409);
-    const v = await add(varun, [`r:${adv}`]);
-    expect(v.status).toBe(201);
-    expect((await staff.raw(`${P()}/uploads/${v.json.id}/file`)).status).toBe(200);
-    const s = await add(staff, ['b:pb-C1']);
-    expect((await varun.raw(`${P()}/uploads/${s.json.id}/file`)).status).toBe(404);
+    await receipt({ no: 'RCPT/26-27/0100', rupees: 2250, name: 'Test Guest (test)', at: T, kind: 'advance',
+      extra: { advanceId: id, source: 'djubo', takenBy: 'Booking Person (test)', takenByPhone: '' } });
+    expect((await sa('GET', '/pos/advances/confirmed')).json.confirmed).toEqual([]);
+    v = await view();
+    expect(v.json.waiting).toEqual([]);
+    expect(v.json.advances[0].status).toBe('confirmed');
+    expect((await sql`SELECT receipt_no FROM pos_booking_advances`)[0].receipt_no).toBe('RCPT/26-27/0100');
+  });
+
+  it('any difference waits for Djubo; the corrected amount confirms against the same screenshot', async () => {
+    const id = crypto.randomUUID();
+    await advance(id, 2000);
+    const u = await add([`a:${id}`]);
+    mocked.mockResolvedValueOnce({ data: reads('2010', 'ADV2'), model: 'test' });
+    await runProofQueue(env2);
+    let a = (await view()).json.advances[0];
+    expect(a).toMatchObject({ status: 'pending', note: 'Correct the amount in Djubo to ₹2,010.', uploadId: u.json.id });
+    expect((await sa('GET', '/pos/advances/confirmed')).json.confirmed).toEqual([]);
+    expect((await sa('POST', `/pos/staff-proof/uploads/${u.json.id}/reason`, { body: { reason: 'tip' } })).status).toBe(400);
+    await advance(id, 2010);
+    a = (await view()).json.advances[0];
+    expect(a).toMatchObject({ status: 'confirmed', amountPaise: 201000 });
+    expect((await sa('GET', '/pos/advances/confirmed')).json.confirmed[0]).toMatchObject({ advanceId: id, amountPaise: 201000 });
+    // Changed again before the receipt: pending again, and off the confirmed list.
+    await advance(id, 2500);
+    expect((await view()).json.advances[0]).toMatchObject({ status: 'pending', note: 'Correct the amount in Djubo to ₹2,010.' });
+    expect((await sa('GET', '/pos/advances/confirmed')).json.confirmed).toEqual([]);
+  });
+
+  it('a bank transfer slip; wrong screenshot; cancelled advances leave the list', async () => {
+    const id = crypto.randomUUID();
+    await advance(id, 5000);
+    const u = await add([`a:${id}`]);
+    mocked.mockResolvedValueOnce({ data: reads('4000', 'NEFT1', { transfer: 'bank' }), model: 'test' });
+    await runProofQueue(env2);
+    expect((await sa('POST', `/pos/staff-proof/uploads/${u.json.id}/reason`, { body: { reason: 'wrong' } })).json.status).toBe('removed');
+    expect((await view()).json.advances[0].status).toBe('waiting');
+    await add([`a:${id}`]);
+    mocked.mockResolvedValueOnce({ data: reads('5000', 'NEFT2', { transfer: 'bank', payee: 'ICICI 1234' }), model: 'test' });
+    await runProofQueue(env2);
+    expect((await sa('GET', '/pos/advances/confirmed')).json.confirmed[0]).toMatchObject({ mode: 'bank', payee: 'ICICI 1234', utr: 'NEFT2' });
+    await receipt({ no: 'RCPT/26-27/0101', rupees: 5000, name: 'Test Guest (test)', at: T, kind: 'advance', mode: 'bank', extra: { advanceId: id, source: 'djubo' } });
+    expect((await sql`SELECT mode FROM pos_payment_lines WHERE advance_id = ${id}`)[0].mode).toBe('bank');
+
+    const gone = crypto.randomUUID();
+    await advance(gone, 1000);
+    await advance(gone, 1000, { cancelled: true });
+    expect((await view()).json.advances.map((x: any) => x.id)).toEqual([id]);
+    expect((await advance(crypto.randomUUID(), 100, { stayFrom: '5 Dec' }))).toMatchObject({ result: 'rejected', error: 'stayFrom must be a date.' });
+    expect(decideAdvance({ amountPaise: 100, failed: false, kind: 'upi', notes: [] }, 100, true).status).toBe('needs');
   });
 });
 

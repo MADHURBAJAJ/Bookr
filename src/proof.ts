@@ -1,56 +1,56 @@
-// Payment proof app (approved 30 Nov 2026; mock "Payment proof: every case", reviewed case by case with the owner).
+// Payment proof (approved 30 Nov 2026). The screens are in the XOXO Staff app (design "Payment proof · Staff app"); Bookr
+// does the work behind them and the POS server calls it with its key, saying which staff member is using it. The Owner
+// and Accountant see the same in Bookr and close what staff explained.
 //
-// Staff see the UPI bills and UPI receipts of the shift that have no proof yet, latest first. They tick what one
-// payment covers (the total shows on top) and add one screenshot, by camera or upload. Bookr reads the amount in the
-// background and compares it with what was ticked: the same is matched, within ₹50 is a round-off, anything more asks
-// staff why (tip, discount, part cash, another receipt to take in the POS, or the wrong screenshot). The Owner or
-// Accountant closes what was explained.
-//
-// Rules the owner set:
+// Reception and desk staff: the UPI bills and UPI receipts of the shift that have no proof yet, latest first. They tick
+// what one payment covers (the total shows on top) and add one screenshot. Bookr reads it in the background and compares
+// it with what was ticked: the same is matched, within ₹50 is a round-off, anything more asks staff why (tip, discount,
+// part cash, another receipt to take in the POS, or the wrong screenshot).
 // - Only what is in the list can be ticked; nothing else is entered. A screenshot is linked only to what staff ticked:
 //   Bookr never works out which credit or room bill a receipt pays.
 // - Cash needs no proof; card is covered by the card machine report; credit and room bills take no proof (their money
 //   comes in on a receipt, which is in the list).
 // - The home list is this shift only. Search (a name, phone, room, bill or receipt number) also finds items of the
 //   last 7 shifts still without proof, and shows each guest's credit and room bills, greyed, for information.
-// - A receipt the POS issued for a Djubo advance taken by a booking person (taken_by, e.g. "Varun") is in that person's
-//   list only: their Bookr login carries the same POS name (memberships.pos_name).
+//
+// The booking team (Varun): the Djubo booking advances the POS sent (pos_booking_advances). He adds the UPI screenshot or
+// bank transfer slip; only an exact match is confirmed. Any difference waits ("pending") until the amount is corrected in
+// Djubo and the POS sends it again; it is then checked against the same screenshot. The POS asks for the confirmed
+// advances and issues each receipt; the receipt carries the advance id and never shows on the desk's list.
 
+import { z } from 'zod';
 import type { Env } from './types';
-import { all, now, one, stmt, type DB } from './db';
+import { all, newId, now, one, stmt, type DB } from './db';
 import { OcrError, readWithClaude, type PageImage } from './claude';
 import { WaReading, settle } from './waRead';
 import { addDays, istDay, istToMs, shiftDayOf } from './time';
 
 export const ROUND_OFF_PAISE = 5000;
 export const SEARCH_DAYS = 7;
+export const MAX_ITEMS = 20;
 
 export interface ProofItem {
   kind: 'bill' | 'receipt';
-  key: string;               // pos_bills.id, or the receipt's POS payment id
+  id: string;                // pos_bills.id, or the receipt's POS payment id
   no: string | null;         // bill number, or receipt number (RCPT/26-27/0076); null for an old receipt
   label: string | null;      // a bill's table or guest; a receipt's account (guest, room or credit account)
   phone: string | null;
   amountPaise: number;       // a bill's UPI part, or the receipt's UPI amount
   at: number;
   shiftDay: string;
-  takenBy: string | null;    // a receipt the POS issued for a booking person
 }
 
-export interface OweLine { billNo: string; name: string; phone: string | null; mode: 'credit' | 'room'; amountPaise: number; shiftDay: string }
+export interface OweLine { info: true; tickable: false; id: string; no: string; name: string; phone: string | null; mode: 'credit' | 'room'; amountPaise: number; shiftDay: string }
+
+/** Who added a screenshot: a Bookr login, or a Staff app user (by their POS name and mobile). */
+export type Adder = { userId: string } | { staff: string; staffPhone: string | null };
 
 const days = (from: string, n: number) => Array.from({ length: n }, (_, k) => addDays(from, -k));
 const marks = (xs: unknown[]) => xs.map(() => '?').join(',');
-const LINKED = (kind: 'bill' | 'receipt', key: string) => `EXISTS (SELECT 1 FROM proof_links k JOIN proof_uploads u ON u.id = k.upload_id
+const LINKED = (kind: 'bill' | 'receipt' | 'advance', key: string) => `EXISTS (SELECT 1 FROM proof_links k JOIN proof_uploads u ON u.id = k.upload_id
   WHERE k.business_id = ? AND k.target_kind = '${kind}' AND k.target_key = ${key} AND u.status != 'removed')`;
 
-/** The POS names of this business's logins (lower case): receipts taken by these are their own list. */
-export async function posNames(db: DB, bid: string): Promise<string[]> {
-  const rows = await all<{ n: string }>(db, `SELECT lower(trim(pos_name)) AS n FROM memberships WHERE business_id = ? AND pos_name IS NOT NULL AND trim(pos_name) != ''`, bid);
-  return rows.map((r) => r.n);
-}
-
-/** UPI bills and UPI receipts of these shifts with no proof yet. */
+/** UPI bills and UPI receipts of these shifts with no proof yet. A booking advance's receipt is proved by its advance. */
 export async function openItems(db: DB, bid: string, shiftDays: string[]): Promise<ProofItem[]> {
   if (!shiftDays.length) return [];
   const bills = await all<{ id: string; bill_no: string; label: string | null; at: number; shift_day: string; upi: number }>(db,
@@ -58,50 +58,41 @@ export async function openItems(db: DB, bid: string, shiftDays: string[]): Promi
      FROM pos_bills b JOIN pos_payment_lines l ON l.bill_id = b.id AND l.mode = 'upi'
      WHERE b.business_id = ? AND b.shift_day IN (${marks(shiftDays)}) AND NOT ${LINKED('bill', 'b.id')}
      GROUP BY b.id`, bid, ...shiftDays, bid);
-  const receipts = await all<{ payment_id: string; amount: number; at: number; shift_day: string; name: string | null; phone: string | null; taken_by: string | null; receipt_no: string | null }>(db,
+  const receipts = await all<{ payment_id: string; amount: number; at: number; shift_day: string; name: string | null; phone: string | null; receipt_no: string | null }>(db,
     `SELECT l.payment_id, sum(l.amount_paise) AS amount, min(l.paid_at) AS at, min(l.shift_day) AS shift_day, max(l.debtor_name) AS name,
-       max(l.debtor_phone) AS phone, max(l.taken_by) AS taken_by, max(json_extract(m.body, '$.receiptNo')) AS receipt_no
+       max(l.debtor_phone) AS phone, max(json_extract(m.body, '$.receiptNo')) AS receipt_no
      FROM pos_payment_lines l LEFT JOIN pos_messages m ON m.id = l.message_id
-     WHERE l.business_id = ? AND l.bill_id IS NULL AND l.mode = 'upi' AND l.kind IN ('receipt', 'advance') AND l.shift_day IN (${marks(shiftDays)})
-       AND NOT ${LINKED('receipt', 'l.payment_id')}
+     WHERE l.business_id = ? AND l.bill_id IS NULL AND l.mode = 'upi' AND l.kind IN ('receipt', 'advance') AND l.advance_id IS NULL
+       AND l.shift_day IN (${marks(shiftDays)}) AND NOT ${LINKED('receipt', 'l.payment_id')}
      GROUP BY l.payment_id`, bid, ...shiftDays, bid);
   return [
-    ...bills.map((b): ProofItem => ({ kind: 'bill', key: b.id, no: b.bill_no, label: b.label, phone: null, amountPaise: b.upi, at: b.at, shiftDay: b.shift_day, takenBy: null })),
-    ...receipts.map((r): ProofItem => ({ kind: 'receipt', key: r.payment_id, no: r.receipt_no, label: r.name, phone: r.phone, amountPaise: r.amount, at: r.at,
-      shiftDay: r.shift_day, takenBy: r.taken_by })),
+    ...bills.map((b): ProofItem => ({ kind: 'bill', id: b.id, no: b.bill_no, label: b.label, phone: null, amountPaise: b.upi, at: b.at, shiftDay: b.shift_day })),
+    ...receipts.map((r): ProofItem => ({ kind: 'receipt', id: r.payment_id, no: r.receipt_no, label: r.name, phone: r.phone, amountPaise: r.amount, at: r.at,
+      shiftDay: r.shift_day })),
   ].sort((a, b) => b.at - a.at);
-}
-
-/** Who sees an item: a booking person's receipts are theirs alone; everyone else sees the rest. */
-export function forViewer(items: ProofItem[], myPosName: string | null, names: string[]) {
-  const mine = myPosName?.trim().toLowerCase() || null;
-  return items.filter((i) => {
-    const by = i.takenBy?.trim().toLowerCase() || null;
-    if (mine) return by === mine;
-    return !by || !names.includes(by);
-  });
 }
 
 /** Credit and room bills of the last shifts (no proof; their money comes in on a receipt), to show a guest's dues. */
 async function oweLines(db: DB, bid: string, shiftDays: string[]): Promise<OweLine[]> {
-  const rows = await all<{ bill_no: string; name: string | null; phone: string | null; mode: 'credit' | 'room'; amount: number; shift_day: string }>(db,
-    `SELECT b.bill_no, l.debtor_name AS name, l.debtor_phone AS phone, l.mode, l.amount_paise AS amount, b.shift_day
+  const rows = await all<{ bill_id: string; bill_no: string; name: string | null; phone: string | null; mode: 'credit' | 'room'; amount: number; shift_day: string }>(db,
+    `SELECT b.id AS bill_id, b.bill_no, l.debtor_name AS name, l.debtor_phone AS phone, l.mode, l.amount_paise AS amount, b.shift_day
      FROM pos_payment_lines l JOIN pos_bills b ON b.id = l.bill_id
      WHERE l.business_id = ? AND l.mode IN ('credit', 'room') AND l.shift_day IN (${marks(shiftDays)}) ORDER BY l.paid_at DESC`, bid, ...shiftDays);
-  return rows.filter((r) => r.name).map((r) => ({ billNo: r.bill_no, name: r.name!, phone: r.phone, mode: r.mode, amountPaise: r.amount, shiftDay: r.shift_day }));
+  return rows.filter((r) => r.name).map((r) => ({ info: true, tickable: false, id: r.bill_id, no: r.bill_no, name: r.name!, phone: r.phone, mode: r.mode,
+    amountPaise: r.amount, shiftDay: r.shift_day }));
 }
 
 const norm = (s: string | null | undefined) => (s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 const digitsOf = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '');
 
 /** Search: a name, phone, room, bill or receipt number. Guest-wise: what can be ticked, and the guest's dues. */
-export async function search(db: DB, bid: string, q: string, today: string, myPosName: string | null) {
+export async function search(db: DB, bid: string, q: string, today: string) {
   const query = norm(q);
   const qd = digitsOf(q);
   if (query.length < 2) return { groups: [] };
   const shifts = days(today, SEARCH_DAYS);
-  const items = forViewer(await openItems(db, bid, shifts), myPosName, await posNames(db, bid));
-  const owe = myPosName ? [] : await oweLines(db, bid, shifts);
+  const items = await openItems(db, bid, shifts);
+  const owe = await oweLines(db, bid, shifts);
   const hit = (...xs: (string | null | undefined)[]) => xs.some((x) => norm(x).includes(query)) || (qd.length >= 4 && xs.some((x) => digitsOf(x).includes(qd)));
   const groups = new Map<string, { name: string; phone: string | null; items: ProofItem[]; owe: OweLine[] }>();
   const g = (name: string | null, phone: string | null) => {
@@ -112,7 +103,7 @@ export async function search(db: DB, bid: string, q: string, today: string, myPo
     return x;
   };
   for (const i of items) if (hit(i.no, i.label, i.phone)) g(i.label, i.phone).items.push(i);
-  for (const o of owe) if (hit(o.billNo, o.name, o.phone)) g(o.name, o.phone).owe.push(o);
+  for (const o of owe) if (hit(o.no, o.name, o.phone)) g(o.name, o.phone).owe.push(o);
   // A guest found by a due also shows their open receipts, and the other way round.
   for (const x of groups.values()) {
     for (const i of items) if (!x.items.includes(i) && norm(i.label) === norm(x.name)) x.items.push(i);
@@ -123,40 +114,156 @@ export async function search(db: DB, bid: string, q: string, today: string, myPo
 
 // ----- uploads
 
-export interface UploadRow {
-  id: string; created_by: string; by_name: string | null; created_at: number; how: string; shift_day: string; ticked_paise: number; read_status: string;
-  amount_paise: number | null; utr: string | null; doc_at: number | null; read_note: string | null; status: string; diff_paise: number | null;
-  reason: string | null; reason_at: number | null; closed_at: number | null; close_note: string | null; closed_by_name: string | null; links: string | null;
+interface UploadRow {
+  id: string; by_name: string | null; created_at: number; how: string; shift_day: string; ticked_paise: number; read_status: string;
+  amount_paise: number | null; transfer: string | null; payee: string | null; utr: string | null; doc_at: number | null; read_note: string | null; status: string;
+  diff_paise: number | null; reason: string | null; reason_at: number | null; closed_at: number | null; close_note: string | null; closed_by_name: string | null;
+  links: string | null; advance: number;
 }
+
+export type Upload = Awaited<ReturnType<typeof uploadsOf>>[number];
 
 export async function uploadsOf(db: DB, bid: string, where: string, ...args: unknown[]) {
-  const rows = await all<UploadRow>(db, `SELECT u.id, u.created_by, cu.name AS by_name, u.created_at, u.how, u.shift_day, u.ticked_paise, u.read_status, u.amount_paise, u.utr,
-      u.doc_at, u.read_note, u.status, u.diff_paise, u.reason, u.reason_at, u.closed_at, u.close_note, xu.name AS closed_by_name,
-      (SELECT json_group_array(json_object('kind', k.target_kind, 'key', k.target_key, 'amountPaise', k.amount_paise,
-          'no', CASE WHEN k.target_kind = 'bill' THEN (SELECT b.bill_no FROM pos_bills b WHERE b.id = k.target_key)
+  const rows = await all<UploadRow>(db, `SELECT u.id, coalesce(cu.name, u.staff_name) AS by_name, u.created_at, u.how, u.shift_day, u.ticked_paise, u.read_status,
+      u.amount_paise, u.transfer, u.payee, u.utr, u.doc_at, u.read_note, u.status, u.diff_paise, u.reason, u.reason_at, u.closed_at, u.close_note, xu.name AS closed_by_name,
+      EXISTS (SELECT 1 FROM proof_links a WHERE a.upload_id = u.id AND a.target_kind = 'advance') AS advance,
+      (SELECT json_group_array(json_object('kind', k.target_kind, 'id', k.target_key, 'amountPaise', k.amount_paise,
+          'no', CASE k.target_kind WHEN 'bill' THEN (SELECT b.bill_no FROM pos_bills b WHERE b.id = k.target_key)
+                     WHEN 'advance' THEN (SELECT x.booking_no FROM pos_booking_advances x WHERE x.business_id = k.business_id AND x.advance_id = k.target_key)
                      ELSE (SELECT json_extract(m.body, '$.receiptNo') FROM pos_payment_lines l JOIN pos_messages m ON m.id = l.message_id WHERE l.payment_id = k.target_key AND l.business_id = k.business_id LIMIT 1) END,
-          'label', CASE WHEN k.target_kind = 'bill' THEN (SELECT coalesce(b.place, b.guest_name) FROM pos_bills b WHERE b.id = k.target_key)
+          'label', CASE k.target_kind WHEN 'bill' THEN (SELECT coalesce(b.place, b.guest_name) FROM pos_bills b WHERE b.id = k.target_key)
+                     WHEN 'advance' THEN (SELECT x.guest_name FROM pos_booking_advances x WHERE x.business_id = k.business_id AND x.advance_id = k.target_key)
                      ELSE (SELECT l.debtor_name FROM pos_payment_lines l WHERE l.payment_id = k.target_key AND l.business_id = k.business_id LIMIT 1) END))
        FROM proof_links k WHERE k.upload_id = u.id) AS links
-     FROM proof_uploads u JOIN users cu ON cu.id = u.created_by LEFT JOIN users xu ON xu.id = u.closed_by
+     FROM proof_uploads u LEFT JOIN users cu ON cu.id = u.created_by LEFT JOIN users xu ON xu.id = u.closed_by
      WHERE u.business_id = ? AND ${where} ORDER BY u.created_at DESC LIMIT 200`, bid, ...args);
-  return rows.map((r) => ({ id: r.id, by: r.by_name, byId: r.created_by, at: r.created_at, how: r.how, shiftDay: r.shift_day, tickedPaise: r.ticked_paise,
-    readStatus: r.read_status, amountPaise: r.amount_paise, utr: r.utr, docAt: r.doc_at, note: r.read_note, status: r.status, diffPaise: r.diff_paise,
-    reason: r.reason, reasonAt: r.reason_at, closedAt: r.closed_at, closeNote: r.close_note, closedBy: r.closed_by_name,
-    items: (JSON.parse(r.links ?? '[]') as { kind: string; key: string; amountPaise: number; no: string | null; label: string | null }[]) }));
+  return rows.map((r) => ({ id: r.id, by: r.by_name, at: r.created_at, how: r.how, shiftDay: r.shift_day, tickedPaise: r.ticked_paise,
+    readStatus: r.read_status, amountPaise: r.amount_paise, mode: r.transfer, payee: r.payee, utr: r.utr, docAt: r.doc_at, note: r.read_note, status: r.status,
+    diffPaise: r.diff_paise, reason: r.reason, reasonAt: r.reason_at, closedAt: r.closed_at, closeNote: r.close_note, closedBy: r.closed_by_name, advance: !!r.advance,
+    items: (JSON.parse(r.links ?? '[]') as { kind: string; id: string; amountPaise: number; no: string | null; label: string | null }[]) }));
 }
 
-/** Decides an upload once read: what was read against what was ticked. */
-export function decide(read: { amountPaise: number | null; failed: boolean; kind: string; notes: string[] }, tickedPaise: number, sameUtr: boolean):
-  { status: 'matched' | 'roundoff' | 'needs'; diff: number | null; note: string | null } {
-  if (read.failed) return { status: 'needs', diff: null, note: 'The screenshot shows a failed or pending payment.' };
-  if (read.kind !== 'upi' && read.kind !== 'card') return { status: 'needs', diff: null, note: 'This does not look like a payment screenshot.' };
-  if (!read.amountPaise) return { status: 'needs', diff: null, note: 'The amount could not be read.' };
-  if (sameUtr) return { status: 'needs', diff: read.amountPaise - tickedPaise, note: 'The same UPI reference is on an earlier screenshot.' };
-  const diff = read.amountPaise - tickedPaise;
-  if (diff === 0) return { status: 'matched', diff, note: read.notes.join(' ') || null };
-  if (Math.abs(diff) <= ROUND_OFF_PAISE) return { status: 'roundoff', diff, note: read.notes.join(' ') || null };
-  return { status: 'needs', diff, note: read.notes.join(' ') || null };
+/** What staff see: this shift's open items and screenshots (booking advances are listed apart). */
+export async function deskView(db: DB, bid: string, shiftDay: string, reviewer: boolean) {
+  const waiting = await openItems(db, bid, [shiftDay]);
+  // The Owner and Accountant also see what is still open from the last week.
+  const uploads = (await uploadsOf(db, bid, `(u.shift_day = ? OR (? AND u.shift_day >= ? AND u.status IN ('needs', 'explained')))`,
+    shiftDay, reviewer ? 1 : 0, addDays(shiftDay, -(SEARCH_DAYS - 1)))).filter((u) => reviewer || !u.advance);
+  return {
+    shiftDay,
+    waiting,
+    reading: uploads.filter((u) => u.status === 'reading'),
+    needs: uploads.filter((u) => u.status === 'needs' || (reviewer && u.status === 'explained')),
+    done: uploads.filter((u) => ['matched', 'roundoff', 'closed'].includes(u.status) || (!reviewer && u.status === 'explained')),
+  };
+}
+
+export const djuboNote = (readPaise: number) => `Correct the amount in Djubo to ${rupees(readPaise)}.`;
+const rupees = (p: number) => `₹${Math.trunc(p / 100).toLocaleString('en-IN')}${p % 100 ? `.${String(p % 100).padStart(2, '0')}` : ''}`;
+
+/** The booking team's list: each advance with where it stands. Confirmed ones stay a week after their receipt. */
+export async function advancesView(db: DB, bid: string) {
+  const t = now();
+  const rows = await all<{ advance_id: string; booking_no: string; guest_name: string; guest_phone: string | null; room: string | null; stay_from: string | null;
+    stay_to: string | null; amount_paise: number; entered_at: number; receipt_at: number | null; up_id: string | null; up_status: string | null; up_note: string | null;
+    up_transfer: string | null; up_amount: number | null }>(db,
+    `SELECT a.advance_id, a.booking_no, a.guest_name, a.guest_phone, a.room, a.stay_from, a.stay_to, a.amount_paise, a.entered_at, a.receipt_at,
+       u.id AS up_id, u.status AS up_status, u.read_note AS up_note, u.transfer AS up_transfer, u.amount_paise AS up_amount
+     FROM pos_booking_advances a
+     LEFT JOIN proof_uploads u ON u.id = (SELECT k.upload_id FROM proof_links k JOIN proof_uploads x ON x.id = k.upload_id
+       WHERE k.business_id = a.business_id AND k.target_kind = 'advance' AND k.target_key = a.advance_id AND x.status != 'removed' ORDER BY x.created_at DESC LIMIT 1)
+     WHERE a.business_id = ? AND a.cancelled = 0 AND a.amount_paise > 0 AND (a.receipt_at IS NULL OR a.receipt_at >= ?)
+     ORDER BY a.entered_at DESC LIMIT 200`, bid, t - SEARCH_DAYS * 86_400_000);
+  return rows.map((r) => {
+    const status = !r.up_id ? 'waiting' : r.up_status === 'reading' ? 'reading' : r.up_status === 'pending' ? 'pending'
+      : r.up_status === 'matched' || r.up_status === 'closed' ? 'confirmed' : 'needs';
+    return { kind: 'advance' as const, id: r.advance_id, bookingNo: r.booking_no, guestName: r.guest_name, phone: r.guest_phone, room: r.room,
+      stayFrom: r.stay_from, stayTo: r.stay_to, amountPaise: r.amount_paise, at: r.entered_at, status,
+      ...(status === 'pending' || status === 'needs' ? { note: r.up_note, uploadId: r.up_id, readPaise: r.up_amount } : {}),
+      ...(status === 'confirmed' ? { mode: r.up_transfer ?? 'upi' } : {}) };
+  });
+}
+
+/** Advances Bookr confirmed whose receipt the POS has not sent yet: it issues one for each. */
+export async function confirmedAdvances(db: DB, bid: string) {
+  const rows = await all<{ advance_id: string; amount_paise: number; transfer: string | null; payee: string | null; utr: string | null; read_at: number | null }>(db,
+    `SELECT a.advance_id, a.amount_paise, u.transfer, u.payee, u.utr, coalesce(u.closed_at, u.read_at) AS read_at
+     FROM pos_booking_advances a
+     JOIN proof_links k ON k.business_id = a.business_id AND k.target_kind = 'advance' AND k.target_key = a.advance_id
+     JOIN proof_uploads u ON u.id = k.upload_id AND u.status IN ('matched', 'closed') AND u.amount_paise = a.amount_paise
+     WHERE a.business_id = ? AND a.cancelled = 0 AND a.receipt_payment_id IS NULL
+     ORDER BY a.entered_at`, bid);
+  const seen = new Set<string>();
+  return rows.filter((r) => !seen.has(r.advance_id) && seen.add(r.advance_id)).map((r) => ({ advanceId: r.advance_id, amountPaise: r.amount_paise,
+    mode: (r.transfer ?? 'upi') as 'upi' | 'bank', payee: r.payee, utr: r.utr, confirmedAt: r.read_at }));
+}
+
+export class ProofError extends Error {
+  constructor(public status: 400 | 404 | 409, message: string) { super(message); }
+}
+
+/** Parses "b:<billId>,r:<paymentId>,a:<advanceId>". */
+export function parseItems(raw: string) {
+  const wanted = [...new Set(raw.split(',').map((s) => s.trim()).filter(Boolean))];
+  if (!wanted.length) throw new ProofError(400, 'Tick what this payment is for.');
+  if (wanted.length > MAX_ITEMS) throw new ProofError(400, `Up to ${MAX_ITEMS} can be ticked for one screenshot.`);
+  return wanted;
+}
+
+/** Checks what was ticked is in the list, stores the file, links it, and queues it for reading. */
+export async function addUpload(env: Env, bid: string, by: Adder, wanted: string[], how: 'camera' | 'upload', bytes: Uint8Array, type: string) {
+  const db = env.DB;
+  const today = shiftDayOf(now());
+  let links: { kind: 'bill' | 'receipt' | 'advance'; id: string; amountPaise: number }[];
+  const advances = wanted.filter((w) => w.startsWith('a:'));
+  if (advances.length) {
+    // A booking advance goes alone: one screenshot for one booking.
+    if (wanted.length > 1) throw new ProofError(400, 'Add one booking advance at a time.');
+    const id = advances[0].slice(2);
+    const a = await one<{ amount_paise: number }>(db, `SELECT amount_paise FROM pos_booking_advances WHERE business_id = ? AND advance_id = ? AND cancelled = 0
+      AND amount_paise > 0 AND receipt_payment_id IS NULL AND NOT ${LINKED('advance', 'advance_id')}`, bid, id, bid);
+    if (!a) throw new ProofError(409, 'This booking already has a screenshot or is not in the list any more. Refresh.');
+    links = [{ kind: 'advance', id, amountPaise: a.amount_paise }];
+  } else {
+    // Only what is in the list can be ticked: a UPI bill or receipt of the last week, without proof.
+    const open = await openItems(db, bid, days(today, SEARCH_DAYS));
+    const byKey = new Map(open.map((i) => [`${i.kind === 'bill' ? 'b' : 'r'}:${i.id}`, i]));
+    const items = wanted.map((w) => byKey.get(w));
+    if (items.some((i) => !i)) throw new ProofError(409, 'Something ticked already has proof or is not in the list any more. Refresh and tick again.');
+    links = items.map((i) => ({ kind: i!.kind, id: i!.id, amountPaise: i!.amountPaise }));
+  }
+  const ticked = links.reduce((s, l) => s + l.amountPaise, 0);
+  const id = newId();
+  const key = `${bid}/proof-${id}`;
+  await env.UPLOADS.put(key, bytes, { httpMetadata: { contentType: type } });
+  const t = now();
+  const userId = 'userId' in by ? by.userId : null;
+  const staff = 'staff' in by ? by.staff : null;
+  const staffPhone = 'staff' in by ? by.staffPhone : null;
+  try {
+    await db.batch([
+      stmt(db, `INSERT INTO proof_uploads (id, business_id, created_by, staff_name, staff_phone, created_at, how, file_key, media_type, size_bytes, shift_day, ticked_paise)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, bid, userId, staff, staffPhone, t, how, key, type, bytes.length, today, ticked),
+      ...links.map((l) => stmt(db, `INSERT INTO proof_links (upload_id, business_id, target_kind, target_key, amount_paise) VALUES (?, ?, ?, ?, ?)`,
+        id, bid, l.kind, l.id, l.amountPaise)),
+      stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, 'proof.add', 'proof_uploads', ?, NULL, ?, ?)`,
+        bid, userId, id, JSON.stringify({ how, tickedPaise: ticked, items: wanted, ...(staff ? { by: `Staff app · ${staff}` } : {}) }), t),
+    ]);
+  } catch (err) {
+    await env.UPLOADS.delete(key);
+    throw err;
+  }
+  // Two people ticking the same thing at the same moment: the later one gives way.
+  const clash = await one<{ x: number }>(db, `SELECT 1 AS x FROM proof_links k JOIN proof_links o ON o.business_id = k.business_id AND o.target_kind = k.target_kind
+      AND o.target_key = k.target_key AND o.upload_id != k.upload_id
+    JOIN proof_uploads ou ON ou.id = o.upload_id AND ou.status != 'removed' AND ou.created_at <= ?
+    WHERE k.upload_id = ? LIMIT 1`, t, id);
+  if (clash) {
+    await stmt(db, 'DELETE FROM proof_uploads WHERE id = ?', id).run();
+    await env.UPLOADS.delete(key);
+    throw new ProofError(409, 'Someone else just added proof for one of these. Refresh and tick again.');
+  }
+  return { id, tickedPaise: ticked };
 }
 
 export const REASONS = {
@@ -168,6 +275,71 @@ export const REASONS = {
 } as const;
 export type Reason = keyof typeof REASONS;
 
+/** Staff say why a screenshot differs. Wrong screenshot puts its ticks back in the list; a booking advance takes no other reason. */
+export async function giveReason(db: DB, bid: string, uploadId: string, reason: string, by: { userId: string | null; name: string }, note: string | null) {
+  if (!(reason in REASONS)) throw new ProofError(400, 'Choose why.');
+  const u = await one<{ status: string; advance: number }>(db, `SELECT status, EXISTS (SELECT 1 FROM proof_links k WHERE k.upload_id = u.id AND k.target_kind = 'advance') AS advance
+    FROM proof_uploads u WHERE id = ? AND business_id = ?`, uploadId, bid);
+  if (!u) throw new ProofError(404, 'Screenshot not found.');
+  if (u.advance && reason !== 'wrong') throw new ProofError(400, 'For a booking advance, correct the amount in Djubo, or mark the wrong screenshot.');
+  if (!(u.status === 'needs' || (u.advance && u.status === 'pending'))) throw new ProofError(409, 'This screenshot does not need a reason now. Refresh.');
+  const status = reason === 'wrong' ? 'removed' : 'explained';
+  const t = now();
+  await db.batch([
+    stmt(db, `UPDATE proof_uploads SET status = ?, reason = ?, reason_by = ?, reason_at = ?, close_note = coalesce(?, close_note) WHERE id = ? AND status = ?`,
+      status, reason, by.name, t, note, uploadId, u.status),
+    stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, 'proof.reason', 'proof_uploads', ?, ?, ?, ?)`,
+      bid, by.userId, uploadId, JSON.stringify({ status: u.status }), JSON.stringify({ status, reason, note, by: by.name }), t),
+  ]);
+  return { status };
+}
+
+/** Decides a desk screenshot once read: what was read against what was ticked. */
+export function decide(read: { amountPaise: number | null; failed: boolean; kind: string; notes: string[] }, tickedPaise: number, sameUtr: boolean):
+  { status: 'matched' | 'roundoff' | 'needs'; diff: number | null; note: string | null } {
+  const bad = problem(read, sameUtr);
+  if (bad) return { status: 'needs', diff: read.amountPaise == null || bad.diffless ? null : read.amountPaise - tickedPaise, note: bad.note };
+  const diff = read.amountPaise! - tickedPaise;
+  if (diff === 0) return { status: 'matched', diff, note: read.notes.join(' ') || null };
+  if (Math.abs(diff) <= ROUND_OFF_PAISE) return { status: 'roundoff', diff, note: read.notes.join(' ') || null };
+  return { status: 'needs', diff, note: read.notes.join(' ') || null };
+}
+
+/** Decides a booking advance: only an exact match is confirmed; any difference waits for Djubo to be corrected. */
+export function decideAdvance(read: { amountPaise: number | null; failed: boolean; kind: string; notes: string[] }, advancePaise: number, sameUtr: boolean):
+  { status: 'matched' | 'pending' | 'needs'; diff: number | null; note: string | null } {
+  const bad = problem(read, sameUtr);
+  if (bad) return { status: 'needs', diff: null, note: bad.note };
+  const diff = read.amountPaise! - advancePaise;
+  return diff === 0 ? { status: 'matched', diff, note: null } : { status: 'pending', diff, note: djuboNote(read.amountPaise!) };
+}
+
+function problem(read: { amountPaise: number | null; failed: boolean; kind: string }, sameUtr: boolean): { note: string; diffless?: boolean } | null {
+  if (read.failed) return { note: 'The screenshot shows a failed or pending payment.', diffless: true };
+  if (read.kind !== 'upi' && read.kind !== 'card') return { note: 'This does not look like a payment screenshot.', diffless: true };
+  if (!read.amountPaise) return { note: 'The amount could not be read.', diffless: true };
+  if (sameUtr) return { note: 'The same UPI reference is on an earlier screenshot.' };
+  return null;
+}
+
+/** A booking advance changed (amount corrected in Djubo, or cancelled): check its screenshot again. */
+export async function recheckAdvance(db: DB, bid: string, advanceId: string) {
+  const a = await one<{ amount_paise: number; cancelled: number; receipt_payment_id: string | null }>(db,
+    'SELECT amount_paise, cancelled, receipt_payment_id FROM pos_booking_advances WHERE business_id = ? AND advance_id = ?', bid, advanceId);
+  if (!a || a.receipt_payment_id || a.cancelled) return;
+  const ups = await all<{ id: string; status: string; amount_paise: number }>(db, `SELECT u.id, u.status, u.amount_paise FROM proof_uploads u
+    JOIN proof_links k ON k.upload_id = u.id AND k.target_kind = 'advance' AND k.target_key = ?
+    WHERE u.business_id = ? AND u.status IN ('matched', 'pending') AND u.amount_paise IS NOT NULL`, advanceId, bid);
+  for (const u of ups) {
+    const diff = u.amount_paise - a.amount_paise;
+    const status = diff === 0 ? 'matched' : 'pending';
+    if (status === u.status && u.status === 'matched') continue;
+    await stmt(db, `UPDATE proof_uploads SET status = ?, diff_paise = ?, ticked_paise = ?, read_note = ? WHERE id = ?`,
+      status, diff, a.amount_paise, diff === 0 ? null : djuboNote(u.amount_paise), u.id).run();
+    await stmt(db, `UPDATE proof_links SET amount_paise = ? WHERE upload_id = ? AND target_kind = 'advance'`, a.amount_paise, u.id).run();
+  }
+}
+
 // ----- reading queue
 
 const STALE_MS = 5 * 60_000;
@@ -175,8 +347,15 @@ const MAX_TRIES = 3;
 const PARALLEL = 3;
 const DAILY = 300;
 
+/** The WhatsApp reading, plus whether the money came by UPI or by bank transfer. */
+const ProofReading = WaReading.extend({
+  transfer: z.enum(['upi', 'bank']).nullable().describe('upi: a UPI payment. bank: a bank transfer by NEFT, IMPS or RTGS (a bank\'s transfer confirmation or slip). null if not a payment.'),
+});
+type ProofReading = z.infer<typeof ProofReading>;
+
 const instructions = (createdAt: number) => [
-  'This image is a payment screenshot added by hotel staff in Goa, India, as proof that a guest paid: usually a UPI payment screen (Paytm, Google Pay, PhonePe, a bank app, or a photo of a phone showing one), sometimes a card machine slip.',
+  'This image is a payment screenshot added by hotel staff in Goa, India, as proof that a guest paid: usually a UPI payment screen (Paytm, Google Pay, PhonePe, a bank app, or a photo of a phone showing one), sometimes a bank transfer confirmation (NEFT, IMPS or RTGS) or a card machine slip.',
+  'Read a bank transfer confirmation as kind upi: its amount, date, time, the bank reference (UTR) in utr, the bank in app, the receiving account (name, and account number or its last digits) in payee_name and payee_vpa, and set transfer to bank.',
   `It was added at ${new Date(createdAt + 5.5 * 3600_000).toISOString().slice(0, 16).replace('T', ' ')} India time.`,
   'Read only what the image shows. Never guess a value: give null and name the field in unclear instead.',
   'Ignore adverts, offers, scratch cards and rewards on payment screens.',
@@ -196,7 +375,7 @@ export async function runProofQueue(env: Env): Promise<{ read: number; failed: n
   const waiting = await all<{ id: string; business_id: string; file_key: string; media_type: PageImage['mediaType']; created_at: number; ticked_paise: number; read_tries: number }>(db,
     `SELECT id, business_id, file_key, media_type, created_at, ticked_paise, read_tries FROM proof_uploads WHERE read_status = 'waiting' ORDER BY created_at LIMIT ?`, take);
   let read = 0, failed = 0;
-  const got: { u: (typeof waiting)[number]; r: { data: WaReading; model: string } }[] = [];
+  const got: { u: (typeof waiting)[number]; r: { data: ProofReading; model: string } }[] = [];
   await Promise.all(waiting.map(async (u) => {
     const claim = await stmt(db, `UPDATE proof_uploads SET read_status = 'reading', read_started_at = ? WHERE id = ? AND read_status = 'waiting'`, now(), u.id).run();
     if (!claim.meta.changes) return;
@@ -208,7 +387,7 @@ export async function runProofQueue(env: Env): Promise<{ read: number; failed: n
       return;
     }
     try {
-      got.push({ u, r: await readWithClaude(env, { bytes: new Uint8Array(await obj.arrayBuffer()), mediaType: u.media_type }, instructions(u.created_at), WaReading) });
+      got.push({ u, r: await readWithClaude(env, { bytes: new Uint8Array(await obj.arrayBuffer()), mediaType: u.media_type }, instructions(u.created_at), ProofReading) });
     } catch (e) {
       failed += 1;
       const err = e instanceof OcrError ? e : new OcrError(502, 'Reading failed unexpectedly.');
@@ -226,13 +405,17 @@ export async function runProofQueue(env: Env): Promise<{ read: number; failed: n
   for (const { u, r } of got.sort((a, b) => a.u.created_at - b.u.created_at)) {
     const s = settle(r.data, u.created_at);
     const same = s.utr ? await one(db, `SELECT 1 AS x FROM proof_uploads WHERE business_id = ? AND id != ? AND utr = ? AND status != 'removed'`, u.business_id, u.id, s.utr) : null;
-    const out = decide({ amountPaise: s.amountPaise, failed: s.failed, kind: s.kind, notes: s.notes }, u.ticked_paise, !!same);
-    await stmt(db, `UPDATE proof_uploads SET read_status = 'read', read_at = ?, read_json = ?, amount_paise = ?, utr = ?, doc_at = ?, read_note = ?,
-      status = CASE WHEN status = 'reading' THEN ? ELSE status END, diff_paise = ? WHERE id = ?`,
-      now(), JSON.stringify({ model: r.model, reading: r.data }), s.amountPaise, s.utr, s.docAt, out.note, out.status, out.diff, u.id).run();
+    const read1 = { amountPaise: s.amountPaise, failed: s.failed, kind: s.kind, notes: s.notes };
+    const adv = await one<{ amount_paise: number }>(db, `SELECT a.amount_paise FROM proof_links k JOIN pos_booking_advances a ON a.business_id = k.business_id AND a.advance_id = k.target_key
+      WHERE k.upload_id = ? AND k.target_kind = 'advance'`, u.id);
+    const out = adv ? decideAdvance(read1, adv.amount_paise, !!same) : decide(read1, u.ticked_paise, !!same);
+    const transfer = r.data.transfer ?? (s.kind === 'upi' ? 'upi' : null);
+    const payee = r.data.upi?.payee_vpa?.trim() || r.data.upi?.payee_name?.trim() || null;
+    await stmt(db, `UPDATE proof_uploads SET read_status = 'read', read_at = ?, read_json = ?, amount_paise = ?, transfer = ?, payee = ?, utr = ?, doc_at = ?, read_note = ?,
+      status = CASE WHEN status = 'reading' THEN ? ELSE status END, diff_paise = ?, ticked_paise = ? WHERE id = ?`,
+      now(), JSON.stringify({ model: r.model, reading: r.data }), s.amountPaise, transfer, payee, s.utr, s.docAt, out.note, out.status, out.diff,
+      adv ? adv.amount_paise : u.ticked_paise, u.id).run();
     read += 1;
   }
   return { read, failed };
 }
-
-export const thisShift = () => shiftDayOf(now());

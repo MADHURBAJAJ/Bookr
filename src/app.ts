@@ -40,7 +40,7 @@ app.use('*', async (c, next) => {
     const upload = c.req.method === 'POST' && (/^\/api\/businesses\/[^/]+\/uploads$/.test(c.req.path)
       || /^\/api\/businesses\/[^/]+\/cashbooks\/[^/]+\/entries\/[^/]+\/bills$/.test(c.req.path)
       // Payment proof screenshots (30 Nov 2026).
-      || /^\/api\/businesses\/[^/]+\/proof\/uploads$/.test(c.req.path));
+      || /^\/api\/businesses\/[^/]+\/proof\/uploads$/.test(c.req.path) || c.req.path === '/api/pos/staff-proof/uploads');
     // The WhatsApp listener sends its file as a multipart form; it is a program, never a browser, and needs the secret header.
     const waFile = c.req.method === 'POST' && c.req.path === '/api/wa/ingest' && type === 'multipart/form-data';
     if (type !== 'application/json' && !waFile && !(upload && ['image/jpeg', 'image/png', 'application/pdf'].includes(type))) {
