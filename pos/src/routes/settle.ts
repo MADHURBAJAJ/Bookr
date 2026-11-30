@@ -339,6 +339,16 @@ settleRoutes.post(`${B}/debtors/:id/receipts`, requireAction('debtors.receive'),
   const total = pays.reduce((s, p) => s + p.amountPaise, 0);
   const owed = await balance(db, acc.id);
   if (kind === 'receipt' && total > owed) fail(400, owed > 0 ? `${acc.name} owes ${rs(owed)}. Take the rest as an advance.` : `${acc.name} owes nothing. Take it as an advance.`);
+  // The same money twice (1 Dec 2026, approved by the owner): on 29 Nov a ₹22 bill on a room was taken in cash, then the
+  // same ₹22 by card 47 seconds later as a deposit, and given back. The same total on the same account within 15 minutes
+  // (any kind, cancelled receipts left out) needs a manager's or owner's PIN. A step sent from an offline device is kept.
+  if (!offlineStep()) {
+    const again = await one<{ receipt_no: string }>(db, `SELECT s.receipt_no FROM debtor_entries e JOIN payments p ON p.id = e.payment_id
+      JOIN settlements s ON s.id = p.settlement_id
+      WHERE e.account_id = ? AND e.kind IN ('receipt', 'advance', 'deposit') AND e.at > ? AND s.id NOT IN (SELECT settlement_id FROM receipt_cancels)
+      GROUP BY s.id HAVING -sum(e.amount_paise) = ? ORDER BY max(e.at) DESC LIMIT 1`, acc.id, now() - 15 * 60_000, total);
+    if (again) await approval(c, data, `${acc.name} already paid ${rs(total)} on ${again.receipt_no} a few minutes ago. Taking it again`);
+  }
   const b = bizOf(c);
   const { t, shiftDay, fy } = clock(b);
   const staff = c.get('staff');

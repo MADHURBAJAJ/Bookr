@@ -52,7 +52,8 @@ async function fiveNights(paidAtPos: number[]) {
       stay = (await ok(counter.post(`${B}/stays`, { room: 'XI', guestName: 'Sample Stayer', phone: '9800077777', bookingId: bk.id, ...s.mgr }))).id;
       acc = (await ok(counter.get(`${B}/stays/${stay}/bill`))).stay.accountId;
     } else await ok(counter.post(`${B}/bookings/${bk.id}/continue`, { stays: [{ id: stay }] }));
-    if (paidAtPos.includes(n)) await ok(counter.post(`${B}/debtors/${acc}/receipts`, { kind: 'receipt', payments: [{ mode: 'cash', amount: '2000' }] }));
+    // Each night's ₹2,000 is taken minutes apart here (days apart in real life): the same amount again needs a manager's PIN.
+    if (paidAtPos.includes(n)) await ok(counter.post(`${B}/debtors/${acc}/receipts`, { kind: 'receipt', payments: [{ mode: 'cash', amount: '2000' }], ...s.mgr }));
   }
   for (let n = 1; n <= 5; n++) await send(s.businessId, `s${n}-paid`, line(n, 2000));
   const sh = await ok(owner.get(`${B}/shifts/${day}`));
