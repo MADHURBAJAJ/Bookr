@@ -7568,6 +7568,11 @@ function proofDesk(sv, d) {
     <button class="pf-opt main" type="button" data-act="pfBack">Next payment</button></div>`;
   if (sv.screen === 'why') {
     const u = sv.open; const more = (u.diffPaise ?? 0) > 0;
+    // A read problem with no amount to compare (not a payment, the same UTR again): only "Wrong screenshot".
+    if (u.diffPaise == null) return html`<div class="sv-body pf-body"><div class="pf-toast warn">${u.note ?? 'Bookr could not use this screenshot.'}</div>
+      ${u.id ? html`<a class="pf-shot" href="/api/serve/proof/uploads/${u.id}/file" target="_blank" rel="noopener">See the screenshot</a>` : ''}
+      <div class="pf-opts"><button class="pf-opt" type="button" data-act="pfWhy" data-r="wrong">Wrong screenshot</button></div>
+      <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
     const opts = more ? [['tip', 'Tip'], ['other_receipt', `Also pays something else: take a receipt in the POS for ${rs(Math.abs(u.diffPaise))}, then tick it`], ['wrong', 'Wrong screenshot']]
       : [['discount', 'Discount'], ['part_cash', `${rs(Math.abs(u.diffPaise ?? 0))} paid in cash`], ['wrong', 'Wrong screenshot']];
     return html`<div class="sv-body pf-body"><div class="pf-toast warn">In Needs you: screenshot ${rs(u.amountPaise ?? 0)}, ticked ${rs(u.tickedPaise ?? 0)}</div>
@@ -7593,9 +7598,12 @@ function proofDesk(sv, d) {
     const body = !q || q.length < 2 ? (d.waiting ?? []).map(row)
       : sv.groups === null ? html`<div class="pf-quiet">Searching…</div>`
       : !sv.groups.length ? html`<div class="pf-quiet">Nothing found.</div>`
-      : sv.groups.map((g) => html`<div class="pf-gh"><span>${g.name}${g.phone ? ` · ••••${String(g.phone).slice(-4)}` : ''}</span><span>${g.owe ? `owes ${rs(g.owe)}` : ''}</span></div>
-          ${(g.items ?? []).filter((it) => it.kind === 'bill' || it.kind === 'receipt').filter((it) => !it.info).map(row)}
-          ${(g.items ?? []).filter((it) => it.info || it.tickable === false).map((it) => html`<div class="pf-it grey"><span style="width:18px"></span><span class="grow">${it.no} · on ${it.mode ?? it.kind}<br><span class="m">paid through a receipt, not ticked here</span></span><span class="amt">${rs(it.amountPaise)}</span></div>`)}`);
+      : sv.groups.map((g) => { const tick = (g.items ?? []).filter((it) => (it.kind === 'bill' || it.kind === 'receipt') && !it.info && it.tickable !== false);
+          const grey = [...(Array.isArray(g.owe) ? g.owe : []), ...(g.items ?? []).filter((it) => it.info || it.tickable === false)];
+          return html`<div class="pf-gh"><span>${g.name}${g.phone ? ` · ••••${String(g.phone).slice(-4)}` : ''}</span><span>${tick.length} to prove</span></div>
+          ${tick.map(row)}
+          ${grey.map((it) => html`<div class="pf-it grey"><span style="width:18px"></span><span class="grow">${it.no} · on ${it.mode ?? it.kind}${it.shiftDay && it.shiftDay !== d.shiftDay ? ` · ${pfDay(it.shiftDay)} shift` : ''}<br><span class="m">paid through a receipt, not ticked here</span></span><span class="amt">${rs(it.amountPaise)}</span></div>`)}
+          ${tick.length ? '' : html`<div class="m" style="padding:0 4px">Nothing to tick now. Money for these bills comes in on a receipt in the POS; it then shows here.</div>`}`; });
     list = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="Name, phone, room, bill or receipt no." aria-label="Search guest, room or bill">
       ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
       <div class="pf-list">${body}</div>

@@ -43,8 +43,10 @@ staffProofRoutes.get('/serve/proof', async (c) => {
   // Advances Bookr has confirmed get their receipts now too, not only on the 5-minute round.
   c.executionCtx.waitUntil(pullConfirmed(c.env, w.businessId).catch(() => 0));
   const d = await relay(await fetch(b.url, { headers: b.headers }));
-  // Each sees only their own lists, whatever comes back.
-  const out = w.job === 'booking' ? { advances: d.advances ?? [] } : { waiting: d.waiting ?? [], reading: d.reading ?? [], needs: d.needs ?? [], done: d.done ?? [] };
+  // Each sees only their own lists, whatever comes back: desk staff never see the booking team's uploads.
+  const desk = (k: string) => ((d[k] as { advance?: boolean; items?: { kind?: string }[] }[] | undefined) ?? [])
+    .filter((u) => !u.advance && !(u.items ?? []).some((i) => i.kind === 'advance'));
+  const out = w.job === 'booking' ? { advances: d.advances ?? [] } : { waiting: desk('waiting'), reading: desk('reading'), needs: desk('needs'), done: desk('done') };
   return c.json({ ready: true, job: w.job, name: w.name, shiftDay: d.shiftDay ?? w.shiftDay, ...out });
 });
 
