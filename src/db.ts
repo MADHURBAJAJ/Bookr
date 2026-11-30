@@ -8,7 +8,9 @@ export const SUMMARY_IN_USE = "json_extract(coalesce(ocr_original, '{}'), '$.rep
 export type DB = D1Database;
 
 export function stmt(db: DB, sql: string, ...params: unknown[]): D1PreparedStatement {
-  return db.prepare(sql).bind(...params);
+  // A value left out (undefined) is bound as NULL (30 Nov 2026): live D1 refuses undefined ("D1_TYPE_ERROR") where the test
+  // databases take it, so a field a screen did not send gave a crash instead of the route's own message.
+  return db.prepare(sql).bind(...params.map((p) => (p === undefined ? null : p)));
 }
 
 export async function all<T = Record<string, unknown>>(db: DB, sql: string, ...params: unknown[]): Promise<T[]> {
