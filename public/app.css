@@ -947,3 +947,16 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 .pc-t .more { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; }
 .pc-ln { display: flex; gap: 10px; font-size: 13px; padding: 5px 0; border-top: 1px solid var(--line-soft); }
 .pc-ln .a { margin-left: auto; }
+/* Print and Share (30 Nov 2026): Print shows only the PDF's page pictures. */
+.pdf-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pdf-print { display: none; }
+@media print {
+  body.pdf-printing > *:not(.pdf-print) { display: none !important; }
+  body.pdf-printing .pdf-print { display: block; }
+  .pdf-print img { display: block; width: 100%; height: auto; break-after: page; }
+  .pdf-print img:last-child { break-after: auto; }
+}
+/* A rejected line: shown, struck through, not counted (30 Nov 2026). */
+.cb-rej { text-decoration: line-through; color: var(--muted); }
+.cb-mark { display: block; font-size: 12px; color: var(--muted); }
+.cb-mark.warn { color: #854F0B; }

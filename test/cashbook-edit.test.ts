@@ -30,7 +30,7 @@ describe('changing a line', () => {
     const { o, cashier, base, add, line, clients } = await setup();
     const t = await add(cashier, TODAY, 'expense', '450');
     expect((await cashier.patch(`${base}/entries/${t}`, { amount: '540', narration: 'Bus fare both ways' })).json).toMatchObject({ ok: true, changed: true });
-    expect(await line(TODAY, t)).toMatchObject({ amountPaise: 54000, narration: 'Bus fare both ways', editedByName: expect.any(String), changedAfterCount: false });
+    expect(await line(TODAY, t)).toMatchObject({ amountPaise: 54000, narration: 'Bus fare both ways', editedByName: expect.any(String) });
     // Moved to yesterday: allowed; to an older day: not for the cashier.
     expect((await cashier.patch(`${base}/entries/${t}`, { day: YEST })).status).toBe(200);
     expect((await line(YEST, t)).amountPaise).toBe(54000);
@@ -38,7 +38,9 @@ describe('changing a line', () => {
     const old = await add(cashier, OLD, 'other_out', '200', 'Peon');
     expect((await cashier.patch(`${base}/entries/${old}`, { amount: '250' })).status).toBe(403);
     expect((await cashier.del(`${base}/entries/${old}`)).status).toBe(403);
-    expect((await clients.accountant.patch(`${base}/entries/${old}`, { amount: '250' })).status).toBe(200);
+    // The Accountant never changes an amount (30 Nov 2026), only what it was for, its day or school.
+    expect((await clients.accountant.patch(`${base}/entries/${old}`, { amount: '250' })).status).toBe(403);
+    expect((await clients.accountant.patch(`${base}/entries/${old}`, { narration: 'Old line, details fixed' })).status).toBe(200);
     expect((await o.del(`${base}/entries/${old}`)).status).toBe(200);
     expect((await clients.viewer.patch(`${base}/entries/${t}`, { amount: '1' })).status).toBe(403);
     // Nothing changed: nothing written.
@@ -50,7 +52,7 @@ describe('changing a line', () => {
     expect(hist[2]).toMatchObject({ before: { day: TODAY }, after: { day: YEST } });
   });
 
-  it('refuses fee lines, cash accepted, approved expenses (Reopen first), settle lines and settled days', async () => {
+  it("refuses fee lines, cash accepted, and the cashier's approved expenses (Reopen first)", async () => {
     const { o, cashier, base, add, dayOf, bid } = await setup();
     await cashier.put(`${base}/fee/${TODAY}`, { amount: '5,000' });
     const fee = (await dayOf(TODAY)).entries.find((e: { kind: string }) => e.kind === 'fee');
@@ -63,32 +65,6 @@ describe('changing a line', () => {
     // Reopen: back to waiting, then it can be changed.
     expect((await o.post(`/businesses/${bid}/cashbook-lines/${exp}/review`, { status: null })).status).toBe(200);
     expect((await cashier.patch(`${base}/entries/${exp}`, { amount: '350' })).status).toBe(200);
-    // A short settled by the Owner: its line and the day stay as settled until Undo.
-    await cashier.put(`${base}/count/${YEST}`, { counted: '9,900', note: 'short' });
-    expect((await o.post(`${base}/count/${YEST}/settle`, { how: 'shortage' })).status).toBe(200);
-    const short = (await dayOf(YEST)).entries.find((e: { fromSettle: number }) => e.fromSettle);
-    expect((await o.patch(`${base}/entries/${short.id}`, { amount: '50' })).status).toBe(409);
-    expect((await o.post(`/businesses/${bid}/cashbook-lines/${short.id}/review`, { status: null })).status).toBe(409);
-    expect((await cashier.patch(`${base}/entries/${exp}`, { day: YEST })).status).toBe(409);
   });
 
-  it('a change on a counted day is marked and listed for the Owner; a new count clears it', async () => {
-    const { o, cashier, base, add, line, bid } = await setup();
-    const a = await add(cashier, TODAY, 'expense', '500');
-    await cashier.put(`${base}/count/${TODAY}`, { counted: '9,500' });
-    expect((await line(TODAY, a)).changedAfterCount).toBe(false);
-    await new Promise((r) => setTimeout(r, 5));
-    await cashier.patch(`${base}/entries/${a}`, { amount: '400' });
-    expect((await line(TODAY, a)).changedAfterCount).toBe(true);
-    const look = (await o.get(`/businesses/${bid}/owner-look`)).json;
-    expect(look.changed).toMatchObject([{ bookName: 'Anup Maheshwari', what: 'edit', before: { amountPaise: 50000 }, after: { amountPaise: 40000 } }]);
-    // The Owner's own changes are not listed back to them.
-    await o.patch(`${base}/entries/${a}`, { amount: '450' });
-    expect((await o.get(`/businesses/${bid}/owner-look`)).json.changed).toHaveLength(1);
-    // Counting again: the count is after the change.
-    await new Promise((r) => setTimeout(r, 5));
-    await cashier.put(`${base}/count/${TODAY}`, { counted: '9,550' });
-    expect((await line(TODAY, a)).changedAfterCount).toBe(false);
-    expect((await o.get(`/businesses/${bid}/owner-look`)).json.changed).toHaveLength(0);
-  });
 });

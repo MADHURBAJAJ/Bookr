@@ -19,7 +19,7 @@ const sheet = (cashier: string) => {
 };
 
 describe('cash holders', () => {
-  it('a director who is an Owner keeps his own book: cashiers hand cash to him, he takes it in, spends, hands on and counts, without fees', async () => {
+  it('a director who is an Owner keeps his own book: cashiers hand cash to him, he takes it in, spends and hands on, without fees', async () => {
     const h = await businessWithAllRoles('Bgi Saharanpur');
     const o = h.clients.owner;
     await sql`UPDATE users SET name = 'Anoop Bajaj' WHERE id = ${h.users.owner.id}`;
@@ -55,7 +55,6 @@ describe('cash holders', () => {
     await o.post(`/businesses/${h.bid}/cashbooks/${dir}/entries`, { day: D, kind: 'handover_out', amount: '50,000', to: { kind: 'bank', accountId: bank } });
     const d = (await o.get(`/businesses/${h.bid}/cashbooks/${dir}/day/${D}`)).json;
     expect(d.shouldPaise).toBe(4000000 + 1500000 + 200000 - 200000 - 5000000);
-    expect((await o.put(`/businesses/${h.bid}/cashbooks/${dir}/count/${D}`, { counted: '5,000' })).status).toBe(200);
     // A holder's book always has someone who keeps it.
     expect((await o.patch(`/businesses/${h.bid}/cashbooks/${dir}`, { name: 'Anoop Bajaj (Director)' })).json.error).toMatch(/who keeps/);
     expect((await o.patch(`/businesses/${h.bid}/cashbooks/${dir}`, { name: 'Anoop Bajaj (MD)', cashierUserId: h.users.owner.id })).status).toBe(200);

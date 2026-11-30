@@ -11287,9 +11287,6 @@ const cbWhere = (h) => (h.toKind === 'bank' ? `Bank: ${h.toName}` : h.toName);
 /** All the books: cash with each cashier by branch, cash handed over not yet shown on the other side, and set up. */
 // School screens on the PC (approved 21 Nov 2026): Cash books shows money only; set up and inviting cashiers live on
 // Settings → Schools and cashiers; Today is the school's day (fees, cash with cashiers, and what needs a look).
-const cbCountChip = (b) => (!b.lastCount ? html`<span class="tiny">not counted yet</span>`
-  : b.lastCount.gapPaise === 0 || b.lastCount.settle ? html`<span class="chip ok" title="Counted on ${dayLabel(b.lastCount.day)}">${b.lastCount.gapPaise === 0 ? 'count matches' : 'settled'} · ${shortDay(b.lastCount.day)}</span>`
-    : html`<span class="chip bad" title="Counted on ${dayLabel(b.lastCount.day)}">${b.lastCount.gapPaise < 0 ? 'short' : 'extra'} ₹ ${rs(Math.abs(b.lastCount.gapPaise))} · ${shortDay(b.lastCount.day)}</span>`);
 const cbPhone = (p) => (p ? `${p.slice(3, 8)} ${p.slice(8)}` : '');
 
 /** Cash handed over that waits on the other side, with the Owner's actions; shared by Today and Cash books. */
@@ -11327,7 +11324,7 @@ async function cashBooksView(biz, oldEditId) {
     ${holding.length ? html`<div class="cb-branch"><span>${label}</span><span class="amount">₹ ${rs(sum(l))}</span></div>` : ''}
     ${l.map((b) => html`<a class="list-row cb-book" href="#/b/${biz.id}/cashbook/${b.id}/${d.today}">
       <span><span style="font-weight:500">${b.name}</span>${b.branchName ? html` <span class="tiny">· ${b.branchName}</span>` : ''}
-        <div>${b.cashierUserId || !d.can.setup ? cbCountChip(b) : html`<span class="tiny">${b.invite ? 'invite sent, not joined yet' : 'no cashier yet'}</span> ${cbCountChip(b)}`}</div></span>
+        ${b.cashierUserId || !d.can.setup ? '' : html`<div><span class="tiny">${b.invite ? 'invite sent, not joined yet' : 'no cashier yet'}</span></div>`}</span>
       <span class="amount" style="font-weight:500">₹ ${rs(b.inHandPaise)}</span></a>`)}`);
   const done = d.done.map((h) => html`<div class="list-row">
     <span>${h.fromBookName} → ${cbWhere(h)} <span class="tiny">· ${shortDay(h.day)}${h.settledByName ? ` · ${h.status === 'deposited' ? 'matched' : 'confirmed'} by ${h.settledByName}` : ''}</span> ${cbStatus(h)}
@@ -11590,24 +11587,17 @@ async function schoolTodayView(biz) {
   const fees = first && lastDay && lastDay !== d.today ? await api('GET', `/businesses/${biz.id}/fees/${lastDay}`) : first;
   const rep = fees?.report ? fees : null;
   const total = d.books.reduce((t, b) => t + b.inHandPaise, 0);
-  const notCounted = d.books.filter((b) => b.cashierUserId && b.lastCount?.day !== d.today);
-  const gaps = d.books.filter((b) => b.lastCount && b.lastCount.gapPaise !== 0 && !b.lastCount.settle && b.lastCount.day >= lastDay7(d.today));
   const noCashier = d.books.filter((b) => !b.cashierUserId);
   const tile = (label, value, sub, href) => html`<a class="tile" href="${href}" style="padding:12px;color:inherit;text-decoration:none">
       <div class="tiny">${label}</div><div class="amount" style="text-align:left;font-size:22px;font-weight:500">${value}</div>${sub ? html`<div class="tiny">${sub}</div>` : ''}</a>`;
   const look = [
     ...cbOpenRows(biz, d),
-    ...gaps.map((b) => html`<a class="list-row" href="#/b/${biz.id}/cashbook/${b.id}/${b.lastCount.day}" style="color:inherit">
-      <span>${b.name} counted ₹ ${rs(Math.abs(b.lastCount.gapPaise))} ${b.lastCount.gapPaise < 0 ? 'short' : 'extra'} <span class="tiny">· ${b.branchName ?? ''} · ${shortDay(b.lastCount.day)}</span></span>
-      <span class="chip bad">${b.lastCount.gapPaise < 0 ? 'short' : 'extra'}</span></a>`),
-    ...notCounted.map((b) => html`<a class="list-row" href="#/b/${biz.id}/cashbook/${b.id}/${d.today}" style="color:inherit">
-      <span>${b.name} has not counted today <span class="tiny">· ${b.branchName ?? ''}</span></span><span class="chip wait">count</span></a>`),
     ...(rep ? [] : [html`<a class="list-row" href="#/b/${biz.id}/fees/${d.today}" style="color:inherit"><span>Bring in today's fee report</span><span class="chip wait">Fee check ›</span></a>`]),
     ...(noCashier.length && d.can.setup ? [html`<a class="list-row" href="#/b/${biz.id}/schools" style="color:inherit">
       <span>${noCashier.length === 1 ? `${noCashier[0].name} has not joined` : `${noCashier.length} cashiers have not joined`} <span class="tiny">· invite them by phone</span></span><span class="chip wait">Schools and cashiers ›</span></a>`] : []),
   ];
   const cashiers = d.books.map((b) => html`<a class="list-row" href="#/b/${biz.id}/cashbook/${b.id}/${d.today}" style="color:inherit">
-      <span><span style="font-weight:500">${b.name}</span> <span class="tiny">· ${b.branchName ?? 'cash holder'}</span><div>${cbCountChip(b)}</div></span>
+      <span><span style="font-weight:500">${b.name}</span> <span class="tiny">· ${b.branchName ?? 'cash holder'}</span></span>
       <span class="amount" style="font-weight:500">₹ ${rs(b.inHandPaise)}</span></a>`);
   render(shell(biz, 'dashboard', 'Today', '', html`
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px">
@@ -11665,7 +11655,7 @@ function ownerFrame(biz, tab, head, body) {
   </div>`;
 }
 /** How many things wait on the Owner, shown on the Approve tab (fetched after the page is drawn). */
-const lookCount = (l) => (l.notices ?? []).filter((n) => n.kind !== 'line_removed').length + l.handovers.length + l.expenses.length + l.fees.filter((f) => f.state !== 'kept').length + l.counts.length;
+const lookCount = (l) => (l.notices ?? []).filter((n) => n.kind !== 'line_removed').length + l.handovers.length + l.expenses.length + l.fees.filter((f) => f.state !== 'kept').length;
 function ownerBadge(biz, known) {
   const set = (n) => app.querySelectorAll('[data-olookn]').forEach((x) => { x.textContent = String(n); x.hidden = !n; });
   if (known) return set(lookCount(known));
@@ -11727,7 +11717,7 @@ function cbFrame(biz, b, tab, body) {
   </div>`;
 }
 
-const cbReviewChip = (e) => (e.kind === 'other_in'
+const cbReviewChip = (e) => (e.kind === 'other_in' && e.cashDiff !== 'extra'
   ? html`<span class="chip info">extra</span>${e.headName ? html` <span class="tiny">${e.headName}</span>` : ''}`
   : e.reviewStatus === 'approved' ? html`<span class="chip ok">approved</span>`
     : e.reviewStatus === 'rejected' ? html`<span class="chip bad">rejected</span>`
@@ -11750,9 +11740,25 @@ function cbFeeBox(f, canWrite, seeSheet) {
       <button type="button" class="btn plain" data-cbsettle="kept"><span><b>Keep my ₹ ${rs(diff)}, the office will fix it</b><br><span class="tiny">Stays as "fee not in sheet" until a later sheet has it</span></span></button>
       <button type="button" class="btn plain" data-cbsettle="sheet"><span><b>I added wrong, the sheet is right</b></span></button></div>` : ''}</div>`;
   return html`<div class="cb-box wait"><b>The sheet has ₹ ${rs(diff)} more than you entered.</b>
-    <span>Your book uses the sheet. If that cash is not in your hand, the count shows it short.</span>
+    <span>Your book uses the sheet. If that cash is not in your hand, write it as Cash short.</span>
     ${canWrite ? html`<div class="cb-opts"><button type="button" class="btn" data-cbsettle="sheet">I missed it, the sheet is right</button>
       <a class="btn plain" href="${seeSheet.view}">See the sheet's receipts</a></div>` : ''}</div>`;
+}
+
+/**
+ * What changed on a line (30 Nov 2026), as small lines under it: the head changed after approval, and a change by someone
+ * other than the cashier who wrote it (or any change after approval), with the old and new amount.
+ */
+function cbChangeMarks(e) {
+  const out = [];
+  if (e.headChange) out.push(html`<span class="cb-mark warn">head changed after approval · ${e.headChange.from ?? '—'} → ${e.headChange.to ?? '—'} · ${e.headChange.byName ?? ''}</span>`);
+  const x = e.lastEdit;
+  if (x && (x.afterReview || (x.byId && x.byId !== e.enteredBy))) {
+    const amt = x.before?.amountPaise != null && x.after?.amountPaise != null && x.before.amountPaise !== x.after.amountPaise ? ` · ₹ ${rs(x.before.amountPaise)} → ₹ ${rs(x.after.amountPaise)}` : '';
+    const who = x.byId === me.user.id ? 'you' : x.byName ?? 'someone';
+    out.push(html`<span class="cb-mark ${x.afterReview ? 'warn' : ''}">${x.afterReview ? `changed after ${e.reviewStatus === 'rejected' ? 'rejection' : 'approval'} by ${who}` : `changed by ${who}`}${amt}</span>`);
+  }
+  return out;
 }
 
 async function cashBookDayView(biz, accountId, dayIn) {
@@ -11765,17 +11771,23 @@ async function cashBookDayView(biz, accountId, dayIn) {
   const oPhone = ownerPhone(biz);
   const fold = oPhone && b.cashierUserId !== me.user.id;
   const owner = biz.role === 'owner';
+  const acct = biz.role === 'accountant';
   const w = d.can.write && !d.before && !fold;
+  // Changing lines also on the Owner's folded view (30 Nov 2026): ✎ works wherever the book may be written.
+  const ow = d.can.write && !d.before;
   const prev = addDaysIso(day, -1);
   const next = addDaysIso(day, 1);
-  // Changing a line (approved 22 Nov 2026): a cashier changes their own lines of today and yesterday; the Owner and the
-  // Accountant any day. Not a fee sheet line, an approved or rejected expense, a settle line, cash the other side already
-  // shows, or a day the Owner has settled.
+  // Changing a line (approved 22 Nov 2026, changed 30 Nov 2026): a cashier changes their own waiting lines of today and
+  // yesterday; the Owner any line, any day, also after approval or rejection; the Accountant the same but never an amount.
+  // Not a fee sheet line, a settle line, or cash the other side already shows. Removing: only lines not yet reviewed.
   const yest = addDaysIso(d.today, -1);
-  const changeable = (e) => w && !e.feeReportId && !e.reviewStatus && !e.fromSettle && !d.count?.settle && e.kind !== 'fee'
-    && !(e.kind === 'handover_out' && e.handover?.status !== 'sent') && (d.can.approve || e.day >= yest);
+  const changeable = (e) => ow && !e.feeReportId && !e.fromSettle && e.kind !== 'fee'
+    && !(e.kind === 'handover_out' && e.handover?.status !== 'sent') && (d.can.approve || (!e.reviewStatus && e.day >= yest));
+  // "Ask owner to fix" (30 Nov 2026): the cashier, on a line the Owner already approved or rejected.
+  const askable = (e) => ow && !d.can.approve && e.reviewStatus && e.kind !== 'fee' && !e.feeReportId;
   const del = (e) => (changeable(e) ? html`${e.kind !== 'handover_in' ? html`<button type="button" class="linkbtn tiny" data-cbedit="${e.id}" aria-label="Change this line">✎</button>` : ''}
-    <button type="button" class="linkbtn tiny" data-cbdel="${e.id}" aria-label="Remove this line">✕</button>` : '');
+    ${e.reviewStatus ? '' : html`<button type="button" class="linkbtn tiny" data-cbdel="${e.id}" aria-label="Remove this line">✕</button>`}`
+    : askable(e) ? html`<button type="button" class="linkbtn tiny" data-cbask="${e.id}">Ask owner to fix</button>` : '');
   // Which school an expense is for (28 Nov 2026): a chip on every expense, marked when it is another school's.
   // Owner and Accountant change it any time; the cashier while the line can still be changed.
   const branchChip = (e) => {
@@ -11787,14 +11799,19 @@ async function cashBookDayView(biz, accountId, dayIn) {
       : html` <span class="chip ${other ? 'wait' : 'info'}">${other ? 'for ' : ''}${label}</span>`;
   };
   // Bill photos (28 Nov 2026): the cashier adds them while the line can be changed; Owner and Accountant any time.
-  const canBill = (e) => e.kind === 'expense' && !e.fromSettle && (d.can.approve || (w && !e.reviewStatus && !d.count?.settle && e.day >= yest));
+  const canBill = (e) => e.kind === 'expense' && !e.fromSettle && (d.can.approve || (w && !e.reviewStatus && e.day >= yest));
   const billChip = (e) => {
     if (e.kind !== 'expense') return '';
     const n = billIdsOf(e).length;
     return n ? html` <button type="button" class="chip info cb-chipbtn" data-cbbills="${e.id}" title="See the bill photo">📎 ${n === 1 ? 'bill' : `${n} bills`}</button>`
       : canBill(e) ? html` <button type="button" class="chip wait cb-chipbtn" data-cbaddbill="${e.id}" title="Add a photo of the bill">+ bill photo</button>` : '';
   };
-  const marks = (e) => html`${branchChip(e)}${billChip(e)}${e.editedAt ? html` <button type="button" class="chip info cb-chipbtn" data-cbhist="${e.id}" title="See what changed">edited</button>` : ''}${e.changedAfterCount ? html` <span class="chip wait">changed after count</span>` : ''}`;
+  // The head (30 Nov 2026): Owner and Accountant tap it to change it, before or after approval; not on a rejected line.
+  // A line with no head yet has its own Set head; this chip changes a head already set, approved or not.
+  const headChip = (e) => ((e.kind === 'expense' || e.kind === 'other_in') && d.can.approve && e.reviewStatus !== 'rejected' && e.headId
+    ? html` <button type="button" class="chip info cb-chipbtn" data-cbhead="${e.id}" title="Change the head">${e.headName} ▾</button>` : '');
+  const cashChip = (e) => (e.cashDiff === 'short' ? html` <span class="chip bad">cash short</span>` : e.cashDiff === 'extra' ? html` <span class="chip ok">cash extra</span>` : '');
+  const marks = (e) => html`${cashChip(e)}${headChip(e)}${branchChip(e)}${billChip(e)}${e.editedAt ? html` <button type="button" class="chip info cb-chipbtn" data-cbhist="${e.id}" title="See what changed">edited</button>` : ''}${cbChangeMarks(e)}`;
   const reopen = (e) => (owner && e.kind === 'expense' && e.reviewStatus && !e.fromSettle
     ? html` <button type="button" class="linkbtn tiny" data-oreopen="${e.id}">Reopen</button>` : '');
   const row = (label, sub, amt, sign, cls = '', extra = '') => html`<div class="list-row cb-line ${cls}"><span>${label}${sub ? html`<div class="tiny">${sub}</div>` : ''}</span>
@@ -11814,27 +11831,28 @@ async function cashBookDayView(biz, accountId, dayIn) {
     const inn = CB_IN.includes(e.kind);
     const label = e.kind === 'handover_out' ? html`To ${e.handover ? cbWhere(e.handover) : 'someone'} ${e.handover ? cbStatus(e.handover) : ''}`
       : e.kind === 'handover_in' ? html`${e.narration || 'Cash received'}`
-        : html`${e.narration || e.headName || CB_KIND[e.kind]} ${e.kind === 'expense' || e.kind === 'other_in' ? cbReviewChip(e) : ''}${reopen(e)}`;
-    const sub = e.kind === 'handover_out' ? e.narration : e.reviewStatus === 'rejected' && e.reviewNote ? `Owner: ${e.reviewNote}` : e.kind === 'expense' && e.headName ? e.headName : '';
-    return html`<div data-cbline="${e.id}">${row(html`${label}${marks(e)}`, sub, `₹ ${rs(e.amountPaise)}`, inn ? '+' : '−', '', del(e))}</div>`;
+        : html`${e.cashDiff ? e.narration || '' : e.narration || e.headName || CB_KIND[e.kind]} ${e.kind === 'expense' || e.kind === 'other_in' ? cbReviewChip(e) : ''}${reopen(e)}`;
+    const sub = e.kind === 'handover_out' ? e.narration : e.reviewStatus === 'rejected' ? `${e.reviewNote ? `Owner: ${e.reviewNote} · ` : ''}not counted, back in the balance`
+      : e.kind === 'expense' && e.headName && !d.can.approve && !e.cashDiff ? e.headName : '';
+    const amt = e.reviewStatus === 'rejected' ? html`<span class="cb-rej">₹ ${rs(e.amountPaise)}</span>` : `₹ ${rs(e.amountPaise)}`;
+    return html`<div data-cbline="${e.id}">${row(html`${label}${marks(e)}`, sub, amt, inn ? '+' : '−', '', del(e))}</div>`;
   });
-  const gap = d.count?.gapPaise ?? null;
   const waiting = d.waiting.map((h) => html`<div class="cb-box wait cb-wait"><span><b>${h.fromBookName}</b> sent you ₹ ${rs(h.amountPaise)}
       <span class="tiny">· ${shortDay(h.day)}${h.narration ? ` · ${h.narration}` : ''}</span></span>
     ${d.can.write && h.day <= day ? html`<button type="button" class="btn" style="min-height:36px" data-cbaccept="${h.id}">Got it</button>` : ''}</div>`);
   // A cash holder (no school) takes no fees: money in instead (21 Nov 2026).
   const holder = !b.branchId;
   // Folded (owner phone): Collection, Expenses, Handed over and Received, each one line with its total; tap to open.
-  const sum = (xs) => xs.reduce((t, e) => t + e.amountPaise, 0);
+  const sum = (xs) => xs.reduce((t, e) => t + (e.reviewStatus === 'rejected' ? 0 : e.amountPaise), 0);
   const of = (...kinds) => d.entries.filter((e) => kinds.includes(e.kind));
-  const reviewBtns = (e) => (!owner || e.kind !== 'expense' ? '' : e.reviewStatus ? reopen(e)
+  const reviewBtns = (e) => (!owner || !(e.kind === 'expense' || e.cashDiff === 'extra') ? '' : e.reviewStatus ? reopen(e)
     : e.headId ? html`<span style="display:flex;gap:6px;margin-top:4px"><button type="button" class="btn" style="min-height:32px" data-oapprove="${e.id}">Approve</button>
         <button type="button" class="btn plain" style="min-height:32px" data-oreject="${e.id}">Reject</button></span>`
       : html`<span style="display:block;margin-top:4px" data-oheadbox="${e.id}"><button type="button" class="btn plain" style="min-height:32px" data-ohead="${e.id}">Set head</button></span>`);
-  const subRow = (e) => html`<div class="list-row cb-line cb-sub" data-cbline="${e.id}"><span>${e.kind === 'handover_out' ? html`To ${e.handover ? cbWhere(e.handover) : 'someone'}` : e.narration || e.headName || CB_KIND[e.kind]}${marks(e)}
+  const subRow = (e) => html`<div class="list-row cb-line cb-sub" data-cbline="${e.id}"><span>${e.kind === 'handover_out' ? html`To ${e.handover ? cbWhere(e.handover) : 'someone'}` : e.cashDiff ? e.narration || '' : e.narration || e.headName || CB_KIND[e.kind]}${marks(e)}
       <div class="tiny">${e.kind === 'handover_out' ? (e.handover ? cbStatus(e.handover) : '') : e.kind === 'expense' || e.kind === 'other_in' ? cbReviewChip(e) : ''}
-        ${e.kind === 'expense' && e.headName ? ` · ${e.headName}` : ''}${e.reviewStatus === 'rejected' && e.reviewNote ? ` · "${e.reviewNote}"` : ''}</div>${reviewBtns(e)}</span>
-    <span class="cb-amt ${CB_IN.includes(e.kind) ? 'in' : 'out'}">₹ ${rs(e.amountPaise)}</span></div>`;
+        ${e.reviewStatus === 'rejected' ? ` · ${e.reviewNote ? `"${e.reviewNote}" · ` : ''}not counted` : ''}</div>${reviewBtns(e)}</span>
+    <span class="cb-amt ${CB_IN.includes(e.kind) ? 'in' : 'out'}">${e.reviewStatus === 'rejected' ? html`<span class="cb-rej">₹ ${rs(e.amountPaise)}</span>` : `₹ ${rs(e.amountPaise)}`}${del(e)}</span></div>`;
   const group = (label, sub, total, sign, rows, open = false) => (rows.length ? html`<details class="cb-fold" ${open ? 'open' : ''}>
       <summary class="list-row cb-line"><span><span class="cb-tw"></span>${label}<div class="tiny">${sub}</div></span>
         <span class="cb-amt ${sign === '+' ? 'in' : 'out'}">${sign}₹ ${rs(total)}</span></summary>${rows}</details>` : '');
@@ -11843,7 +11861,7 @@ async function cashBookDayView(biz, accountId, dayIn) {
   const feeState = !f ? '' : f.state === 'agrees' ? html`<span class="chip ok">agrees</span>` : f.state === 'waiting' ? html`<span class="chip wait">sheet not in</span>`
     : f.state === 'less' || f.state === 'more' ? html`<span class="chip wait">sheet ${f.state}</span>` : f.state === 'kept' ? html`<span class="chip bad">kept</span>` : '';
   const exps = of('expense', 'other_out');
-  const toApprove = exps.filter((e) => e.kind === 'expense' && !e.reviewStatus).length;
+  const toApprove = [...exps, ...extras].filter((e) => (e.kind === 'expense' || e.cashDiff === 'extra') && !e.reviewStatus).length;
   const outs = of('handover_out');
   const ins = of('handover_in');
   const folded = fold ? html`
@@ -11853,22 +11871,7 @@ async function cashBookDayView(biz, accountId, dayIn) {
     ${group('Received', `${ins.length} handed to ${holder ? 'them' : 'this book'}`, sum(ins), '+', ins.map(subRow))}
     ${group('Expenses', html`${exps.length} line${exps.length === 1 ? '' : 's'}${toApprove ? html` · <span class="chip info">${toApprove} to approve</span>` : ''}`, sum(exps), '−', exps.map(subRow), toApprove > 0)}
     ${group('Handed over', `${outs.length}${outs.some((e) => e.handover?.status === 'sent') ? ' · waiting' : ''}`, sum(outs), '−', outs.map(subRow))}` : '';
-  // Settling a count short or extra (approved 21 Nov 2026): the Owner only, on the phone and the PC.
-  const settled = d.count?.settle ? html`<div class="cb-box ok"><span>${d.count.settleGapPaise < 0 ? 'Short' : 'Extra'} ₹ ${rs(Math.abs(d.count.settleGapPaise ?? 0))}:
-      ${{ shortage: 'booked as cash shortage', extra: 'booked as cash extra', given_back: 'given back', found: 'found, a line was missed' }[d.count.settle]}
-      <span class="tiny">· ${d.count.settledByName ?? ''}${d.count.settleNote ? ` · "${d.count.settleNote}"` : ''}</span></span>
-      ${owner ? html`<span><button type="button" class="linkbtn" data-ounsettle>Undo</button></span>` : ''}</div>` : '';
-  const settleBox = owner && d.count && !d.count.settle && gap ? html`<form class="cb-settle" id="cb-settle">
-      <b>Settle: cash ${gap < 0 ? 'short' : 'extra'} ₹ ${rs(Math.abs(gap))}</b>
-      ${gap < 0 ? html`<button type="submit" class="btn plain" name="how" value="shortage"><span><b>Book as shortage</b><br><span class="tiny">An expense "Cash shortage" in this book. The book then agrees.</span></span></button>`
-        : html`<button type="submit" class="btn plain" name="how" value="extra"><span><b>Book as extra</b><br><span class="tiny">Money in "Cash extra" in this book. The book then agrees.</span></span></button>
-          <button type="submit" class="btn plain" name="how" value="given_back"><span><b>Given back</b><br><span class="tiny">Someone else's money, given back. Nothing is written.</span></span></button>`}
-      <button type="submit" class="btn plain" name="how" value="found"><span><b>Found it</b><br><span class="tiny">A line was missed. The cashier adds it; if not, the next count shows it again.</span></span></button>
-      <div class="field" style="margin:0"><label for="cbs-n">Note (optional)</label><input id="cbs-n" name="note" placeholder="Told him to check change"></div>
-      <div class="tiny">A short now and extra later of the same money needs nothing: the later count agrees with the book.</div>
-      <div class="form-msg"></div></form>` : '';
   const feeLabel = holder || f?.sheetIn ? '' : typed.length ? 'Change today\'s fee cash' : 'Enter today\'s fee cash';
-  const needCount = !d.count && (holder || typed.length || f?.sheetIn);
   const opts = (list) => list.map((x) => html`<option value="${x}">${x}</option>`);
   const forms = w ? html`
     <div class="cb-btns">
@@ -11876,7 +11879,8 @@ async function cashBookDayView(biz, accountId, dayIn) {
       <button type="button" class="btn plain" data-cbopen="receipt">${holder ? '+ Money in' : '+ Receipt'}</button>
       <button type="button" class="btn plain" data-cbopen="expense">+ Expense</button>
       <button type="button" class="btn plain" data-cbopen="handover">Hand over</button>
-      <button type="button" class="btn ${needCount ? '' : 'plain'}" data-cbopen="count">${d.count ? 'Count again' : 'Count cash'}</button>
+      <button type="button" class="btn plain cb-short" data-cbopen="short">Cash short</button>
+      <button type="button" class="btn plain cb-extra" data-cbopen="extra">Cash extra</button>
     </div>
     <form class="card cb-form" data-cbform="fee" hidden>
       <div style="font-weight:500">Today's fee cash · ${shortDay(day)}</div>
@@ -11924,23 +11928,31 @@ async function cashBookDayView(biz, accountId, dayIn) {
       <div class="tiny">Leaves your book now; waits until the other side shows it.</div>
       <div class="form-msg"></div><div class="form-row"><button class="btn" type="submit">Hand over</button><button class="btn plain" type="button" data-cbclose>Cancel</button></div>
     </form>
-    <form class="card cb-form" data-cbform="count" hidden>
-      <div style="font-weight:500">Count cash · ${shortDay(day)}</div>
-      <div class="field"><label for="cbc-a">Notes and coins counted (₹)</label><input id="cbc-a" name="counted" class="mono" inputmode="decimal" required value="${d.count ? rsIn(d.count.countedPaise) : ''}" placeholder="24,950"></div>
-      <div class="list-row"><span>Should be</span><span class="amount">₹ ${rs(d.shouldPaise)}</span></div>
-      <div data-cbgap></div>
-      <div class="cb-box wait" data-cbway hidden></div>
-      <div class="field" data-cbnote hidden><label for="cbc-n">Why? (needed when short or extra)</label><textarea id="cbc-n" name="note" rows="2" placeholder="Gave ₹ 300 to the peon for the gas cylinder, bill tomorrow">${d.count?.note ?? ''}</textarea>
-        <span class="tiny">The owner sees this note.</span></div>
-      <div class="form-msg"></div><div class="form-row"><button class="btn" type="submit">Save count</button><button class="btn plain" type="button" data-cbclose>Cancel</button></div>
+    <form class="card cb-form" data-cbform="short" hidden>
+      <div style="font-weight:500">Cash short <span class="tiny">· you have less cash than your balance ₹ ${rs(d.shouldPaise)}</span></div>
+      <div class="field"><label for="cbs-a">How much less (₹)</label><input id="cbs-a" name="amount" class="mono" inputmode="decimal" required placeholder="260"></div>
+      <div class="field"><label for="cbs-w">Why</label><input id="cbs-w" name="why" required maxlength="200" placeholder="Tea rejected, money was spent"></div>
+      <div class="tiny">Leaves your balance now. The owner approves it, or rejects it and it comes back to your balance.</div>
+      <div class="form-msg"></div><div class="form-row"><button class="btn" type="submit">Save cash short</button><button class="btn plain" type="button" data-cbclose>Cancel</button></div>
     </form>
+    <form class="card cb-form" data-cbform="extra" hidden>
+      <div style="font-weight:500">Cash extra <span class="tiny">· you have more cash than your balance ₹ ${rs(d.shouldPaise)}</span></div>
+      <div class="field"><label for="cbx2-a">How much more (₹)</label><input id="cbx2-a" name="amount" class="mono" inputmode="decimal" required placeholder="40"></div>
+      <div class="field"><label for="cbx2-w">Why</label><input id="cbx2-w" name="why" required maxlength="200" placeholder="Found in the fee drawer"></div>
+      <div class="tiny">Adds to your balance now. The owner approves it.</div>
+      <div class="form-msg"></div><div class="form-row"><button class="btn" type="submit">Save cash extra</button><button class="btn plain" type="button" data-cbclose>Cancel</button></div>
+    </form>` : '';
+  // Changing a line (✎): its own box, also on the Owner's folded view.
+  const editForm = ow ? html`
     <form class="card cb-form" data-cbform="edit" hidden>
       <input type="hidden" name="id">
       <div style="font-weight:500" data-cbedittitle>Change line</div>
-      <div class="field"><label for="cbx-a">Amount (₹)</label><input id="cbx-a" name="amount" class="mono" inputmode="decimal" required></div>
+      <div class="field"><label for="cbx-a">Amount (₹)</label><input id="cbx-a" name="amount" class="mono" inputmode="decimal" required ${acct ? 'readonly' : ''}>
+        ${acct ? html`<span class="tiny">Only the owner changes an amount. <button type="button" class="linkbtn" data-cbaskamt>Ask owner to fix amount</button></span>` : ''}</div>
       <div class="field"><label for="cbx-n">What for</label><input id="cbx-n" name="narration" maxlength="200"></div>
       <div class="field"><label for="cbx-d">Day</label><input id="cbx-d" name="day" type="date" required min="${d.can.approve || yest < b.openingDate ? b.openingDate : yest}" max="${d.today}"></div>
-      <div class="tiny">${d.can.approve ? 'The old amount stays in the line\'s history.' : 'You can change today\'s and yesterday\'s lines. The old amount stays in the line\'s history.'}${d.count ? ' This day is counted: the owner sees the change.' : ''}</div>
+      ${d.branches.length ? html`<div class="field" data-cbxbranch hidden><label for="cbx-b">Expense for</label><select id="cbx-b" name="forBranchId">${branchOptions(d.branches, b.branchId, b.branchId)}</select></div>` : ''}
+      <div class="tiny">${owner ? 'The old figures stay in the line\'s history. An approved line stays approved.' : acct ? 'The old figures stay in the line\'s history. A line already approved stays approved, and the owner gets a notice.' : 'You can change today\'s and yesterday\'s lines. The old amount stays in the line\'s history.'}</div>
       <div class="form-msg"></div><div class="form-row"><button class="btn" type="submit">Save change</button><button class="btn plain" type="button" data-cbclose>Cancel</button></div>
     </form>` : '';
   const body = html`
@@ -11951,7 +11963,8 @@ async function cashBookDayView(biz, accountId, dayIn) {
         ${day < d.today ? html`<a class="btn plain" href="#/b/${biz.id}/cashbook/${b.id}/${next}" aria-label="Next day">›</a>` : html`<span class="btn plain off">›</span>`}
       </nav>
       ${d.before ? html`<div class="note">This book starts on ${dayLabel(b.openingDate)}.</div>` : html`
-      <div><div class="cb-big">₹ ${rs(d.shouldPaise)}</div><div class="tiny">should be in hand${f?.sheetIn ? html` · <span class="chip ok">sheet in</span>` : typed.length ? html` · <span class="chip wait">sheet not in yet</span>` : ''}</div></div>`}
+      <div><div class="cb-big">₹ ${rs(d.shouldPaise)}</div><div class="tiny">balance${f?.sheetIn ? html` · <span class="chip ok">sheet in</span>` : typed.length ? html` · <span class="chip wait">sheet not in yet</span>` : ''}</div>
+        ${(d.rejected ?? []).map((r) => html`<div class="tiny" style="color:#854F0B">includes ₹ ${rs(r.amountPaise)} rejected: ${r.narration || 'expense'} (${shortDay(r.day)})</div>`)}</div>`}
       ${b.closedAt ? html`<div class="cb-box info">This book is closed: read only. Reopen it on Schools and cashiers.</div>` : ''}
       ${waiting}
       ${(d.notices ?? []).map((n) => html`<div class="cb-box bad cb-notice"><span><b>${n.byName ?? 'The owner'} removed an expense</b><br>
@@ -11964,13 +11977,11 @@ async function cashBookDayView(biz, accountId, dayIn) {
         ${others}`}
         ${(d.removed ?? []).map((r) => html`<div class="list-row cb-line cb-removed"><span><s>${r.narration || 'Expense'}</s>
             <div class="tiny">removed by ${r.removedByName ?? 'the owner'}${r.note ? ` · ${r.note}` : ''} · not in the total</div></span><span class="cb-amt"><s>₹ ${rs(r.amountPaise)}</s></span></div>`)}
-        <div class="list-row cb-total"><span>Should be in hand</span><span class="amount">₹ ${rs(d.shouldPaise)}</span></div>
-        ${d.count ? html`<div class="list-row"><span>Counted${d.count.countedByName ? html` <span class="tiny">by ${d.count.countedByName}</span>` : ''}</span><span class="amount">₹ ${rs(d.count.countedPaise)}</span></div>
-          <div class="cb-gap ${gap === 0 ? 'ok' : 'bad'}">${gap === 0 ? 'Count matches ✓' : `Cash ${gap < 0 ? 'short' : 'extra'} ₹ ${rs(Math.abs(gap))}`}
-            ${d.count.note ? html`<div class="tiny">"${d.count.note}"</div>` : ''}</div>` : ''}
+        <div class="list-row cb-total"><span>Balance</span><span class="amount">₹ ${rs(d.shouldPaise)}</span></div>
+        ${d.oldCount ? html`<div class="tiny">Counted ₹ ${rs(d.oldCount.countedPaise)}${d.oldCount.countedByName ? ` by ${d.oldCount.countedByName}` : ''} (counting stopped on 30 Nov)${d.oldCount.note ? ` · "${d.oldCount.note}"` : ''}</div>` : ''}
       </section>
-      ${settled}${settleBox}
-      ${forms}
+      ${d.before ? '' : pdfButtons(!d.can.approve)}
+      ${forms}${editForm}
       ${oPhone ? html`<div class="form-row" style="justify-content:space-between"><a class="tiny" href="#/b/${biz.id}/cbdays/${b.id}">All days of ${b.name} ›</a>
           ${!fold ? html`<a class="tiny" href="#/b/${biz.id}/cbhanded/${b.id}">Handed over ›</a>` : ''}</div>`
         : !cbIsCashier(biz) && biz.role !== 'entry_staff' ? html`<a class="tiny" href="#/b/${biz.id}/cashbooks">All cash books</a>` : ''}
@@ -11987,8 +11998,7 @@ async function cashBookDayView(biz, accountId, dayIn) {
   act('[data-cbdel]', async (x) => { if (confirm('Remove this line from the book?')) await api('DELETE', `${base}/entries/${x.dataset.cbdel}`); });
   act('[data-cbaccept]', (x) => api('POST', `/businesses/${biz.id}/handovers/${x.dataset.cbaccept}/receive`, { day }));
   act('[data-cbsettle]', (x) => api('PUT', `${base}/fee/${day}/settle`, { how: x.dataset.cbsettle || null }));
-  // The Owner: settle a count, approve or reject an expense, set its head (21 Nov 2026).
-  act('[data-ounsettle]', async () => { if (confirm('Undo this settle? A line written for it is removed.')) await api('DELETE', `${base}/count/${day}/settle`); });
+  // The Owner: approve or reject an expense or cash extra, set its head (21 Nov 2026).
   act('[data-oapprove]', (x) => api('POST', `/businesses/${biz.id}/cashbook-lines/${x.dataset.oapprove}/review`, { status: 'approved' }));
   act('[data-oreject]', async (x) => {
     const note = prompt('Why is it rejected? The cashier sees this.');
@@ -12048,16 +12058,38 @@ async function cashBookDayView(biz, accountId, dayIn) {
       line.after(box);
     } catch (err) { alert(err.message); }
   }));
-  const sf = document.getElementById('cb-settle');
-  sf?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const msg = sf.querySelector('.form-msg');
-    sf.querySelectorAll('button').forEach((x) => { x.disabled = true; });
-    try {
-      await api('POST', `${base}/count/${day}/settle`, { how: e.submitter?.value, note: sf.elements.note.value });
-      await reload();
-    } catch (err) { msg.textContent = err.message; msg.className = 'form-msg error'; sf.querySelectorAll('button').forEach((x) => { x.disabled = false; }); }
-  });
+  // The head chip (30 Nov 2026): Owner and Accountant pick another head in place.
+  app.querySelectorAll('[data-cbhead]').forEach((x) => x.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    if (x.nextElementSibling?.matches('select[data-cbheadpick]')) return;
+    const e = d.entries.find((y) => y.id === x.dataset.cbhead);
+    const type = e.kind === 'expense' ? 'expense' : 'income';
+    const sel = document.createElement('select');
+    sel.dataset.cbheadpick = '';
+    sel.className = 'compact';
+    sel.setAttribute('aria-label', 'Head');
+    sel.innerHTML = html`<option value="">Pick a head…</option>${d.heads.filter((h) => h.type === type).map((h) => html`<option value="${h.id}" ${h.id === e.headId ? 'selected' : ''}>${h.name}</option>`)}`.__html;
+    x.after(sel);
+    sel.focus();
+    sel.addEventListener('change', async () => {
+      if (!sel.value || sel.value === e.headId) return;
+      sel.disabled = true;
+      try { await api('PUT', `/businesses/${biz.id}/cashbook-lines/${e.id}/head`, { headId: sel.value }); await reload(); }
+      catch (err) { alert(err.message); sel.disabled = false; }
+    });
+  }));
+  // Ask owner to fix (30 Nov 2026): what is wrong, in a few words; every Owner gets it.
+  const askFix = async (id, what) => {
+    const note = prompt(`${what}\n\nWhat is wrong? The owner sees this.`, '');
+    if (!note?.trim()) return;
+    try { await api('POST', `/businesses/${biz.id}/cashbook-lines/${id}/ask-fix`, { note: note.trim() }); doneToast('Sent to the owner.', null, null); }
+    catch (err) { alert(err.message); }
+  };
+  app.querySelectorAll('[data-cbask]').forEach((x) => x.addEventListener('click', () => {
+    const e = d.entries.find((y) => y.id === x.dataset.cbask);
+    askFix(e.id, `${cbLineName(e)} · ₹ ${rs(e.amountPaise)}`);
+  }));
+  pdfWire(() => cbDayDoc(biz, d), () => pdfName(`Cash book ${b.name} ${day}`));
   if (oPhone) ownerBadge(biz);
   const forms$ = [...app.querySelectorAll('[data-cbform]')];
   const open = (k) => {
@@ -12069,21 +12101,39 @@ async function cashBookDayView(biz, accountId, dayIn) {
   app.querySelectorAll('[data-cbopen]').forEach((x) => x.addEventListener('click', () => open(x.dataset.cbopen)));
   app.querySelectorAll('[data-cbclose]').forEach((x) => x.addEventListener('click', () => { forms$.forEach((fm) => { fm.hidden = true; }); }));
   const fm = (k) => forms$.find((x) => x.dataset.cbform === k);
-  if (!forms$.length) return;
   const ef = fm('edit');
-  app.querySelectorAll('[data-cbedit]').forEach((x) => x.addEventListener('click', () => {
-    const e = d.entries.find((y) => y.id === x.dataset.cbedit);
-    ef.elements.id.value = e.id;
-    ef.elements.amount.value = rsIn(e.amountPaise);
-    ef.elements.narration.value = e.narration ?? '';
-    ef.elements.day.value = e.day;
-    ef.querySelector('[data-cbedittitle]').textContent = `Change: ${e.kind === 'handover_out' ? 'cash handed over' : CB_KIND[e.kind] ?? 'line'}`;
-    ef.querySelector('label[for=cbx-n]').textContent = e.kind === 'handover_out' ? 'Note' : 'What for';
-    open('edit');
-  }));
-  onSubmit(ef, async (x) => {
-    const r = await api('PATCH', `${base}/entries/${x.id}`, { amount: x.amount, narration: x.narration, day: x.day });
-    if (r.changed && x.day !== day) doneToast(`Moved to ${shortDay(x.day)}`);
+  if (ef) {
+    let editing = null;
+    app.querySelectorAll('[data-cbedit]').forEach((x) => x.addEventListener('click', () => {
+      const e = d.entries.find((y) => y.id === x.dataset.cbedit);
+      editing = e;
+      ef.elements.id.value = e.id;
+      ef.elements.amount.value = rsIn(e.amountPaise);
+      ef.elements.narration.value = e.narration ?? '';
+      ef.elements.day.value = e.day;
+      const br = ef.querySelector('[data-cbxbranch]');
+      if (br) { br.hidden = e.kind !== 'expense'; if (e.kind === 'expense') ef.elements.forBranchId.value = e.forBranchId ?? ''; }
+      ef.querySelector('[data-cbedittitle]').textContent = `Change: ${e.kind === 'handover_out' ? 'cash handed over' : e.cashDiff === 'short' ? 'cash short' : e.cashDiff === 'extra' ? 'cash extra' : CB_KIND[e.kind] ?? 'line'}${e.reviewStatus ? ` (${e.reviewStatus})` : ''}`;
+      ef.querySelector('label[for=cbx-n]').textContent = e.kind === 'handover_out' ? 'Note' : e.cashDiff ? 'Why' : 'What for';
+      open('edit');
+    }));
+    ef.querySelector('[data-cbaskamt]')?.addEventListener('click', () => editing && askFix(editing.id, `${cbLineName(editing)} · ₹ ${rs(editing.amountPaise)}`));
+    onSubmit(ef, async (x) => {
+      const e = d.entries.find((y) => y.id === x.id);
+      const r = await api('PATCH', `${base}/entries/${x.id}`, { ...(acct ? {} : { amount: x.amount }), narration: x.narration, day: x.day,
+        ...(e?.kind === 'expense' && x.forBranchId ? { forBranchId: x.forBranchId } : {}) });
+      if (r.changed && x.day !== day) doneToast(`Moved to ${shortDay(x.day)}`);
+      await reload();
+    });
+  }
+  if (!w) return;
+  // Cash short and cash extra (30 Nov 2026), in place of counting.
+  onSubmit(fm('short'), async (x) => {
+    await api('POST', `${base}/entries`, { day, kind: 'expense', cashDiff: 'short', amount: x.amount, narration: x.why });
+    await reload();
+  });
+  onSubmit(fm('extra'), async (x) => {
+    await api('POST', `${base}/entries`, { day, kind: 'other_in', cashDiff: 'extra', amount: x.amount, narration: x.why });
     await reload();
   });
   onSubmit(fm('fee'), async (x) => {
@@ -12120,61 +12170,23 @@ async function cashBookDayView(biz, accountId, dayIn) {
     await api('POST', `${base}/entries`, body2);
     await reload();
   });
-  const cf = fm('count');
-  const showGap = () => {
-    const p = cbRupees(cf.querySelector('[name=counted]').value);
-    const g = Number.isNaN(p) || cf.querySelector('[name=counted]').value.trim() === '' ? null : p - d.shouldPaise;
-    cf.querySelector('[data-cbgap]').innerHTML = g == null ? '' : g === 0 ? '<div class="cb-gap ok">Matches ✓</div>'
-      : `<div class="cb-gap bad">Cash ${g < 0 ? 'short' : 'extra'} ₹ ${rs(Math.abs(g))}</div>`;
-    cf.querySelector('[data-cbnote]').hidden = !g;
-  };
-  cf.querySelector('[name=counted]').addEventListener('input', () => { otherwise = false; cf.querySelector('[data-cbway]').hidden = true; showGap(); });
-  showGap();
-  // Counting extra while cash sent to this book waits (21 Nov 2026): ask to tap Got it first.
-  const sentHere = d.waiting.filter((h) => h.day <= day);
-  const sentTotal = sentHere.reduce((t, h) => t + h.amountPaise, 0);
-  let otherwise = false;
-  const saveCount = async () => { await api('PUT', `${base}/count/${day}`, { counted: cf.elements.counted.value, note: cf.elements.note.value }); await reload(); };
-  onSubmit(cf, async (x) => {
-    const g = cbRupees(x.counted) - d.shouldPaise;
-    if (sentTotal && g > 0 && !otherwise) {
-      const way = cf.querySelector('[data-cbway]');
-      way.innerHTML = html`<b>Cash extra ₹ ${rs(g)}?</b>
-        <span>${sentHere.map((h) => `${h.fromBookName} sent you ₹ ${rs(h.amountPaise)}`).join(', ')}, not accepted yet. If you have it, tap Got it first, then count.</span>
-        <span class="form-row"><button type="button" class="btn" data-cbwayyes>Got it, then count</button><button type="button" class="btn plain" data-cbwayno>It's something else</button></span>`.__html;
-      way.hidden = false;
-      way.querySelector('[data-cbwayyes]').addEventListener('click', async (e) => {
-        e.target.disabled = true;
-        try {
-          for (const h of sentHere) await api('POST', `/businesses/${biz.id}/handovers/${h.id}/receive`, { day });
-          await saveCount();
-        } catch (err) { alert(err.message); await reload(); }
-      });
-      way.querySelector('[data-cbwayno]').addEventListener('click', () => { otherwise = true; way.hidden = true; cf.requestSubmit(); });
-      return;
-    }
-    await saveCount();
-  });
 }
 
-/** Days: each day of the book, newest first, with its count and whether the fee sheet agrees. */
+/** Days: each day of the book, newest first, with its balance and whether the fee sheet agrees. */
 async function cbDaysView(biz, accountId) {
   const d = await api('GET', `/businesses/${biz.id}/cashbooks/${accountId}/days`);
   const b = d.book;
   const feeNote = (f) => (!f ? '' : f.state === 'waiting' ? 'sheet not in' : f.state === 'less' || f.state === 'more' ? 'sheet differs' : f.state === 'kept' ? 'fee not in sheet' : '');
   const rows = d.days.map((x) => {
-    const k = x.count;
-    const chip = !k ? html`<span class="chip wait">not counted</span>` : k.gapPaise === 0 ? html`<span class="chip ok">matches</span>`
-      : html`<span class="chip bad">${k.gapPaise < 0 ? 'short' : 'extra'} ${rs(Math.abs(k.gapPaise))}</span>`;
     const note = feeNote(x.fee);
     return html`<a class="list-row cb-book" href="#/b/${biz.id}/cashbook/${b.id}/${x.day}">
       <span><span style="font-weight:500">${cbDayName(x.day)}</span>${x.day === d.today ? html` <span class="tiny">today</span>` : ''}
         ${note ? html`<div class="tiny">${note}</div>` : ''}</span>
-      <span style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">${chip}<span class="amount tiny">₹ ${rs(x.shouldPaise)}</span></span></a>`;
+      <span class="amount">₹ ${rs(x.shouldPaise)}</span></a>`;
   });
   render(cbFrame(biz, b, 'days', html`<div class="cb"><h2 style="margin:0;font-size:16px">Your days</h2>
     <section class="card cb-card">${rows.length ? rows : html`<div class="note">This book starts on ${dayLabel(b.openingDate)}.</div>`}</section>
-    <div class="tiny">The amount is what should have been in hand at the end of the day. Tap a day to open it.</div></div>`));
+    <div class="tiny">The amount is the balance at the end of the day. Tap a day to open it.</div></div>`));
   wireShell();
 }
 
@@ -12201,6 +12213,280 @@ async function cbHandedView(biz, accountId) {
     x.disabled = true;
     try { await api('POST', `/businesses/${biz.id}/handovers/${x.dataset.cbaccept}/receive`, { day: todayIst() }); await cbHandedView(biz, accountId); } catch (err) { alert(err.message); x.disabled = false; }
   }));
+}
+
+// ---- Print and Share (approved 30 Nov 2026), for cashiers too: a day of a cash book, or the report, drawn as A4 pages on
+// the phone itself and made into a PDF of those page pictures (so ₹ and Hindi words print as they show). Share opens the
+// phone's share sheet (WhatsApp, Files); a phone or PC that cannot share a file downloads it. Print prints the same pages,
+// so the paper and the shared copy match. Nothing is stored and no link is made.
+const PDF_W = 1240;
+const PDF_H = 1754;
+/**
+ * A document is { title, sub, made, cols, blocks }. Blocks, top to bottom:
+ *   { t: 'h', text, right }           a heading (a cashier's name, with their balance on the right)
+ *   { t: 'p', text }                  a small grey line
+ *   { t: 'band', text, cols, w }      a grey band: a day, or column names
+ *   { t: 'row', text, sub, cols, w, bold, strike, indent }   a line with amounts in columns (right-aligned)
+ *   { t: 'rule' } { t: 'gap' } { t: 'page' }   a line, some space, a new page
+ * `cols` are the column texts left to right; `w` their widths (default: the document's `cols`).
+ */
+function pdfDraw(doc) {
+  const M = 80;
+  const top = M + 118;
+  const bottom = PDF_H - M - 50;
+  const F = (size, bold) => `${bold ? '600 ' : ''}${size}px system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Devanagari", sans-serif`;
+  const fit = (ctx, text, w) => {
+    const s0 = String(text ?? '');
+    if (ctx.measureText(s0).width <= w) return s0;
+    let s = s0;
+    while (s.length > 1 && ctx.measureText(`${s}…`).width > w) s = s.slice(0, -1);
+    return `${s}…`;
+  };
+  const tall = (b) => ({ gap: 18, rule: 22, h: 60, p: 36, band: 52 }[b.t] ?? (b.sub ? 74 : 46));
+  const pages = [[]];
+  let y = top;
+  for (const b of doc.blocks) {
+    if (b.t === 'page') { if (pages[pages.length - 1].length) { pages.push([]); y = top; } continue; }
+    const h = tall(b);
+    if (y + h > bottom && pages[pages.length - 1].length) { pages.push([]); y = top; }
+    pages[pages.length - 1].push({ ...b, y, h });
+    y += h;
+  }
+  const grey = '#5F5E5A';
+  return pages.map((items, i) => {
+    const cv = document.createElement('canvas');
+    cv.width = PDF_W; cv.height = PDF_H;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, PDF_W, PDF_H);
+    g.textBaseline = 'alphabetic';
+    const text = (s, x, yy, font, color = '#1F1E1D', align = 'left') => { g.font = font; g.fillStyle = color; g.textAlign = align; g.fillText(s, x, yy); };
+    const line = (y1, color = '#D3D1C7', w = 2) => { g.strokeStyle = color; g.lineWidth = w; g.beginPath(); g.moveTo(M, y1); g.lineTo(PDF_W - M, y1); g.stroke(); };
+    g.font = F(32, true);
+    text(fit(g, doc.title, PDF_W - 2 * M - 200), M, M + 32, F(32, true));
+    if (pages.length > 1) text(`Page ${i + 1} of ${pages.length}`, PDF_W - M, M + 32, F(21), grey, 'right');
+    g.font = F(23);
+    text(fit(g, doc.sub ?? '', PDF_W - 2 * M), M, M + 72, F(23), grey);
+    line(M + 96, '#888780', 2);
+    for (const b of items) {
+      const w = b.w ?? doc.cols ?? [];
+      const total = w.reduce((t, x) => t + x, 0);
+      const colStart = PDF_W - M - total;
+      const edges = w.map((_, k) => colStart + w.slice(0, k + 1).reduce((t, x) => t + x, 0));
+      const leftW = colStart - M - 24 - (b.indent ?? 0);
+      if (b.t === 'rule') { line(b.y + 11); continue; }
+      if (b.t === 'gap') continue;
+      if (b.t === 'h') {
+        g.font = F(30, true);
+        const rw = b.right ? g.measureText(b.right).width + 30 : 0;
+        text(fit(g, b.text, PDF_W - 2 * M - rw), M, b.y + 40, F(30, true));
+        if (b.right) text(b.right, PDF_W - M, b.y + 40, F(30, true), '#1F1E1D', 'right');
+        continue;
+      }
+      if (b.t === 'p') { g.font = F(21); text(fit(g, b.text, PDF_W - 2 * M), M, b.y + 26, F(21), grey); continue; }
+      if (b.t === 'band') {
+        g.fillStyle = '#F1EFE8'; g.fillRect(M - 10, b.y + 6, PDF_W - 2 * M + 20, b.h - 10);
+        g.font = F(23, true);
+        text(fit(g, b.text, leftW), M, b.y + 36, F(23, true));
+        (b.cols ?? []).forEach((c, k) => text(c ?? '', edges[k], b.y + 36, F(21), grey, 'right'));
+        continue;
+      }
+      const x0 = M + (b.indent ?? 0);
+      const color = b.strike ? '#888780' : '#1F1E1D';
+      g.font = F(25, b.bold);
+      const main = fit(g, b.text, leftW);
+      text(main, x0, b.y + 32, F(25, b.bold), color);
+      if (b.strike) { g.strokeStyle = color; g.lineWidth = 2; g.beginPath(); g.moveTo(x0, b.y + 23); g.lineTo(x0 + g.measureText(main).width, b.y + 23); g.stroke(); }
+      (b.cols ?? []).forEach((c, k) => {
+        if (c == null || c === '') return;
+        text(String(c), edges[k], b.y + 32, F(25, b.bold), color, 'right');
+        if (b.strike) { g.font = F(25, b.bold); const cw = g.measureText(String(c)).width; g.beginPath(); g.moveTo(edges[k] - cw, b.y + 23); g.lineTo(edges[k], b.y + 23); g.stroke(); }
+      });
+      if (b.sub) { g.font = F(20); text(fit(g, b.sub, leftW), x0, b.y + 62, F(20), grey); }
+    }
+    g.font = F(19);
+    text(fit(g, doc.made ?? '', PDF_W - 2 * M), M, PDF_H - M + 10, F(19), grey);
+    return cv;
+  });
+}
+
+/** A PDF of page pictures (JPEG), one A4 page each. */
+async function pdfFromCanvases(canvases) {
+  const enc = new TextEncoder();
+  const jpgs = await Promise.all(canvases.map((c) => new Promise((ok, bad) => c.toBlob((b) => (b ? b.arrayBuffer().then((a) => ok(new Uint8Array(a)), bad) : bad(new Error('Could not draw the page.'))), 'image/jpeg', 0.85))));
+  const parts = [];
+  const offs = [];
+  let len = 0;
+  const push = (x) => { const u = typeof x === 'string' ? enc.encode(x) : x; parts.push(u); len += u.length; };
+  const obj = (n, dict, stream) => {
+    offs[n] = len;
+    push(`${n} 0 obj\n${dict}\n`);
+    if (stream) { push('stream\n'); push(stream); push('\nendstream\n'); }
+    push('endobj\n');
+  };
+  push('%PDF-1.4\n');
+  push(new Uint8Array([37, 226, 227, 207, 211, 10]));
+  const W = 595.28;
+  const H = 841.89;
+  const kids = canvases.map((_, i) => `${3 + 3 * i} 0 R`).join(' ');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Kids [${kids}] /Count ${canvases.length} >>`);
+  canvases.forEach((c, i) => {
+    const [page, cont, img] = [3 + 3 * i, 4 + 3 * i, 5 + 3 * i];
+    const draw = enc.encode(`q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`);
+    obj(page, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${img} 0 R >> >> /Contents ${cont} 0 R >>`);
+    obj(cont, `<< /Length ${draw.length} >>`, draw);
+    obj(img, `<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpgs[i].length} >>`, jpgs[i]);
+  });
+  const n = 2 + 3 * canvases.length;
+  const xref = len;
+  push(`xref\n0 ${n + 1}\n0000000000 65535 f \n${offs.slice(1).map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`);
+  push(`trailer\n<< /Size ${n + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
+/** Share: the phone's share sheet with the PDF file; where that cannot take a file, the file downloads. */
+async function pdfShare(doc, fileName) {
+  const blob = await pdfFromCanvases(pdfDraw(doc));
+  const file = new File([blob], fileName, { type: 'application/pdf' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: doc.title }); return 'shared'; }
+    catch (e) { if (e?.name === 'AbortError') return 'cancelled'; }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = fileName;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return 'downloaded';
+}
+
+/** Print: the same pages as the PDF, in the phone's or PC's print box. */
+async function pdfPrint(doc) {
+  const box = document.createElement('div');
+  box.className = 'pdf-print';
+  for (const c of pdfDraw(doc)) {
+    const img = new Image();
+    img.src = c.toDataURL('image/jpeg', 0.9);
+    img.alt = '';
+    box.append(img);
+    await img.decode().catch(() => {});
+  }
+  document.body.append(box);
+  document.body.classList.add('pdf-printing');
+  const done = () => { box.remove(); document.body.classList.remove('pdf-printing'); };
+  addEventListener('afterprint', done, { once: true });
+  window.print();
+  // Some phones return from print() at once and never send afterprint: clean up later.
+  setTimeout(() => { if (document.body.contains(box) && !matchMedia('print').matches) done(); }, 60000);
+}
+
+/** Share and Print buttons for a document made when tapped; one line of what happened under them. */
+function pdfButtons(main = true) {
+  return html`<div class="pdf-btns"><button type="button" class="btn ${main ? '' : 'plain'}" data-pdfshare>Share</button>
+    <button type="button" class="btn plain" data-pdfprint>Print</button></div><div class="tiny" data-pdfmsg></div>`;
+}
+function pdfWire(makeDoc, fileName) {
+  const msg = (t) => { const m = app.querySelector('[data-pdfmsg]'); if (m) m.textContent = t; };
+  app.querySelector('[data-pdfshare]')?.addEventListener('click', async (e) => {
+    e.target.disabled = true; msg('Making the PDF…');
+    try { const r = await pdfShare(makeDoc(), fileName()); msg(r === 'downloaded' ? 'Saved as a PDF in Downloads.' : ''); }
+    catch (err) { msg(err.message); }
+    e.target.disabled = false;
+  });
+  app.querySelector('[data-pdfprint]')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    try { await pdfPrint(makeDoc()); } catch (err) { msg(err.message); }
+    e.target.disabled = false;
+  });
+}
+const pdfName = (s) => `${s.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim()}.pdf`;
+const pdfMade = () => `Made ${new Date().toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })} by ${me.user.name} · Bookr`;
+const cbHandText = (h) => (h.status === 'sent' ? 'waiting' : h.status === 'deposited' ? 'in the bank' : 'got it');
+/** What a line is, in words, for the PDF and the screens. */
+const cbLineName = (e) => (e.cashDiff === 'short' ? `Cash short${e.narration ? `: ${e.narration}` : ''}` : e.cashDiff === 'extra' ? `Cash extra${e.narration ? `: ${e.narration}` : ''}`
+  : e.narration || e.headName || CB_KIND[e.kind] || '—');
+const cbStateText = (e) => (e.reviewStatus === 'approved' ? 'approved' : e.reviewStatus === 'rejected' ? 'rejected, not counted'
+  : e.kind === 'expense' || e.cashDiff === 'extra' ? 'waiting' : '');
+
+/** One day of a book as a document (the Share and Print of the day page). */
+function cbDayDoc(biz, d) {
+  const b = d.book;
+  const f = d.fee;
+  const sum = (xs) => xs.reduce((t, e) => t + e.amountPaise, 0);
+  const sheetLines = d.entries.filter((e) => e.feeReportId);
+  const typed = d.entries.filter((e) => e.kind === 'fee' && !e.feeReportId);
+  const feeCash = sum(sheetLines) + (typed.length && f ? f.countsPaise : 0);
+  const row = (text, sub, p, sign, x = {}) => ({ t: 'row', text, sub, cols: [p == null ? '' : `${sign}${rs(p)}`], ...x });
+  const blocks = [row('Opening', '', d.openingPaise, '')];
+  if (b.branchId) {
+    blocks.push(row('Fee cash', f?.sheetIn ? `fee sheet ✓${f.sheetReceipts ? ` · ${f.sheetReceipts} receipts` : ''}` : typed.length ? `your total${f?.receipts ? ` · ${f.receipts} receipts` : ''} · sheet not in yet` : 'not entered',
+      typed.length || sheetLines.length ? feeCash : null, '+ '));
+  }
+  const ins = d.entries.filter((e) => e.kind === 'other_in' || e.kind === 'handover_in');
+  const outs = d.entries.filter((e) => e.kind === 'expense' || e.kind === 'other_out');
+  const hands = d.entries.filter((e) => e.kind === 'handover_out');
+  const subOf = (e) => [e.kind === 'expense' && !e.cashDiff ? e.headName : '', cbStateText(e),
+    e.kind === 'expense' && e.forBranchName && e.forBranchId !== b.branchId ? `for ${e.forBranchName}` : '',
+    e.headChange ? `head changed after approval: ${e.headChange.from ?? '—'} → ${e.headChange.to ?? '—'}` : '',
+    e.lastEdit?.afterReview ? `changed after ${e.reviewStatus === 'rejected' ? 'rejection' : 'approval'}` : '',
+    e.reviewStatus === 'rejected' && e.reviewNote ? `"${e.reviewNote}"` : ''].filter(Boolean).join(' · ');
+  ins.forEach((e) => blocks.push(row(e.kind === 'handover_in' ? e.narration || 'Cash received' : cbLineName(e), subOf(e), e.amountPaise, '+ ', { strike: e.reviewStatus === 'rejected' })));
+  outs.forEach((e) => blocks.push(row(cbLineName(e), subOf(e), e.amountPaise, '− ', { strike: e.reviewStatus === 'rejected' })));
+  hands.forEach((e) => blocks.push(row(`Handed over to ${e.handover?.toName ?? 'someone'}`, [e.handover ? cbHandText(e.handover) : '', e.narration].filter(Boolean).join(' · '), e.amountPaise, '− ')));
+  blocks.push({ t: 'rule' }, row('Balance', '', d.shouldPaise, '', { bold: true }));
+  for (const r of d.rejected ?? []) blocks.push({ t: 'p', text: `includes ₹ ${rs(r.amountPaise)} rejected: ${r.narration || 'expense'} (${shortDay(r.day)})` });
+  return { title: `${b.branchName ? b.cashierName ?? b.name : b.name}${b.branchName ? ` · ${b.branchName}` : ''}`,
+    sub: `${biz.name} · Cash book ${cbDayName(d.day)} ${d.day.slice(0, 4)}`, made: pdfMade(), cols: [260], blocks };
+}
+
+/** The report (one cashier or all) as a document: a summary page for all, then each cashier's days. */
+function cbReportDoc(r, period) {
+  const blocks = [];
+  const who = (x) => `${x.book.name}${x.book.branchName ? ` · ${x.book.branchName}` : ''}`;
+  const sum = (f) => r.reports.reduce((a, x) => a + (x.totals ? f(x) : 0), 0);
+  if (r.all) {
+    const w = [150, 150, 140, 150, 150, 160];
+    blocks.push({ t: 'h', text: `${r.business} · All cashiers`, right: `₹ ${rs(sum((x) => x.totals.inHandPaise))}` },
+      { t: 'band', text: 'Cashier', cols: ['Opening', 'Fee cash', 'Receipts', 'Expenses', 'Handed', 'Balance'], w });
+    for (const x of r.reports) {
+      blocks.push(x.totals ? { t: 'row', text: who(x), w, cols: [rs(x.openingPaise), rs(x.totals.feePaise), rs(x.totals.receiptsPaise), rs(x.totals.expensesPaise), rs(x.totals.handedPaise), rs(x.totals.inHandPaise)] }
+        : { t: 'row', text: who(x), sub: `starts ${shortDay(x.book.openingDate)}`, w, cols: [] });
+    }
+    blocks.push({ t: 'rule' }, { t: 'row', text: 'Total', bold: true, w, cols: [rs(sum((x) => x.openingPaise)), rs(sum((x) => x.totals.feePaise)), rs(sum((x) => x.totals.receiptsPaise)),
+      rs(sum((x) => x.totals.expensesPaise)), rs(sum((x) => x.totals.handedPaise)), rs(sum((x) => x.totals.inHandPaise))] });
+    blocks.push({ t: 'p', text: `Expenses approved ₹ ${rs(sum((x) => x.expenses.approved.paise))} (${sum((x) => x.expenses.approved.n)}) · waiting ₹ ${rs(sum((x) => x.expenses.waiting.paise))} (${sum((x) => x.expenses.waiting.n)}) · rejected ₹ ${rs(sum((x) => x.expenses.rejected.paise))} (${sum((x) => x.expenses.rejected.n)}), not counted` });
+    const hc = sum((x) => x.headsChanged);
+    if (hc) blocks.push({ t: 'p', text: `${hc} head${hc === 1 ? '' : 's'} changed after approval in these dates` });
+  }
+  const w = [160, 160, 190];
+  const IN = ['fee', 'other_in', 'handover_in'];
+  const what = (l) => (l.kind === 'fee' ? `Fee cash${l.feeReceipts ? ` · ${l.feeReceipts} receipts` : ''}${l.feeFirst ? ` · ${l.feeFirst}–${l.feeLast}` : ''}`
+    : l.kind === 'handover_out' ? `Handed over to ${l.other ?? '—'}${l.narration ? ` · ${l.narration}` : ''}` : l.kind === 'handover_in' ? `Received from ${l.other ?? '—'}` : cbLineName(l));
+  for (const x of r.reports) {
+    blocks.push({ t: 'page' }, { t: 'h', text: who(x), right: x.totals ? `₹ ${rs(x.totals.inHandPaise)}` : '—' },
+      { t: 'p', text: `${period}${x.book.cashierName && x.book.cashierName.toLowerCase() !== x.book.name.toLowerCase() ? ` · ${x.book.cashierName}` : ''} · balance on ${shortDay(r.through)}` });
+    if (!x.totals) { blocks.push({ t: 'p', text: `This book starts on ${shortDay(x.book.openingDate)}, after these dates.` }); continue; }
+    if (x.headsChanged) blocks.push({ t: 'p', text: `${x.headsChanged} head${x.headsChanged === 1 ? '' : 's'} changed after approval in these dates` });
+    for (const d of x.days) {
+      blocks.push({ t: 'band', text: cbDayName(d.day), cols: ['In', 'Out', 'Balance'], w }, { t: 'row', text: 'Opening', w, cols: ['', '', rs(d.openingPaise)] });
+      for (const l of d.lines) {
+        const sub = [l.kind === 'fee' || l.kind.startsWith('handover') || l.cashDiff ? '' : l.headName ?? 'no head', cbStateText(l), l.bills ? `📎 ${l.bills}` : '',
+          l.kind === 'expense' && l.forBranchName && l.forBranchName !== x.book.branchName ? `for ${l.forBranchName}` : '',
+          l.headChange ? `head changed after approval: ${l.headChange.from ?? '—'} → ${l.headChange.to ?? '—'}` : '', l.changedAfterReview ? 'changed after approval' : ''].filter(Boolean).join(' · ');
+        blocks.push({ t: 'row', text: what(l), sub, w, strike: l.reviewStatus === 'rejected', cols: IN.includes(l.kind) ? [rs(l.amountPaise), '', ''] : ['', rs(l.amountPaise), ''] });
+      }
+      if (d.feeAdjPaise) blocks.push({ t: 'row', text: 'Fee sheet difference', w, cols: d.feeAdjPaise > 0 ? [rs(d.feeAdjPaise), '', ''] : ['', rs(-d.feeAdjPaise), ''] });
+      if (!d.lines.length && !d.feeAdjPaise) blocks.push({ t: 'p', text: 'Nothing written' });
+      blocks.push({ t: 'row', text: 'Balance', bold: true, w, cols: ['', '', rs(d.shouldPaise)] });
+    }
+    const tw = [190];
+    blocks.push({ t: 'gap' }, { t: 'band', text: 'Totals', cols: ['₹'], w: tw },
+      { t: 'row', text: 'Fee cash', w: tw, cols: [rs(x.totals.feePaise)] }, { t: 'row', text: 'Receipts', w: tw, cols: [rs(x.totals.receiptsPaise)] },
+      { t: 'row', text: 'Expenses', w: tw, cols: [rs(x.totals.expensesPaise)] }, { t: 'row', text: 'Handed over', w: tw, cols: [rs(x.totals.handedPaise)] },
+      { t: 'row', text: 'Balance', bold: true, w: tw, cols: [rs(x.totals.inHandPaise)] },
+      { t: 'p', text: `Expenses: ${x.expenses.approved.n} approved ₹ ${rs(x.expenses.approved.paise)} · ${x.expenses.waiting.n} waiting ₹ ${rs(x.expenses.waiting.paise)}${x.expenses.rejected.n ? ` · ${x.expenses.rejected.n} rejected ₹ ${rs(x.expenses.rejected.paise)}, not counted` : ''}` });
+  }
+  return { title: r.all ? `${r.business} · Cash books` : who(r.reports[0] ?? { book: { name: 'Cash book' } }), sub: `${r.business} · ${period}`, made: pdfMade(), cols: w, blocks };
 }
 
 /** More: bring in the fee sheet, my expenses and receipts, install, sign out. */
@@ -12231,8 +12517,8 @@ async function cbReportView(biz, query) {
         <div class="field"><label for="rp-f">From</label><input id="rp-f" name="from" type="date" value="${from}" max="${t}" required></div>
         <div class="field"><label for="rp-t">To</label><input id="rp-t" name="to" type="date" value="${to}" max="${t}" required></div>
         <button class="btn plain" type="submit">Show</button></form>` : ''}
-      <button type="button" class="btn" id="rp-pdf">Save as PDF</button>
-      <div class="tiny">${isIPhone() ? 'Opens Print: tap Share at the top, then Save to Files or WhatsApp.' : 'In the print box, choose "Save as PDF" as the printer.'}${innerWidth < 700 ? ' The pages below scroll sideways.' : ''}</div>
+      ${pdfButtons(true)}
+      ${innerWidth < 700 ? html`<div class="tiny">The pages below scroll sideways.</div>` : ''}
       <div class="form-msg" id="rp-msg"></div></section>`;
   let r;
   try { r = await api('GET', `/businesses/${biz.id}/cashbook-report?${new URLSearchParams({ book, from, to })}`); }
@@ -12242,31 +12528,31 @@ async function cbReportView(biz, query) {
   const who = (x) => html`${x.book.name}${x.book.branchName ? html` · ${x.book.branchName}` : ''}${x.book.cashierName && x.book.cashierName.toLowerCase() !== x.book.name.toLowerCase() ? html` <span class="rp-mute">(${x.book.cashierName})</span>` : ''}`;
   const neg = (p) => (p < 0 ? 'rp-neg' : '');
   const forChip = (l, x) => (l.kind === 'expense' && l.forBranchName && l.forBranchName !== x.book.branchName ? html` <span class="chip wait">for ${l.forBranchName}${l.forCommon ? ' · Common' : ''}</span>` : '');
-  const chip = (l) => (l.kind !== 'expense' ? '' : html`${l.bills ? html` <span class="chip info" title="Bill photo">📎${l.bills > 1 ? ` ${l.bills}` : ''}</span>` : ''}${l.reviewStatus === 'approved' ? html` <span class="chip ok">approved</span>` : l.reviewStatus === 'rejected' ? html` <span class="chip bad">rejected</span>` : html` <span class="chip wait">waiting</span>`}`);
+  const cashChip = (l) => (l.cashDiff === 'short' ? html` <span class="chip bad">cash short</span>` : l.cashDiff === 'extra' ? html` <span class="chip ok">cash extra</span>` : '');
+  const marks = (l) => html`${l.headChange ? html`<span class="cb-mark warn">head changed after approval · ${l.headChange.from ?? '—'} → ${l.headChange.to ?? '—'} · ${l.headChange.byName ?? ''}</span>` : ''}${l.changedAfterReview ? html`<span class="cb-mark warn">changed after ${l.reviewStatus === 'rejected' ? 'rejection' : 'approval'}</span>` : ''}`;
+  const chip = (l) => (l.kind !== 'expense' && l.cashDiff !== 'extra' ? '' : html`${l.bills ? html` <span class="chip info" title="Bill photo">📎${l.bills > 1 ? ` ${l.bills}` : ''}</span>` : ''}${l.reviewStatus === 'approved' ? html` <span class="chip ok">approved</span>` : l.reviewStatus === 'rejected' ? html` <span class="chip bad">rejected, not counted</span>` : html` <span class="chip wait">waiting</span>`}`);
   const what = (l) => (l.kind === 'fee' ? `Fee cash${l.feeReceipts ? ` · ${l.feeReceipts} receipt${l.feeReceipts === 1 ? '' : 's'}` : ''}${l.feeFirst ? ` · ${l.feeFirst}–${l.feeLast}` : ''}`
     : l.kind === 'handover_out' ? `Handed over to ${l.other ?? '—'}${l.narration ? ` · ${l.narration}` : ''}`
       : l.kind === 'handover_in' ? `Received from ${l.other ?? '—'}` : l.narration || l.headName || '—');
   const IN = ['fee', 'other_in', 'handover_in'];
-  const countCell = (d) => (!d.count ? html`<span class="chip wait">not counted</span>`
-    : d.count.gapPaise === 0 ? html`counted ₹ ${rs(d.count.countedPaise)} ✓`
-      : html`counted ₹ ${rs(d.count.countedPaise)} · <b class="${neg(d.count.gapPaise)}">${d.count.gapPaise < 0 ? 'short' : 'extra'} ₹ ${rs(Math.abs(d.count.gapPaise))}</b>${d.count.settle ? ' · settled' : ''}${d.count.note ? html` · "${d.count.note}"` : ''}`);
   const bookPage = (x) => html`<section class="rp-page">
+      ${x.headsChanged ? html`<div class="cb-mark warn" style="margin-bottom:6px">${x.headsChanged} head${x.headsChanged === 1 ? '' : 's'} changed after approval in these days</div>` : ''}
       <div class="rp-top"><div><div class="rp-h">${who(x)}</div><div class="rp-mute">${r.business} · ${period}${x.book.openingDate > r.from ? ` · book starts ${shortDay(x.book.openingDate)}` : ''}</div></div>
         <div style="text-align:right"><div class="rp-mute">In hand on ${shortDay(r.through)}</div><div class="rp-big ${neg(x.totals?.inHandPaise ?? 0)}">${x.totals ? `₹ ${rs(x.totals.inHandPaise)}` : '—'}</div></div></div>
       ${!x.totals ? html`<div class="rp-mute">This book starts on ${shortDay(x.book.openingDate)}, after these dates.</div>` : html`
       <table class="rp-t"><colgroup><col style="width:46%"><col style="width:20%"><col><col></colgroup>
         ${x.days.map((d) => html`<tr class="rp-day"><th>${cbDayName(d.day)}</th><th>Head</th><th>In</th><th>Out</th></tr>
           <tr><td class="rp-mute">Opening</td><td></td><td colspan="2" class="${neg(d.openingPaise)}">${rs(d.openingPaise)}</td></tr>
-          ${d.lines.map((l) => html`<tr><td>${what(l)}${forChip(l, x)}${chip(l)}</td><td class="${l.headName ? '' : 'rp-mute'}">${l.kind === 'fee' || l.kind.startsWith('handover') ? '' : l.headName ?? 'no head'}</td>
-            <td>${IN.includes(l.kind) ? rs(l.amountPaise) : ''}</td><td>${IN.includes(l.kind) ? '' : rs(l.amountPaise)}</td></tr>`)}
+          ${d.lines.map((l) => { const rej = l.reviewStatus === 'rejected'; const amt = (v) => (rej ? html`<s class="rp-mute">${rs(v)}</s>` : rs(v));
+            return html`<tr><td>${what(l)}${cashChip(l)}${forChip(l, x)}${chip(l)}${marks(l)}</td><td class="${l.headName ? '' : 'rp-mute'}">${l.kind === 'fee' || l.kind.startsWith('handover') || rej ? '' : l.headName ?? 'no head'}</td>
+            <td>${IN.includes(l.kind) ? amt(l.amountPaise) : ''}</td><td>${IN.includes(l.kind) ? '' : amt(l.amountPaise)}</td></tr>`; })}
           ${d.feeAdjPaise ? html`<tr><td>Fee sheet difference</td><td></td><td>${d.feeAdjPaise > 0 ? rs(d.feeAdjPaise) : ''}</td><td>${d.feeAdjPaise < 0 ? rs(-d.feeAdjPaise) : ''}</td></tr>` : ''}
           ${!d.lines.length && !d.feeAdjPaise ? html`<tr><td class="rp-mute" colspan="4">Nothing written</td></tr>` : ''}
-          <tr class="rp-sum"><td>Should be in hand · ${countCell(d)}</td><td></td><td colspan="2" class="${neg(d.shouldPaise)}">${rs(d.shouldPaise)}</td></tr>`)}
+          <tr class="rp-sum"><td>Balance</td><td></td><td colspan="2" class="${neg(d.shouldPaise)}">${rs(d.shouldPaise)}</td></tr>`)}
       </table>
       <table class="rp-t" style="margin-top:12px"><tr><th>Totals</th><th>Fee cash</th><th>Receipts</th><th>Expenses</th><th>Handed over</th></tr>
         <tr class="rp-sum"><td>₹</td><td>${rs(x.totals.feePaise)}</td><td>${rs(x.totals.receiptsPaise)}</td><td>${rs(x.totals.expensesPaise)}</td><td>${rs(x.totals.handedPaise)}</td></tr></table>
-      <div class="rp-mute" style="margin-top:6px">Expenses: ${x.expenses.approved.n} approved ₹ ${rs(x.expenses.approved.paise)} · ${x.expenses.waiting.n} waiting ₹ ${rs(x.expenses.waiting.paise)}${x.expenses.rejected.n ? ` · ${x.expenses.rejected.n} rejected ₹ ${rs(x.expenses.rejected.paise)}` : ''} · days counted ${x.daysCounted} of ${x.days.length}</div>`}
-      <div class="rp-sign"><span>Signature of cashier ____________________</span><span>Checked by ____________________</span></div>
+      <div class="rp-mute" style="margin-top:6px">Expenses: ${x.expenses.approved.n} approved ₹ ${rs(x.expenses.approved.paise)} · ${x.expenses.waiting.n} waiting ₹ ${rs(x.expenses.waiting.paise)}${x.expenses.rejected.n ? ` · ${x.expenses.rejected.n} rejected ₹ ${rs(x.expenses.rejected.paise)}, not counted` : ''}${x.headsChanged ? ` · ${x.headsChanged} head${x.headsChanged === 1 ? '' : 's'} changed after approval` : ''}</div>`}
       <div class="rp-mute rp-made">${made}</div></section>`;
   const sum = (f) => r.reports.reduce((a, x) => a + (x.totals ? f(x) : 0), 0);
   // Expenses by the school they are for (28 Nov 2026), whichever cashier paid them.
@@ -12291,7 +12577,7 @@ async function cbReportView(biz, query) {
       <div class="rp-tiles">
         <div><span class="rp-mute">Expenses approved</span><b>₹ ${rs(sum((x) => x.expenses.approved.paise))} · ${sum((x) => x.expenses.approved.n)}</b></div>
         <div><span class="rp-mute">Expenses waiting</span><b>₹ ${rs(sum((x) => x.expenses.waiting.paise))} · ${sum((x) => x.expenses.waiting.n)}</b></div>
-        <div><span class="rp-mute">Days counted</span><b>${sum((x) => x.daysCounted)} of ${sum((x) => x.days.length)}</b></div></div>
+        <div><span class="rp-mute">Heads changed after approval</span><b>${sum((x) => x.headsChanged ?? 0)}</b></div></div>
       ${byBranch.length || byCommon.length ? html`<table class="rp-t" style="margin-top:14px"><colgroup><col style="width:40%"><col><col style="width:40%"></colgroup>
         <tr><th>Expenses by school</th><th>₹</th><th>Paid from</th></tr>
         ${byBranch.map(([name, v]) => bbRow(name, v))}
@@ -12310,7 +12596,7 @@ async function cbReportView(biz, query) {
     if (f.to.value < f.from.value) { document.getElementById('rp-msg').textContent = 'The last day must be on or after the first day.'; return; }
     go(href({ p: 'pick', from: f.from.value, to: f.to.value }));
   });
-  document.getElementById('rp-pdf').addEventListener('click', () => window.print());
+  pdfWire(() => cbReportDoc(r, period), () => pdfName(`Cash book ${r.all ? 'all cashiers' : r.reports[0]?.book.name ?? ''} ${from}${from === to ? '' : ` to ${to}`}`));
 }
 
 async function cbMoreView(biz, accountId) {
@@ -12324,7 +12610,7 @@ async function cbMoreView(biz, accountId) {
   const toSet = l.lines.filter((x) => x.kind === 'expense' && !x.reviewStatus).length;
   const lines = l.lines.map((x) => html`<div class="list-row" style="align-items:flex-start"><span>${x.narration || x.headName}
       <div>${cbReviewChip(x)} <span class="tiny">· ${shortDay(x.day)}${x.headName && x.kind === 'expense' ? ` · ${x.headName}` : ''}</span></div>
-      ${x.reviewStatus === 'rejected' && x.reviewNote ? html`<div class="tiny">Owner: "${x.reviewNote}"</div>` : ''}</span>
+      ${x.reviewStatus === 'rejected' && x.reviewNote ? html`<div class="tiny">Owner: "${x.reviewNote}"</div>` : ''}${cbChangeMarks(x)}</span>
     <span class="cb-amt ${x.kind === 'other_in' ? 'in' : 'out'}">${x.kind === 'other_in' ? '+' : '−'}₹ ${rs(x.amountPaise)}</span></div>`);
   render(cbFrame(biz, b, 'more', html`<div class="cb">
     ${canImport ? html`<section class="card" style="gap:8px">
@@ -12332,7 +12618,7 @@ async function cbMoreView(biz, accountId) {
       <input type="file" id="cb-sheet" accept=".xls,.xlsx,.html,.htm,text/html,application/vnd.ms-excel" hidden>
       <div class="tiny">${b.branchName ?? 'Your school'}, ${shortDay(t)}: ${d.fee?.sheetIn ? 'brought in ✓' : 'not brought in yet'}. The FeeDaySheet from the fee software; it replaces only the schools in the file.</div>
       <div class="form-msg" id="cb-sheet-msg"></div></section>` : ''}
-    <section class="card" style="gap:6px"><a class="btn" style="justify-content:center" href="#/b/${biz.id}/cbreport?book=${b.id}&p=7">Report (PDF)</a>
+    <section class="card" style="gap:6px"><a class="btn" style="justify-content:center" href="#/b/${biz.id}/cbreport?book=${b.id}&p=7">Report · Share or Print</a>
       <div class="tiny">Your book for today, the last 7 days or dates you choose.</div></section>
     <section class="card cb-card"><div class="cb-hd" style="margin-top:0">My expenses and receipts ${toSet ? html`<span class="chip info">${toSet} waiting</span>` : ''}</div>
       ${lines.length ? lines : html`<div class="list-row"><span class="tiny">None in the last 60 days.</span><span></span></div>`}</section>
@@ -12403,15 +12689,11 @@ async function ownerCashView(biz) {
   const feeOf = new Map(l.fees.filter((f) => f.state !== 'kept').map((f) => [f.bookId, f]));
   const line = (b) => {
     const fee = feeOf.get(b.id);
-    const k = b.lastCount;
     const coming = toBook.get(b.id);
-    const chip = k && k.gapPaise && !k.settle ? html`<span class="chip bad">${k.gapPaise < 0 ? 'short' : 'extra'} ₹ ${rs(Math.abs(k.gapPaise))}</span>`
-      : fee ? html`<span class="chip wait">sheet ${fee.state} ₹ ${rs(Math.abs(fee.diffPaise))}</span>`
-        : !k ? html`not counted yet` : k.day !== d.today ? html`not counted today`
-          : html`<span class="chip ok">counted, ${k.settle ? 'settled' : 'agrees'}</span>`;
-    return html`<a class="list-row cb-book" href="#/b/${biz.id}/cashbook/${b.id}/${k && k.gapPaise && !k.settle ? k.day : d.today}" style="color:inherit">
+    const chip = fee ? html` · <span class="chip wait">sheet ${fee.state} ₹ ${rs(Math.abs(fee.diffPaise))}</span>` : '';
+    return html`<a class="list-row cb-book" href="#/b/${biz.id}/cashbook/${b.id}/${fee ? fee.day : d.today}" style="color:inherit">
       <span><span class="cb-name">${b.name}</span>
-        <div class="tiny">${b.branchName ?? (b.cashierUserId === me.user.id ? 'your book' : 'cash holder')} · ${chip}${coming ? html` <span class="chip info">+ ₹ ${rs(coming)} on the way</span>` : ''}</div></span>
+        <div class="tiny">${b.branchName ?? (b.cashierUserId === me.user.id ? 'your book' : 'cash holder')}${chip}${coming ? html` <span class="chip info">+ ₹ ${rs(coming)} on the way</span>` : ''}</div></span>
       <span class="amount">₹ ${rs(b.inHandPaise)}</span></a>`;
   };
   const schools = d.books.filter((b) => b.branchId);
@@ -12438,11 +12720,14 @@ async function ownerCashView(biz) {
 // Heads learnt from the same words come set, marked "learnt". ⋯ on a line: Edit, Change head, and for the Owner
 // Keep pending, Reject (with a reason) and Delete (reason optional; the cashier sees the line struck off).
 function cbExpList(biz, lines, heads, owner) {
-  const exp = lines.filter((e) => e.kind === 'expense' && !e.reviewStatus);
+  const exp = lines.filter(cbWaits);
   if (!exp.length) return html`<div class="cb-box ok">No expense is waiting.</div>`;
   const hs = heads.filter((h) => h.type === 'expense');
   const pick = (e, label) => html`<select class="compact" data-xh="${e.id}" aria-label="Head for ${e.narration ?? 'expense'}"><option value="">${label}</option>
-    ${hs.map((h) => html`<option value="${h.id}">${h.name}</option>`)}</select>`;
+    ${heads.filter((h) => h.type === (e.kind === 'expense' ? 'expense' : 'income')).map((h) => html`<option value="${h.id}" ${h.id === e.headId ? 'selected' : ''}>${h.name}</option>`)}</select>`;
+  // Cash short and cash extra (30 Nov 2026) are marked, and a cash short names expenses of that book rejected in the 30 days before it.
+  const cashChip = (e) => (e.cashDiff === 'short' ? html` <span class="chip bad">cash short</span>` : e.cashDiff === 'extra' ? html` <span class="chip ok">cash extra</span>` : '');
+  const rejChips = (e) => (e.rejectedBefore ?? []).map((r) => html`<div><span class="chip wait">${r.narration || 'expense'} ₹ ${rs(r.amountPaise)} rejected ${shortDay(r.day)}</span></div>`);
   const groups = new Map();
   for (const e of exp) { const k = `${e.branchName ?? 'Cash holder'} · ${e.bookName}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
   const noHead = exp.filter((e) => !e.headId).length;
@@ -12453,13 +12738,15 @@ function cbExpList(biz, lines, heads, owner) {
   const line = (e) => html`<div class="list-row" style="align-items:flex-start;gap:10px">
       <input type="checkbox" data-xt="${e.id}" data-p="${e.amountPaise}" ${owner ? (e.headId ? 'checked' : 'disabled') : ''} aria-label="Tick ${e.narration ?? 'expense'}" style="margin-top:3px;width:18px;height:18px;flex:none">
       ${thumb(e)}
-      <span style="flex:1;min-width:0"><a href="#/b/${biz.id}/cashbook/${e.accountId}/${e.day}" style="color:inherit">${e.narration || 'Expense'}</a>${e.forBranchName && e.forBranchName !== e.branchName ? html` <span class="chip wait">for ${e.forBranchName}</span>` : ''}
-        <div class="tiny">${shortDay(e.day)} · ${e.headName ? html`<span class="chip info">${e.headName}</span>${e.headLearnt ? html` <span class="chip ok">learnt</span>` : ''}` : html`<span class="chip wait">head needed</span>`}</div>
+      <span style="flex:1;min-width:0"><a href="#/b/${biz.id}/cashbook/${e.accountId}/${e.day}" style="color:inherit">${e.narration || 'Expense'}</a>${cashChip(e)}${e.forBranchName && e.forBranchName !== e.branchName ? html` <span class="chip wait">for ${e.forBranchName}</span>` : ''}
+        <div class="tiny">${shortDay(e.day)} · ${e.headName ? html`<button type="button" class="chip info" data-xmore="${e.id}" style="border:0;cursor:pointer" title="Change head">${e.headName}</button>${e.headLearnt ? html` <span class="chip ok">learnt</span>` : ''}` : html`<span class="chip wait">head needed</span>`}</div>
+        ${rejChips(e)}${cbChangeMarks(e)}
         ${e.headId ? '' : html`<div style="margin-top:4px">${pick(e, 'Pick head…')}</div>`}
         <div class="form-row" data-xm="${e.id}" hidden style="margin-top:6px;gap:6px;flex-wrap:wrap">
           <a class="btn plain" style="min-height:30px" href="#/b/${biz.id}/cashbook/${e.accountId}/${e.day}">Edit</a>
           ${e.headId ? pick(e, 'Change head…') : ''}
           ${billIdsOf(e).length < MAX_BILLS ? html`<button type="button" class="btn plain" style="min-height:30px" data-xaddbill="${e.id}" data-acc="${e.accountId}">+ Bill photo</button>` : ''}
+          ${owner ? '' : html`<button type="button" class="btn plain" style="min-height:30px" data-xask="${e.id}">Ask owner to fix amount</button>`}
           ${owner ? html`<button type="button" class="btn plain" style="min-height:30px" data-xkeep="${e.id}">Keep pending</button>
             <button type="button" class="btn plain" style="min-height:30px" data-xreject="${e.id}">Reject</button>
             <button type="button" class="btn plain" style="min-height:30px;color:var(--bad,#B91C1C)" data-xdel="${e.id}" data-acc="${e.accountId}">Delete</button>` : ''}</div></span>
@@ -12473,8 +12760,9 @@ function cbExpList(biz, lines, heads, owner) {
           <button type="button" class="btn" data-xsethead>Set head for ticked</button>`}</div>
     <div class="form-msg" data-xmsg></div>`;
 }
+const cbWaits = (e) => !e.reviewStatus && (e.kind === 'expense' || e.cashDiff === 'extra');
 function cbExpWire(biz, owner, again, lines = []) {
-  const bills = lines.filter((e) => e.kind === 'expense' && !e.reviewStatus).flatMap((e) => billIdsOf(e).map((id) => ({ bookId: e.accountId, entryId: e.id, id,
+  const bills = lines.filter(cbWaits).flatMap((e) => billIdsOf(e).map((id) => ({ bookId: e.accountId, entryId: e.id, id,
     title: `${e.narration || 'Expense'} · ₹ ${rs(e.amountPaise)}`, sub: `${e.bookName}${e.branchName ? ` · ${e.branchName}` : ''} · ${shortDay(e.day)}`, edit: true })));
   app.querySelectorAll('[data-xbill]').forEach((x) => x.addEventListener('click', () => billViewer(biz, bills.map((b) => ({ ...b })), bills.findIndex((b) => b.entryId === x.dataset.xbill), again)));
   app.querySelectorAll('[data-xaddbill]').forEach((x) => x.addEventListener('click', () => pickBills(async (files) => {
@@ -12494,6 +12782,13 @@ function cbExpWire(biz, owner, again, lines = []) {
   app.querySelectorAll('[data-xt]').forEach((x) => x.addEventListener('change', update));
   app.querySelector('[data-xall]')?.addEventListener('change', (e) => { app.querySelectorAll('[data-xt]').forEach((x) => { if (!x.disabled) x.checked = e.target.checked; }); update(); });
   app.querySelectorAll('[data-xmore]').forEach((x) => x.addEventListener('click', () => { const m = app.querySelector(`[data-xm="${x.dataset.xmore}"]`); m.hidden = !m.hidden; }));
+  app.querySelectorAll('[data-xask]').forEach((x) => x.addEventListener('click', async () => {
+    const e = lines.find((y) => y.id === x.dataset.xask);
+    const note = prompt(`${e?.narration || 'Expense'} · ₹ ${rs(e?.amountPaise ?? 0)}\n\nWhat should the amount be, and why? The owner sees this.`, '');
+    if (!note?.trim()) return;
+    try { await api('POST', `/businesses/${biz.id}/cashbook-lines/${x.dataset.xask}/ask-fix`, { note: note.trim() }); doneToast('Sent to the owner.', null, null); }
+    catch (err) { msg(err.message); }
+  }));
   app.querySelectorAll('[data-xkeep]').forEach((x) => x.addEventListener('click', () => {
     const t = app.querySelector(`[data-xt="${x.dataset.xkeep}"]`); if (t) t.checked = false;
     app.querySelector(`[data-xm="${x.dataset.xkeep}"]`).hidden = true; update();
@@ -12534,15 +12829,29 @@ function cbExpWire(biz, owner, again, lines = []) {
   });
   update();
 }
-/** Notices for an Owner (28 Nov 2026): a change after approval. "Approve" clears it; an Accountant's head change can be changed back. */
+/**
+ * Notices for an Owner (28 Nov 2026): a change after approval. "OK" clears it; an Accountant's change can be changed back.
+ * 30 Nov 2026: changes to details, day or school show before → after; "Ask owner to fix" comes with Fix amount and Keep.
+ */
+const CB_EDIT_FIELDS = [['amountPaise', 'amount', (v) => `₹ ${rs(v)}`], ['narration', 'details', (v) => v || '—'], ['day', 'day', (v) => shortDay(v)], ['forBranchId', 'school', () => 'changed']];
 function cbNotices(notices) {
   return notices.filter((n) => n.kind !== 'line_removed').map((n) => {
     const d = n.detail;
-    const title = n.kind === 'head_after_approval' ? 'Head changed after approval' : d.reopened ? `${n.byName ?? 'An owner'} reopened an approved expense` : `Changed by ${n.byName ?? 'an owner'} after approval`;
-    return html`<div class="list-row" style="align-items:flex-start"><span><b>${title}</b>
-        <div class="tiny">${d.narration ?? 'Expense'} · ₹ ${rs(d.amountPaise ?? 0)} · ${d.bookName ?? ''}${d.day ? ` · ${shortDay(d.day)}` : ''}</div>
-        ${d.reopened ? '' : html`<div class="tiny">${d.beforeHead ?? 'no head'} → <b>${d.afterHead ?? ''}</b> · by ${n.byName ?? ''}, ${when(n.createdAt)}</div>`}
-        <span style="display:flex;gap:6px;margin-top:6px"><button type="button" class="btn" style="min-height:32px" data-nok="${n.id}">Approve</button>
+    const line = html`<div class="tiny">${d.narration ?? 'Expense'} · ₹ ${rs(d.amountPaise ?? 0)} · ${d.bookName ?? ''}${d.day ? ` · ${shortDay(d.day)}` : ''}</div>`;
+    if (d.askFix) {
+      return html`<div class="list-row" style="align-items:flex-start"><span><b>${n.byName ?? d.byName ?? 'Someone'} asks you to fix this</b>${line}
+        <div class="tiny">"${d.note ?? ''}" · ${when(n.createdAt)}</div>
+        <span style="display:flex;gap:6px;margin-top:6px"><button type="button" class="btn" style="min-height:32px" data-nfix="${n.id}" data-acc="${d.accountId}" data-entry="${n.entryId}" data-amt="${d.amountPaise}">Fix amount</button>
+          <button type="button" class="btn plain" style="min-height:32px" data-nok="${n.id}">Keep</button></span></span></div>`;
+    }
+    const title = d.edit ? `${n.byName ?? 'Someone'} changed a line after ${d.status === 'rejected' ? 'rejection' : 'approval'}`
+      : n.kind === 'head_after_approval' ? 'Head changed after approval' : d.reopened ? `${n.byName ?? 'An owner'} reopened an approved expense` : `Changed by ${n.byName ?? 'an owner'} after approval`;
+    const what = d.edit ? CB_EDIT_FIELDS.filter(([k]) => (d.edit.before?.[k] ?? null) !== (d.edit.after?.[k] ?? null))
+      .map(([k, label, f]) => (k === 'forBranchId' ? 'school changed' : `${label} ${f(d.edit.before[k])} → ${f(d.edit.after[k])}`)).join(' · ')
+      : d.reopened ? '' : `${d.beforeHead ?? 'no head'} → ${d.afterHead ?? ''}`;
+    return html`<div class="list-row" style="align-items:flex-start"><span><b>${title}</b>${line}
+        ${what ? html`<div class="tiny"><b>${what}</b> · by ${n.byName ?? ''}, ${when(n.createdAt)}</div>` : ''}
+        <span style="display:flex;gap:6px;margin-top:6px"><button type="button" class="btn" style="min-height:32px" data-nok="${n.id}">OK</button>
           ${n.kind === 'head_after_approval' ? html`<button type="button" class="btn plain" style="min-height:32px" data-nback="${n.id}">Change back</button>` : ''}</span></span></div>`;
   });
 }
@@ -12553,6 +12862,16 @@ function cbNoticesWire(biz, again) {
   }));
   go2('[data-nok]', ['nok', 'done']);
   go2('[data-nback]', ['nback', 'change-back']);
+  app.querySelectorAll('[data-nfix]').forEach((x) => x.addEventListener('click', async () => {
+    const v = prompt('The right amount, in rupees:', rsIn(Number(x.dataset.amt)));
+    if (v === null || !v.trim()) return;
+    x.disabled = true;
+    try {
+      await api('PATCH', `/businesses/${biz.id}/cashbooks/${x.dataset.acc}/entries/${x.dataset.entry}`, { amount: v.trim() });
+      await api('POST', `/businesses/${biz.id}/notices/${x.dataset.nfix}/done`, {});
+      await again();
+    } catch (err) { alert(err.message); x.disabled = false; }
+  }));
 }
 
 /** PC: the same list (28 Nov 2026), for the Owner (approves) and the Accountant (sets heads). */
@@ -12592,26 +12911,13 @@ async function ownerLookView(biz) {
   const fees = l.fees.map((f) => html`<a class="list-row" href="${day(f.bookId, f.day)}" style="color:inherit"><span>${f.bookName}, ${shortDay(f.day)}
       <div class="tiny">typed ₹ ${rs(f.typedPaise ?? 0)} · sheet ₹ ${rs(f.sheetPaise)}${f.state === 'kept' ? ' · kept until a later sheet has it' : ''}</div></span>
     <span class="chip ${f.state === 'kept' ? 'info' : 'wait'}">${f.state === 'kept' ? 'kept' : `sheet ${f.state}`}</span></a>`);
-  const counts = l.counts.map((k) => html`<a class="list-row" href="${day(k.bookId, k.day)}" style="color:inherit"><span>${k.bookName}, ${shortDay(k.day)}
-      ${k.note ? html`<div class="tiny">"${k.note}"</div>` : ''}</span>
-    <span class="chip bad">${k.gapPaise < 0 ? 'short' : 'extra'} ₹ ${rs(Math.abs(k.gapPaise))} · Settle ›</span></a>`);
-  // Changed after count (22 Nov 2026): lines written, changed or removed after that day was counted, last 7 days. To see only.
-  const cv = (v) => `₹ ${rs(v.amountPaise)}${v.narration ? ` ${v.narration}` : ''}`;
-  const changed = (l.changed ?? []).map((x) => {
-    const dd = (x.after ?? x.before).day;
-    const what = x.what === 'add' ? `Added ${cv(x.after)}` : x.what === 'remove' ? `Removed ${cv(x.before)}`
-      : `${cv(x.before)} → ₹ ${rs(x.after.amountPaise)}${x.before.day !== x.after.day ? `, moved ${shortDay(x.before.day)} → ${shortDay(x.after.day)}` : ''}`;
-    return html`<a class="list-row" href="${day(x.bookId, dd)}" style="color:inherit"><span>${x.bookName}, ${shortDay(dd)}
-      <div class="tiny">${what} · ${x.byName ?? ''}</div></span><span class="chip wait">changed after count</span></a>`;
-  });
   const sec = (title, rows) => (rows.length ? html`<section class="card cb-card"><div class="cb-hd" style="margin-top:0">${title}</div>${rows}</section>` : '');
   const notes = cbNotices(l.notices ?? []);
   render(ownerFrame(biz, 'look', html`<b>Needs a look</b>`, html`<div class="cb">
     ${sec('Notices', notes)}
-    ${exp.length ? html`<section class="card cb-card"><div class="cb-hd" style="margin-top:0">Expenses to approve</div>${cbExpList(biz, l.expenses, l.heads, true)}</section>` : ''}
-    ${sec('Cash not accepted', hand)}${sec('Fee check', fees)}${sec('Count short or extra', counts)}
-    ${notes.length + hand.length + exp.length + fees.length + counts.length ? html`<div class="tiny">Tap a line to open that day of the book.</div>` : html`<div class="cb-box ok">Nothing waits on you.</div>`}
-    ${sec('Changed after count · last 7 days', changed)}
+    ${exp.length ? html`<section class="card cb-card"><div class="cb-hd" style="margin-top:0">To approve</div>${cbExpList(biz, l.expenses, l.heads, true)}</section>` : ''}
+    ${sec('Cash not accepted', hand)}${sec('Fee check', fees)}
+    ${notes.length + hand.length + exp.length + fees.length ? html`<div class="tiny">Tap a line to open that day of the book.</div>` : html`<div class="cb-box ok">Nothing waits on you.</div>`}
   </div>`));
   wireShell();
   ownerBadge(biz, l);
@@ -12646,7 +12952,7 @@ function ownerMoreView(biz) {
   render(ownerFrame(biz, 'more', html`<b>More</b>`, html`<div class="cb">
     ${me.businesses.length > 1 ? html`<section class="card cb-card"><div class="cb-hd" style="margin-top:0">Business</div>
       ${me.businesses.map((x) => html`<a class="list-row" href="${home(x)}" style="color:inherit"><span>${x.name}</span><span class="tiny">${x.id === biz.id ? 'open' : ''}</span></a>`)}</section>` : ''}
-    <section class="card" style="gap:6px"><a class="btn" style="justify-content:center" href="#/b/${biz.id}/cbreport?book=all&p=7">Report (PDF)</a>
+    <section class="card" style="gap:6px"><a class="btn" style="justify-content:center" href="#/b/${biz.id}/cbreport?book=all&p=7">Report · Share or Print</a>
       <div class="tiny">All cashiers or one, for today, the last 7 days or dates you choose.</div></section>
     <section class="card" style="gap:8px">
       <button type="button" class="btn plain" id="o-pc">Use the PC screens on this phone</button>

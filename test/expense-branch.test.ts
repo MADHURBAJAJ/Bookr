@@ -36,15 +36,17 @@ describe('expense for a school', () => {
     // The cash leaves this book whichever school it is for.
     expect(day.shouldPaise).toBe(1000000 - 30000 - 50000 - 20000);
 
-    // The cashier moves their own line to the group; once the owner approves, the school stays for everyone (reopen first).
+    // The cashier moves their own line to the group; once the owner approves, only the Owner and the Accountant change it.
     const put = (who: typeof o, id: string, branchId: string) => who.put(`/businesses/${h.bid}/cashbook-lines/${id}/branch`, { branchId });
     expect((await put(c, own, group)).status).toBe(200);
     const heads = (await o.get(`/businesses/${h.bid}/heads`)).json.heads as { id: string; type: string }[];
     await o.put(`/businesses/${h.bid}/cashbook-lines/${own}/head`, { headId: heads.find((x) => x.type === 'expense')!.id });
     await o.post(`/businesses/${h.bid}/cashbook-lines/${own}/review`, { status: 'approved' });
+    // After approval (30 Nov 2026): not the cashier; the Accountant and the Owner may (the Owner gets a notice of the Accountant's).
     expect((await put(c, own, north)).status).toBe(409);
-    expect((await put(h.clients.accountant, own, north)).status).toBe(409);
-    expect((await put(o, own, north)).status).toBe(409);
+    expect((await put(h.clients.accountant, own, north)).status).toBe(200);
+    expect((await o.get(`/businesses/${h.bid}/notices`)).json.notices).toHaveLength(1);
+    expect((await put(o, own, group)).status).toBe(200);
     expect((await put(h.clients.accountant, forSouth, north)).status).toBe(200);
     expect((await put(h.clients.accountant, forSouth, south)).status).toBe(200);
     expect((await put(h.clients.viewer, forSouth, north)).status).toBe(403);

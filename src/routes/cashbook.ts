@@ -9,7 +9,8 @@ import type { AppEnv } from '../types';
 import { requireRole } from '../auth';
 import { all, isUniqueViolation, newId, now, one, stmt, type DB } from '../db';
 import { body, date, fail, isUuid, paise, signInSql, text } from '../http';
-import { bookDay, bookDays, bookFor, booksOf, bookReport, headKey, depositCandidates, feeChecks, handovers, inHandThrough, receiptRange, seesAllBooks, type HandoverRow } from '../cashbook';
+import { bookDay, bookDays, bookFor, booksOf, bookReport, headKey, depositCandidates, feeChecks, handovers, inHandThrough, receiptRange, seesAllBooks, type HandoverRow,
+  CASH_DIFF_SQL, CASH_HEADS, HEAD_CHANGE_SQL, LAST_EDIT_SQL, REJECTED_DAYS, REVIEWED_SQL, fromJson } from '../cashbook';
 import { can } from '../permissions';
 import { MAX_UPLOAD_BYTES, serveStored, sniffImage, storageKey } from '../files';
 import { refillAll } from '../fees';
@@ -45,20 +46,13 @@ cashBookRoutes.get('/businesses/:businessId/cashbooks', requireRole('business.vi
   const t = today();
   const books = await booksOf(db, bid, user.id, role);
   const mine = new Set(books.map((b) => b.id));
-  const [branches, counts, open, done] = await Promise.all([
+  const [branches, open, done] = await Promise.all([
     all<{ id: string; name: string; common: number }>(db, 'SELECT id, name, is_common AS common FROM branches WHERE business_id = ? ORDER BY is_common, name', bid),
-    all<{ accountId: string; day: string; countedPaise: number; note: string | null; settle: string | null }>(db, `SELECT account_id AS accountId, day,
-        counted_paise AS countedPaise, note, settle FROM cash_counts c
-      WHERE business_id = ? AND day = (SELECT max(day) FROM cash_counts x WHERE x.account_id = c.account_id)`, bid),
     handovers(db, bid, "AND h.status = 'sent'"),
     handovers(db, bid, "AND h.status <> 'sent' AND h.settled_at >= ?", now() - 7 * 86400000),
   ]);
-  const lastCount = new Map(counts.map((x) => [x.accountId, x]));
-  const withCash = await Promise.all(books.map(async (b) => {
-    const k = lastCount.get(b.id);
-    const atCount = k ? await inHandThrough(db, b, k.day) : null;
-    return { ...b, inHandPaise: await inHandThrough(db, b, t), lastCount: k ? { day: k.day, countedPaise: k.countedPaise, gapPaise: k.countedPaise - atCount!, note: k.note, settle: k.settle } : null };
-  }));
+  // No more counting (30 Nov 2026): a book's balance is what it should hold.
+  const withCash = await Promise.all(books.map(async (b) => ({ ...b, inHandPaise: await inHandThrough(db, b, t) })));
   // A cashier sees what their own books sent and what was sent to them; the others see it all.
   const visible = (h: HandoverRow) => seesAllBooks(role) || mine.has(h.fromAccountId) || (h.toKind === 'book' && mine.has(h.toAccountId!));
   const setup = can(role, 'accounts.edit');
@@ -363,10 +357,18 @@ cashBookRoutes.post('/businesses/:businessId/cashbooks/:accountId/entries', requ
   const amount = paise(data, 'amount', 'Amount');
   if (amount <= 0) fail(400, 'Amount must be more than ₹0.');
   const narration = text(data, 'narration', 'Details', { optional: true, max: 200 });
+  // Cash short / cash extra (30 Nov 2026): the cashier's balance differs from the cash in hand. Its head is set at once and
+  // it waits for the Owner, like an expense.
+  const cashDiff = data.cashDiff === undefined || data.cashDiff === null ? null : data.cashDiff;
+  if (cashDiff !== null && cashDiff !== 'short' && cashDiff !== 'extra') fail(400, 'Say whether the cash is short or extra.');
+  if (cashDiff && kind !== (cashDiff === 'short' ? 'expense' : 'other_in')) fail(400, 'Cash short is money out; cash extra is money in.');
+  if (cashDiff && !narration) fail(400, `Write why the cash is ${cashDiff}.`);
+  const cashHead = cashDiff ? await headFor(db, bid, CASH_HEADS[cashDiff]) : null;
   // Cashier app (21 Nov 2026): the cashier writes what an expense or an extra receipt was for; the accountant sets the
   // head later. A head can still be given now.
   let headId: string | null = null;
-  if (kind === 'expense' || kind === 'other_in') {
+  if (cashHead) headId = cashHead.id;
+  else if (kind === 'expense' || kind === 'other_in') {
     headId = typeof data.headId === 'string' && data.headId ? data.headId : null;
     if (headId && (!isUuid(headId) || !(await one(db, 'SELECT 1 AS ok FROM heads WHERE id = ? AND business_id = ? AND type = ?', headId, bid, kind === 'expense' ? 'expense' : 'income')))) {
       fail(400, kind === 'expense' ? 'Choose the expense head.' : 'Choose the income head.');
@@ -377,14 +379,14 @@ cashBookRoutes.post('/businesses/:businessId/cashbooks/:accountId/entries', requ
   const forBranchId = kind === 'expense' ? await branchFor(db, bid, data.forBranchId, book.branchId) : null;
   // A head learnt from the same words before (28 Nov 2026) is set by itself, marked learnt.
   let learnt = 0;
-  if (kind === 'expense' && !headId) {
+  if (kind === 'expense' && !headId && !cashDiff) {
     const key = headKey(narration);
     const m = key ? await one<{ headId: string }>(db, 'SELECT head_id AS headId FROM head_memory WHERE business_id = ? AND key = ?', bid, key) : null;
     if (m) { headId = m.headId; learnt = 1; }
   }
   const entryId = newId();
   const t = now();
-  const st: D1PreparedStatement[] = [];
+  const st: D1PreparedStatement[] = cashHead?.create ? [cashHead.create] : [];
   let to: { kind: 'book' | 'person' | 'bank'; accountId: string | null; partyId: string | null; name: string } | null = null;
   if (kind === 'handover_out') {
     const x = (data.to ?? {}) as Record<string, unknown>;
@@ -409,47 +411,64 @@ cashBookRoutes.post('/businesses/:businessId/cashbooks/:accountId/entries', requ
       newId(), bid, entryId, to.kind, to.accountId, to.partyId, t));
   }
   st.push(audit(db, { businessId: bid, userId: user.id, action: 'cashbook.entry.add', table: 'cash_entries', rowId: entryId,
-    after: { bookId: book.id, day, kind, amountPaise: amount, headId, narration, forBranchId, to: to ? { kind: to.kind, name: to.name } : null }, at: t }));
+    after: { bookId: book.id, day, kind, amountPaise: amount, headId, narration, forBranchId, cashDiff, to: to ? { kind: to.kind, name: to.name } : null }, at: t }));
   await db.batch(st);
   return c.json({ id: entryId }, 201);
 });
 
-// Changing a book after the fact (approved 22 Nov 2026): a cashier changes or removes their own lines of today and
-// yesterday only; older days are changed by the Owner or the Accountant. Nobody changes a day whose count the Owner has
-// settled (undo the settle first).
+// Changing a book after the fact (approved 22 Nov 2026, changed 30 Nov 2026):
+// - the cashier changes or removes their own lines of today and yesterday, while the Owner has not approved or rejected them;
+// - the Owner changes any line, any day, also after approval or rejection (it stays approved or rejected, marked changed);
+// - the Accountant changes what it was for, the day and the school, also after approval (the Owners get a notice with Change
+//   back), but never an amount: they ask the Owner to fix it.
+// Counting stopped on 30 Nov 2026, so an old settled count no longer locks its day.
 const yesterday = () => new Date(Date.parse(`${today()}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
 
-async function changeWindow(c: Context<AppEnv>, bookId: string, ...days: string[]) {
+async function changeWindow(c: Context<AppEnv>, ...days: string[]) {
   if (!can(c.get('role'), 'rows.approve') && days.some((d) => d < yesterday())) {
     fail(403, 'You can change only today\'s and yesterday\'s lines. Ask the owner or the accountant to change an older day.');
   }
-  const ph = days.map(() => '?').join(', ');
-  if (await one(c.env.DB, `SELECT 1 AS ok FROM cash_counts WHERE account_id = ? AND day IN (${ph}) AND settle IS NOT NULL`, bookId, ...days)) {
-    fail(409, 'The owner has settled the count of this day. Undo the settle first.');
-  }
 }
 
-type LineRow = { id: string; kind: string; day: string; amountPaise: number; narration: string | null; feeReportId: string | null; reviewStatus: string | null; settled: number };
+type LineRow = { id: string; kind: string; day: string; amountPaise: number; narration: string | null; feeReportId: string | null; reviewStatus: string | null;
+  settled: number; forBranchId: string | null };
 
-async function lineOf(c: Context<AppEnv>, bookId: string) {
+/** A line of the book that may be changed. A reviewed line only by the Owner or the Accountant (`reviewedOk`). */
+async function lineOf(c: Context<AppEnv>, bookId: string, reviewedOk = false) {
   const entryId = id404(c.req.param('entryId'), 'Line');
   const e = await one<LineRow>(c.env.DB, `SELECT id, kind, day, amount_paise AS amountPaise, narration, fee_report_id AS feeReportId, review_status AS reviewStatus,
-      EXISTS (SELECT 1 FROM cash_counts k WHERE k.settle_entry_id = cash_entries.id) AS settled
+      EXISTS (SELECT 1 FROM cash_counts k WHERE k.settle_entry_id = cash_entries.id) AS settled, for_branch_id AS forBranchId
     FROM cash_entries WHERE id = ? AND account_id = ? AND business_id = ?`, entryId, bookId, c.get('businessId'));
   if (!e) fail(404, 'Line not found.');
   if (e.feeReportId) fail(409, 'This line comes from the fee report. Bring in the day\'s report again to change it.');
-  if (e.settled) fail(409, 'This line came from settling a count. Undo the settle to change it.');
-  if (e.reviewStatus) fail(409, `The owner has already ${e.reviewStatus} this line.`);
+  if (e.settled) fail(409, 'This line came from settling a count. It cannot be changed.');
+  if (e.reviewStatus && !reviewedOk) fail(409, `The owner has already ${e.reviewStatus} this line. Ask the owner to fix it.`);
   return e;
 }
 
-// Changing a line: the amount, what it was for, or its day. Each change is kept in the audit log (the "edited" history).
+/**
+ * Notices for a change to a line the Owner already approved or rejected (30 Nov 2026): an Accountant's change goes to every
+ * Owner with Change back; an Owner's to the other Owners.
+ */
+async function reviewedChangeNotices(c: Context<AppEnv>, entryId: string, detail: Record<string, unknown>, at: number) {
+  const db = c.env.DB;
+  const bid = c.get('businessId');
+  const user = c.get('user');
+  const role = c.get('role');
+  const line = await one<{ narration: string | null; amountPaise: number; day: string; bookName: string; accountId: string }>(db,
+    'SELECT e.narration, e.amount_paise AS amountPaise, e.day, a.name AS bookName, e.account_id AS accountId FROM cash_entries e JOIN accounts a ON a.id = e.account_id WHERE e.id = ?', entryId);
+  return (await ownersOf(db, bid)).filter((o) => o !== user.id).map((o) => notice(db, { bid, userId: o, kind: role === 'owner' ? 'owner_change' : 'head_after_approval',
+    entryId, by: user.id, detail: { ...line, ...detail, byName: user.name }, at }));
+}
+
+// Changing a line: the amount, what it was for, its day, or (an expense) its school. Each change is kept in the audit log.
 cashBookRoutes.patch('/businesses/:businessId/cashbooks/:accountId/entries/:entryId', requireRole('rows.edit'), async (c) => {
   const db = c.env.DB;
   const bid = c.get('businessId');
   const user = c.get('user');
+  const role = c.get('role');
   const book = await writableBook(c);
-  const e = await lineOf(c, book.id);
+  const e = await lineOf(c, book.id, can(role, 'rows.approve'));
   if (e.kind === 'fee') fail(409, 'Change the day\'s fee cash in the fee box.');
   if (e.kind === 'handover_in') fail(409, 'This is cash accepted from another book. Remove it, and accept it again if needed.');
   const h = await one<{ status: string }>(db, 'SELECT status FROM cash_handovers WHERE from_entry_id = ?', e.id);
@@ -460,17 +479,28 @@ cashBookRoutes.patch('/businesses/:businessId/cashbooks/:accountId/entries/:entr
   if (day > today()) fail(400, 'That day has not come yet.');
   const amount = data.amount === undefined ? e.amountPaise : paise(data, 'amount', 'Amount');
   if (amount <= 0) fail(400, 'Amount must be more than ₹0.');
+  // Never the Accountant (30 Nov 2026): the Owner fixes an amount when asked.
+  if (amount !== e.amountPaise && role === 'accountant') fail(403, 'Only the owner changes an amount. Use "Ask owner to fix amount".');
   const narration = data.narration === undefined ? e.narration : text(data, 'narration', 'Details', { optional: true, max: 200 });
   if ((e.kind === 'expense' || e.kind === 'other_in') && !narration
     && !(await one(db, 'SELECT 1 AS ok FROM cash_entries WHERE id = ? AND head_id IS NOT NULL', e.id))) fail(400, 'Write what this was for.');
-  if (day === e.day && amount === e.amountPaise && (narration ?? null) === (e.narration ?? null)) return c.json({ ok: true, changed: false });
-  await changeWindow(c, book.id, e.day, day);
+  const wasBranch = e.forBranchId ?? book.branchId;
+  let forBranch = wasBranch;
+  if (data.forBranchId !== undefined) {
+    if (e.kind !== 'expense') fail(400, 'Only an expense is for a school.');
+    forBranch = await branchFor(db, bid, data.forBranchId, null);
+    if (!forBranch) fail(400, 'Choose which school this expense is for.');
+  }
+  if (day === e.day && amount === e.amountPaise && (narration ?? null) === (e.narration ?? null) && forBranch === wasBranch) return c.json({ ok: true, changed: false });
+  await changeWindow(c, e.day, day);
   const t = now();
+  const before = { bookId: book.id, kind: e.kind, day: e.day, amountPaise: e.amountPaise, narration: e.narration, ...(e.kind === 'expense' ? { forBranchId: wasBranch } : {}) };
+  const after = { bookId: book.id, kind: e.kind, day, amountPaise: amount, narration: narration ?? null, ...(e.kind === 'expense' ? { forBranchId: forBranch } : {}) };
   await db.batch([
-    stmt(db, 'UPDATE cash_entries SET day = ?, amount_paise = ?, narration = ? WHERE id = ?', day, amount, narration ?? null, e.id),
-    audit(db, { businessId: bid, userId: user.id, action: 'cashbook.entry.edit', table: 'cash_entries', rowId: e.id,
-      before: { bookId: book.id, kind: e.kind, day: e.day, amountPaise: e.amountPaise, narration: e.narration },
-      after: { bookId: book.id, kind: e.kind, day, amountPaise: amount, narration: narration ?? null }, at: t }),
+    stmt(db, 'UPDATE cash_entries SET day = ?, amount_paise = ?, narration = ?, for_branch_id = CASE WHEN kind = \'expense\' THEN ? ELSE for_branch_id END WHERE id = ?',
+      day, amount, narration ?? null, forBranch, e.id),
+    audit(db, { businessId: bid, userId: user.id, action: 'cashbook.entry.edit', table: 'cash_entries', rowId: e.id, before, after, at: t }),
+    ...(e.reviewStatus ? await reviewedChangeNotices(c, e.id, { edit: { before, after }, status: e.reviewStatus }, t) : []),
   ]);
   return c.json({ ok: true, changed: true });
 });
@@ -500,7 +530,7 @@ cashBookRoutes.delete('/businesses/:businessId/cashbooks/:accountId/entries/:ent
   const e = await lineOf(c, book.id);
   const h = await one<{ id: string; status: string }>(db, 'SELECT id, status FROM cash_handovers WHERE from_entry_id = ?', e.id);
   if (h && h.status !== 'sent') fail(409, 'The other side already shows this cash. Undo it there first.');
-  await changeWindow(c, book.id, e.day);
+  await changeWindow(c, e.day);
   const t = now();
   // An expense removed by someone other than the book's cashier (28 Nov 2026) stays on that day struck off, and the
   // cashier gets a notice. The reason is optional.
@@ -536,7 +566,7 @@ async function billLine(c: Context<AppEnv>) {
   if (e.kind !== 'expense') fail(400, 'Bill photos go on expenses.');
   if (!can(c.get('role'), 'rows.approve')) {
     if (e.reviewStatus) fail(409, `The owner has already ${e.reviewStatus} this expense. Ask the owner or the accountant to add the bill.`);
-    await changeWindow(c, book.id, e.day);
+    await changeWindow(c, e.day);
   }
   return { book, e };
 }
@@ -596,39 +626,12 @@ cashBookRoutes.get('/businesses/:businessId/cashbooks/:accountId/bills/:billId',
   return serveStored(c, b.key);
 });
 
-// ---- Cash counted at the end of a day.
-
-cashBookRoutes.put('/businesses/:businessId/cashbooks/:accountId/count/:day', requireRole('rows.edit'), async (c) => {
-  const db = c.env.DB;
-  const bid = c.get('businessId');
-  const user = c.get('user');
-  const book = await writableBook(c);
-  const day = dayParam(c.req.param('day'));
-  if (day < book.openingDate || day > today()) fail(400, 'Count a day from the book\'s start up to today.');
-  const data = await body(c);
-  const counted = paise(data, 'counted', 'Cash counted');
-  if (counted < 0) fail(400, 'Cash counted cannot be below ₹0.');
-  // A count that is short or extra needs a note (21 Nov 2026); the owner sees it.
-  const note = text(data, 'note', 'Note', { optional: true, max: 300 }) ?? null;
-  const gap = counted - (await inHandThrough(db, book, day));
-  if (gap !== 0 && !note) fail(400, `Cash is ${gap < 0 ? 'short' : 'extra'} ₹ ${(Math.abs(gap) / 100).toLocaleString('en-IN')}. Write why.`);
-  const t = now();
-  const was = await one<{ countedPaise: number; note: string | null; settle: string | null }>(db, 'SELECT counted_paise AS countedPaise, note, settle FROM cash_counts WHERE account_id = ? AND day = ?', book.id, day);
-  if (was?.settle) fail(409, 'The owner has settled this count. Ask the owner to undo it to count again.');
-  await db.batch([
-    stmt(db, `INSERT INTO cash_counts (id, business_id, account_id, day, counted_paise, counted_by, counted_at, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (account_id, day) DO UPDATE SET counted_paise = excluded.counted_paise, counted_by = excluded.counted_by, counted_at = excluded.counted_at,
-        note = excluded.note`,
-      newId(), bid, book.id, day, counted, user.id, t, note),
-    audit(db, { businessId: bid, userId: user.id, action: 'cashbook.count', table: 'cash_counts', rowId: `${book.id}:${day}`,
-      before: was ?? undefined, after: { countedPaise: counted, note }, at: t }),
-  ]);
-  return c.json({ ok: true, gapPaise: gap });
-});
-
-// ---- Settling a count that came out short or extra (approved 21 Nov 2026, migration 0035). Owner only.
-
-const SETTLE_HEADS = { shortage: { name: 'Cash shortage', type: 'expense', tally: 'Cash Shortage' }, extra: { name: 'Cash extra', type: 'income', tally: 'Cash Extra' } } as const;
+// ---- Counting cash and settling a count stopped on 30 Nov 2026: the book's balance is the cashier's balance, and a
+// difference is written as "Cash short" or "Cash extra" (above). Old counts stay readable in the day and the report.
+const COUNT_GONE = 'Counting is no longer used. If the cash differs from the book, write Cash short or Cash extra.';
+cashBookRoutes.put('/businesses/:businessId/cashbooks/:accountId/count/:day', requireRole('rows.edit'), () => fail(409, COUNT_GONE));
+cashBookRoutes.post('/businesses/:businessId/cashbooks/:accountId/count/:day/settle', requireRole('members.manage'), () => fail(409, COUNT_GONE));
+cashBookRoutes.delete('/businesses/:businessId/cashbooks/:accountId/count/:day/settle', requireRole('members.manage'), () => fail(409, COUNT_GONE));
 
 async function headFor(db: DB, bid: string, h: { name: string; type: string; tally: string }) {
   const found = await one<{ id: string }>(db, 'SELECT id FROM heads WHERE business_id = ? AND type = ? AND lower(name) = lower(?)', bid, h.type, h.name);
@@ -637,68 +640,8 @@ async function headFor(db: DB, bid: string, h: { name: string; type: string; tal
   return { id, create: stmt(db, 'INSERT INTO heads (id, business_id, name, type, tally_ledger, is_custom, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)', id, bid, h.name, h.type, h.tally, now()) };
 }
 
-cashBookRoutes.post('/businesses/:businessId/cashbooks/:accountId/count/:day/settle', requireRole('members.manage'), async (c) => {
-  const db = c.env.DB;
-  const bid = c.get('businessId');
-  const user = c.get('user');
-  const book = await bookFor(db, bid, id404(c.req.param('accountId'), 'Cash book'), user.id, c.get('role'));
-  const day = dayParam(c.req.param('day'));
-  const data = await body(c);
-  const how = data.how;
-  if (how !== 'shortage' && how !== 'extra' && how !== 'given_back' && how !== 'found') fail(400, 'Choose how to settle it.');
-  const note = text(data, 'note', 'Note', { optional: true, max: 300 }) ?? null;
-  const k = await one<{ id: string; countedPaise: number; settle: string | null }>(db,
-    'SELECT id, counted_paise AS countedPaise, settle FROM cash_counts WHERE account_id = ? AND day = ?', book.id, day);
-  if (!k) fail(404, 'No count on this day.');
-  if (k.settle) fail(409, 'This count is already settled.');
-  const gap = k.countedPaise - (await inHandThrough(db, book, day));
-  if (gap === 0) fail(409, 'This count agrees with the book now. Nothing to settle.');
-  if (how === 'shortage' && gap > 0) fail(400, 'The cash is extra, not short.');
-  if ((how === 'extra' || how === 'given_back') && gap < 0) fail(400, 'The cash is short, not extra.');
-  const t = now();
-  const st = [];
-  let entryId: string | null = null;
-  if (how === 'shortage' || how === 'extra') {
-    const head = await headFor(db, bid, SETTLE_HEADS[how]);
-    if (head.create) st.push(head.create);
-    entryId = newId();
-    st.push(stmt(db, `INSERT INTO cash_entries (id, business_id, account_id, day, kind, amount_paise, head_id, narration, entered_by, entered_at, created_at,
-        review_status, reviewed_by, reviewed_at, review_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?)`,
-      entryId, bid, book.id, day, how === 'shortage' ? 'expense' : 'other_in', Math.abs(gap), head.id,
-      `${how === 'shortage' ? 'Cash short' : 'Cash extra'} on count${note ? ` · ${note}` : ''}`, user.id, t, t, user.id, t, note));
-  }
-  st.push(
-    stmt(db, 'UPDATE cash_counts SET settle = ?, settle_note = ?, settle_gap_paise = ?, settle_entry_id = ?, settled_by = ?, settled_at = ? WHERE id = ?',
-      how, note, gap, entryId, user.id, t, k.id),
-    audit(db, { businessId: bid, userId: user.id, action: 'cashbook.count.settle', table: 'cash_counts', rowId: k.id,
-      after: { bookId: book.id, day, how, note, gapPaise: gap, entryId }, at: t }),
-  );
-  await db.batch(st);
-  return c.json({ ok: true, gapPaise: gap, entryId });
-});
-
-// Undo: the line written for a shortage or extra goes, and the count is open again.
-cashBookRoutes.delete('/businesses/:businessId/cashbooks/:accountId/count/:day/settle', requireRole('members.manage'), async (c) => {
-  const db = c.env.DB;
-  const bid = c.get('businessId');
-  const user = c.get('user');
-  const book = await bookFor(db, bid, id404(c.req.param('accountId'), 'Cash book'), user.id, c.get('role'));
-  const day = dayParam(c.req.param('day'));
-  const k = await one<{ id: string; settle: string | null; entryId: string | null }>(db,
-    'SELECT id, settle, settle_entry_id AS entryId FROM cash_counts WHERE account_id = ? AND day = ?', book.id, day);
-  if (!k?.settle) fail(404, 'This count is not settled.');
-  const t = now();
-  await db.batch([
-    stmt(db, 'UPDATE cash_counts SET settle = NULL, settle_note = NULL, settle_gap_paise = NULL, settle_entry_id = NULL, settled_by = NULL, settled_at = NULL WHERE id = ?', k.id),
-    ...(k.entryId ? [stmt(db, 'DELETE FROM cash_entries WHERE id = ? AND account_id = ?', k.entryId, book.id)] : []),
-    audit(db, { businessId: bid, userId: user.id, action: 'cashbook.count.unsettle', table: 'cash_counts', rowId: k.id, before: { how: k.settle, entryId: k.entryId }, at: t }),
-  ]);
-  return c.json({ ok: true });
-});
-
 // The Owner's "Needs a look" (owner phone app, approved 21 Nov 2026): cash sent to the Owner's own books or to a person
-// to tick, expenses to approve or still without a head, fee totals that differ from the sheet, and counts short or extra
-// not settled (each book's latest count: an earlier gap carries into it).
+// to tick, expenses and cash extra to approve or still without a head, fee totals that differ from the sheet, notices.
 cashBookRoutes.get('/businesses/:businessId/owner-look', requireRole('members.manage'), async (c) => {
   const db = c.env.DB;
   const bid = c.get('businessId');
@@ -707,20 +650,11 @@ cashBookRoutes.get('/businesses/:businessId/owner-look', requireRole('members.ma
   const books = await booksOf(db, bid, user.id, c.get('role'));
   const mine = new Set(books.filter((b) => b.cashierUserId === user.id).map((b) => b.id));
   const from = new Date(Date.parse(`${t}T00:00:00Z`) - 13 * 86400000).toISOString().slice(0, 10);
-  const [open, expenses, heads, counts] = await Promise.all([
+  const [open, expenses, heads] = await Promise.all([
     handovers(db, bid, "AND h.status = 'sent'"),
-    all(db, `${reviewSql} AND e.kind = 'expense' AND e.review_status IS NULL ORDER BY e.day, e.entered_at`, bid),
+    all<ReviewRow>(db, `${reviewSql} AND ${REVIEWED_SQL} AND e.review_status IS NULL ORDER BY e.day, e.entered_at`, bid).then((r) => reviewRows(db, bid, r)),
     all<{ id: string; name: string; type: string }>(db, 'SELECT id, name, type FROM heads WHERE business_id = ? ORDER BY type, name', bid),
-    all<{ accountId: string; day: string; countedPaise: number; note: string | null; settle: string | null }>(db, `SELECT account_id AS accountId, day,
-        counted_paise AS countedPaise, note, settle FROM cash_counts c
-      WHERE business_id = ? AND day = (SELECT max(day) FROM cash_counts x WHERE x.account_id = c.account_id)`, bid),
   ]);
-  const byId = new Map(books.map((b) => [b.id, b]));
-  const gaps = (await Promise.all(counts.filter((k) => !k.settle && byId.has(k.accountId)).map(async (k) => {
-    const b = byId.get(k.accountId)!;
-    const gap = k.countedPaise - (await inHandThrough(db, b, k.day));
-    return gap ? { bookId: b.id, bookName: b.name, branchName: b.branchName, day: k.day, gapPaise: gap, note: k.note } : null;
-  }))).filter((x) => x);
   const fees = (await Promise.all(books.filter((b) => b.branchId).map(async (b) =>
     (await feeChecks(db, b, from > b.openingDate ? from : b.openingDate, t, false))
       .filter((f) => f.state === 'less' || f.state === 'more' || f.state === 'kept')
@@ -729,24 +663,8 @@ cashBookRoutes.get('/businesses/:businessId/owner-look', requireRole('members.ma
   // a person, the bank) once it has waited a day. A bank deposit comes with the bank credits it could be.
   const due = await Promise.all(open.filter((h) => (h.toKind === 'book' && mine.has(h.toAccountId!)) || h.day < t)
     .map(async (h) => ({ ...h, mine: h.toKind === 'book' && mine.has(h.toAccountId!), deposits: h.toKind === 'bank' ? await depositCandidates(db, bid, h) : [] })));
-  // Lines written, changed or removed by someone else after that day was counted, in the last 7 days (22 Nov 2026): to
-  // see, not to act on. A day whose count was settled cannot be changed, so it never shows.
-  const since = Date.parse(`${t}T00:00:00Z`) - 7 * 86400000 - 5.5 * 3600000;
-  const changed = (await all<{ action: string; before: string | null; after: string | null; at: number; byName: string | null }>(db,
-    `SELECT l.action, l.before, l.after, l.created_at AS at, u.name AS byName FROM audit_log l LEFT JOIN users u ON u.id = l.user_id
-      WHERE l.business_id = ? AND l.row_table = 'cash_entries' AND l.action IN ('cashbook.entry.add', 'cashbook.entry.edit', 'cashbook.entry.remove')
-        AND l.created_at >= ? AND (l.user_id IS NULL OR l.user_id <> ?)
-        AND EXISTS (SELECT 1 FROM cash_counts k WHERE k.account_id = json_extract(coalesce(l.after, l.before), '$.bookId') AND k.counted_at < l.created_at AND k.settle IS NULL
-          AND k.day IN (json_extract(l.before, '$.day'), json_extract(l.after, '$.day')))
-      ORDER BY l.id DESC LIMIT 50`, bid, since, user.id))
-    .map((r) => {
-      const before = r.before ? JSON.parse(r.before) : null;
-      const after = r.after ? JSON.parse(r.after) : null;
-      const b = byId.get((after ?? before).bookId);
-      return b ? { bookId: b.id, bookName: b.name, branchName: b.branchName, what: r.action.split('.').pop(), at: r.at, byName: r.byName, before, after } : null;
-    }).filter((x) => x);
   const notices = await noticesOf(db, bid, user.id);
-  return c.json({ today: t, handovers: due, expenses, heads, fees, counts: gaps, changed, notices });
+  return c.json({ today: t, handovers: due, expenses, heads, fees, notices });
 });
 
 // ---- The cashier's fee cash total for a day, and sorting out a difference with the fee day sheet (21 Nov 2026).
@@ -842,6 +760,7 @@ cashBookRoutes.get('/businesses/:businessId/cashbook-report', requireRole('busin
 // ---- Expenses and extra receipts: the accountant sets the head, the owner approves an expense or rejects it with a note.
 
 const reviewSql = `SELECT e.id, e.account_id AS accountId, a.name AS bookName, b.name AS branchName, e.day, e.kind, e.amount_paise AS amountPaise, e.narration,
+    e.entered_by AS enteredBy, ${CASH_DIFF_SQL} AS cashDiff, ${HEAD_CHANGE_SQL} AS headChange, ${LAST_EDIT_SQL} AS lastEdit,
     e.head_id AS headId, h.name AS headName, e.review_status AS reviewStatus, e.review_note AS reviewNote, ru.name AS reviewedByName, e.reviewed_at AS reviewedAt,
     u.name AS enteredByName, e.entered_at AS enteredAt, e.head_learnt AS headLearnt, coalesce(e.for_branch_id, a.branch_id) AS forBranchId, coalesce(fb.name, b.name) AS forBranchName, coalesce(fb.is_common, 0) AS forCommon,
     (SELECT group_concat(x.id) FROM cash_entry_bills x WHERE x.entry_id = e.id) AS billIds
@@ -849,6 +768,26 @@ const reviewSql = `SELECT e.id, e.account_id AS accountId, a.name AS bookName, b
     LEFT JOIN branches fb ON fb.id = e.for_branch_id
     LEFT JOIN users u ON u.id = e.entered_by LEFT JOIN users ru ON ru.id = e.reviewed_by
   WHERE e.business_id = ? AND e.kind IN ('expense', 'other_in')`;
+type ReviewRow = { id: string; accountId: string; day: string; kind: string; cashDiff: string | null; headChange: unknown; lastEdit: unknown; [k: string]: unknown };
+
+/**
+ * The marks of each line (30 Nov 2026): the head changed after approval and the last change, and on a waiting cash short the
+ * expenses of that book rejected in the REJECTED_DAYS days before it (the same money may be written off again).
+ */
+async function reviewRows(db: DB, bid: string, rows: ReviewRow[]) {
+  const shorts = rows.filter((r) => r.cashDiff === 'short');
+  const first = shorts.reduce((m, r) => (r.day < m ? r.day : m), '9999-12-31');
+  const rejected = shorts.length ? await all<{ id: string; accountId: string; day: string; narration: string | null; amountPaise: number; cashDiff: string | null }>(db,
+    `SELECT e.id, e.account_id AS accountId, e.day, e.narration, e.amount_paise AS amountPaise, ${CASH_DIFF_SQL} AS cashDiff
+     FROM cash_entries e LEFT JOIN heads h ON h.id = e.head_id
+     WHERE e.business_id = ? AND e.kind = 'expense' AND e.review_status = 'rejected' AND e.day > ? ORDER BY e.day`,
+    bid, new Date(Date.parse(`${first}T00:00:00Z`) - REJECTED_DAYS * 86400000).toISOString().slice(0, 10)) : [];
+  return rows.map((r) => {
+    const from = r.cashDiff === 'short' ? new Date(Date.parse(`${r.day}T00:00:00Z`) - REJECTED_DAYS * 86400000).toISOString().slice(0, 10) : null;
+    return { ...r, headChange: fromJson(r.headChange), lastEdit: fromJson(r.lastEdit),
+      rejectedBefore: from ? rejected.filter((x) => x.accountId === r.accountId && x.id !== r.id && x.day > from && x.day <= r.day) : [] };
+  });
+}
 
 cashBookRoutes.get('/businesses/:businessId/cashbooks/:accountId/lines', requireRole('business.view'), async (c) => {
   const db = c.env.DB;
@@ -856,7 +795,7 @@ cashBookRoutes.get('/businesses/:businessId/cashbooks/:accountId/lines', require
   const user = c.get('user');
   const book = await bookFor(db, bid, id404(c.req.param('accountId'), 'Cash book'), user.id, c.get('role'));
   const from = new Date(Date.now() + 5.5 * 3600000 - 60 * 86400000).toISOString().slice(0, 10);
-  return c.json({ lines: await all(db, `${reviewSql} AND e.account_id = ? AND e.day >= ? ORDER BY e.day DESC, e.entered_at DESC`, bid, book.id, from) });
+  return c.json({ lines: await reviewRows(db, bid, await all<ReviewRow>(db, `${reviewSql} AND e.account_id = ? AND e.day >= ? ORDER BY e.day DESC, e.entered_at DESC`, bid, book.id, from)) });
 });
 
 cashBookRoutes.get('/businesses/:businessId/cashbook-reviews', requireRole('rows.approve'), async (c) => {
@@ -864,14 +803,15 @@ cashBookRoutes.get('/businesses/:businessId/cashbook-reviews', requireRole('rows
   const bid = c.get('businessId');
   const role = c.get('role');
   const [waiting, heads] = await Promise.all([
-    all(db, `${reviewSql} AND (e.head_id IS NULL OR (e.kind = 'expense' AND e.review_status IS NULL)) ORDER BY e.day, e.entered_at`, bid),
+    all<ReviewRow>(db, `${reviewSql} AND ((e.head_id IS NULL AND e.review_status IS NULL) OR (${REVIEWED_SQL} AND e.review_status IS NULL)) ORDER BY e.day, e.entered_at`, bid)
+      .then((r) => reviewRows(db, bid, r)),
     all<{ id: string; name: string; type: string }>(db, 'SELECT id, name, type FROM heads WHERE business_id = ? ORDER BY type, name', bid),
   ]);
   return c.json({ lines: waiting, heads, can: { approve: can(role, 'members.manage') } });
 });
 
-// Changing which school an expense is for (28 Nov 2026). Owner and Accountant until the owner reviews it; the cashier only
-// on their own lines of today and yesterday. After review it stays: reopen to change it.
+// Changing which school an expense is for (28 Nov 2026). Owner and Accountant at any time (after approval with a notice,
+// 30 Nov 2026); the cashier only on their own waiting lines of today and yesterday.
 cashBookRoutes.put('/businesses/:businessId/cashbook-lines/:entryId/branch', requireRole('rows.edit'), async (c) => {
   const db = c.env.DB;
   const bid = c.get('businessId');
@@ -883,27 +823,29 @@ cashBookRoutes.put('/businesses/:businessId/cashbook-lines/:entryId/branch', req
   if (!e) fail(404, 'Line not found.');
   const book = await bookFor(db, bid, e.accountId, user.id, role);
   if (e.kind !== 'expense') fail(400, 'Only an expense is for a school.');
-  // Once reviewed, the school stays (28 Nov 2026): the Owner reopens the expense to change it.
-  if (e.reviewStatus) fail(409, `The owner has already ${e.reviewStatus} this expense. Reopen it to change the school.`);
   if (!can(role, 'rows.approve')) {
+    if (e.reviewStatus) fail(409, `The owner has already ${e.reviewStatus} this expense. Ask the owner to fix it.`);
     if (book.cashierUserId !== user.id) fail(403, 'Only this book\'s cashier can change it.');
     if (e.day < yesterday()) fail(403, 'You can change only today\'s and yesterday\'s lines. Ask the owner or the accountant to change an older day.');
   }
   const forBranchId = await branchFor(db, bid, (await body(c)).branchId, null);
   if (!forBranchId) fail(400, 'Choose which school this expense is for.');
+  if (forBranchId === (e.forBranchId ?? book.branchId)) return c.json({ ok: true });
   const t = now();
+  const before = { forBranchId: e.forBranchId ?? book.branchId };
   await db.batch([
     stmt(db, 'UPDATE cash_entries SET for_branch_id = ? WHERE id = ?', forBranchId, e.id),
-    audit(db, { businessId: bid, userId: user.id, action: 'cashbook.entry.branch', table: 'cash_entries', rowId: e.id,
-      before: { forBranchId: e.forBranchId ?? book.branchId }, after: { forBranchId }, at: t }),
+    audit(db, { businessId: bid, userId: user.id, action: 'cashbook.entry.branch', table: 'cash_entries', rowId: e.id, before, after: { forBranchId }, at: t }),
+    ...(e.reviewStatus ? await reviewedChangeNotices(c, e.id, { edit: { before, after: { forBranchId } }, status: e.reviewStatus }, t) : []),
   ]);
   return c.json({ ok: true });
 });
 
 async function reviewLine(db: DB, bid: string, id: string | undefined) {
-  const e = await one<{ id: string; kind: string; headId: string | null; reviewStatus: string | null; amountPaise: number }>(db,
-    `SELECT id, kind, head_id AS headId, review_status AS reviewStatus, amount_paise AS amountPaise FROM cash_entries
-     WHERE id = ? AND business_id = ? AND kind IN ('expense', 'other_in')`, id404(id, 'Line'), bid);
+  const e = await one<{ id: string; kind: string; headId: string | null; reviewStatus: string | null; amountPaise: number; cashDiff: string | null }>(db,
+    `SELECT e.id, e.kind, e.head_id AS headId, e.review_status AS reviewStatus, e.amount_paise AS amountPaise, ${CASH_DIFF_SQL} AS cashDiff
+     FROM cash_entries e LEFT JOIN heads h ON h.id = e.head_id
+     WHERE e.id = ? AND e.business_id = ? AND e.kind IN ('expense', 'other_in')`, id404(id, 'Line'), bid);
   if (!e) fail(404, 'Line not found.');
   return e;
 }
@@ -911,6 +853,8 @@ async function reviewLine(db: DB, bid: string, id: string | undefined) {
 // ---- Heads (28 Nov 2026): the Accountant (or Owner) sets them, one line or many ticked at once. An approved expense's head
 // can still be changed: an Accountant's change goes to every Owner as a notice, an Owner's change to the other Owners.
 // Each head set on an expense is learnt from its words and given to waiting expenses with the same words.
+
+const isCashHead = (name: string | null | undefined) => !!name && [CASH_HEADS.short.name, CASH_HEADS.extra.name].some((n) => n.toLowerCase() === name.toLowerCase());
 
 async function ownersOf(db: DB, bid: string) {
   return (await all<{ userId: string }>(db, "SELECT user_id AS userId FROM memberships WHERE business_id = ? AND role = 'owner'", bid)).map((x) => x.userId);
@@ -955,20 +899,22 @@ async function setHeads(c: Context<AppEnv>, ids: string[], headId: unknown) {
         st.push(notice(db, { bid, userId: o, kind: role === 'owner' ? 'owner_change' : 'head_after_approval', entryId: l.id, by: user.id, detail, at: t }));
       }
     }
-    const k = l.kind === 'expense' ? headKey(l.narration) : null;
+    // Cash short is not a kind of spending: nothing is learnt from its words.
+    const k = l.kind === 'expense' && !isCashHead(head.name) && !isCashHead(l.headName) ? headKey(l.narration) : null;
     if (k) learn.set(k, head.id);
   }
   for (const [k, h] of learn) {
     st.push(stmt(db, `INSERT INTO head_memory (business_id, key, head_id, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT (business_id, key) DO UPDATE SET head_id = excluded.head_id, updated_at = excluded.updated_at`, bid, k, h, t));
   }
-  // Waiting expenses with no head yet and the same words get the learnt head now.
+  // Waiting expenses with the same words and no head yet, or a head that was only learnt, get the new head now (30 Nov 2026).
+  // A head someone picked by hand is never touched.
   if (learn.size) {
-    const open = await all<{ id: string; narration: string | null }>(db,
-      "SELECT id, narration FROM cash_entries WHERE business_id = ? AND kind = 'expense' AND head_id IS NULL AND review_status IS NULL", bid);
+    const open = await all<{ id: string; narration: string | null; headId: string | null }>(db,
+      "SELECT id, narration, head_id AS headId FROM cash_entries WHERE business_id = ? AND kind = 'expense' AND (head_id IS NULL OR head_learnt = 1) AND review_status IS NULL", bid);
     for (const o of open) {
       const h = learn.get(headKey(o.narration) ?? '');
-      if (h && !ids.includes(o.id)) st.push(stmt(db, 'UPDATE cash_entries SET head_id = ?, head_learnt = 1 WHERE id = ? AND head_id IS NULL', h, o.id));
+      if (h && h !== o.headId && !ids.includes(o.id)) st.push(stmt(db, 'UPDATE cash_entries SET head_id = ?, head_learnt = 1 WHERE id = ? AND (head_id IS NULL OR head_learnt = 1)', h, o.id));
     }
   }
   if (st.length) await db.batch(st);
@@ -1000,13 +946,13 @@ cashBookRoutes.post('/businesses/:businessId/cashbook-lines/review-many', requir
   if (!ids.length || ids.length > 200) fail(400, 'Tick between 1 and 200 expenses.');
   const status = data.status;
   if (status !== 'approved' && status !== null) fail(400, 'Approve, or undo.');
-  const lines = await all<{ id: string; kind: string; headId: string | null; reviewStatus: string | null; narration: string | null; fromSettle: number }>(db,
+  const lines = await all<{ id: string; kind: string; headId: string | null; reviewStatus: string | null; narration: string | null; fromSettle: number; cashDiff: string | null }>(db,
     `SELECT e.id, e.kind, e.head_id AS headId, e.review_status AS reviewStatus, e.narration,
-       EXISTS (SELECT 1 FROM cash_counts k WHERE k.settle_entry_id = e.id) AS fromSettle
-     FROM cash_entries e WHERE e.business_id = ? AND e.id IN (${ids.map(() => '?').join(', ')})`, bid, ...ids);
+       EXISTS (SELECT 1 FROM cash_counts k WHERE k.settle_entry_id = e.id) AS fromSettle, ${CASH_DIFF_SQL} AS cashDiff
+     FROM cash_entries e LEFT JOIN heads h ON h.id = e.head_id WHERE e.business_id = ? AND e.id IN (${ids.map(() => '?').join(', ')})`, bid, ...ids);
   if (lines.length !== ids.length) fail(404, 'Line not found.');
   for (const l of lines) {
-    if (l.kind !== 'expense') fail(400, 'Only expenses are approved.');
+    if (l.kind !== 'expense' && l.cashDiff !== 'extra') fail(400, 'Only expenses and cash extra are approved.');
     if (l.fromSettle) fail(409, 'A line from settling a count is not approved here.');
     if (status === 'approved' && l.reviewStatus) fail(409, `"${l.narration ?? 'An expense'}" is already ${l.reviewStatus}.`);
     if (status === 'approved' && !l.headId) fail(400, `"${l.narration ?? 'An expense'}" has no head yet.`);
@@ -1038,10 +984,59 @@ cashBookRoutes.post('/businesses/:businessId/notices/:noticeId/change-back', req
     'SELECT id, kind, entry_id AS entryId, detail FROM notices WHERE id = ? AND business_id = ? AND user_id = ? AND done_at IS NULL',
     id404(c.req.param('noticeId'), 'Notice'), bid, c.get('user').id);
   if (!n) fail(404, 'Notice not found.');
-  const d = JSON.parse(n.detail) as { beforeHeadId?: string | null };
-  if (n.kind !== 'head_after_approval' || !n.entryId || !d.beforeHeadId) fail(400, 'This change cannot be changed back here.');
-  await setHeads(c, [n.entryId], d.beforeHeadId);
+  const d = JSON.parse(n.detail) as { beforeHeadId?: string | null; edit?: { before: Record<string, unknown>; after: Record<string, unknown> } };
+  if (n.kind !== 'head_after_approval' || !n.entryId || !(d.beforeHeadId || d.edit)) fail(400, 'This change cannot be changed back here.');
+  if (d.beforeHeadId) await setHeads(c, [n.entryId], d.beforeHeadId);
+  else await changeBack(c, n.entryId, d.edit!.before);
   await db.prepare('UPDATE notices SET done_at = ? WHERE id = ?').bind(now(), n.id).run();
+  return c.json({ ok: true });
+});
+
+/** The Owner puts back what an Accountant changed after approval (30 Nov 2026): what it was for, the day, the school. */
+async function changeBack(c: Context<AppEnv>, entryId: string, was: Record<string, unknown>) {
+  const db = c.env.DB;
+  const bid = c.get('businessId');
+  const e = await one<{ id: string; accountId: string; kind: string; day: string; amountPaise: number; narration: string | null; forBranchId: string | null; branchId: string | null }>(db,
+    `SELECT e.id, e.account_id AS accountId, e.kind, e.day, e.amount_paise AS amountPaise, e.narration, e.for_branch_id AS forBranchId, a.branch_id AS branchId
+     FROM cash_entries e JOIN accounts a ON a.id = e.account_id WHERE e.id = ? AND e.business_id = ?`, entryId, bid);
+  if (!e) fail(404, 'Line not found.');
+  const day = typeof was.day === 'string' ? was.day : e.day;
+  const narration = 'narration' in was ? (was.narration as string | null) : e.narration;
+  const nowBranch = e.forBranchId ?? e.branchId;
+  const branch = typeof was.forBranchId === 'string' && (await one(db, 'SELECT 1 AS ok FROM branches WHERE id = ? AND business_id = ?', was.forBranchId, bid)) ? was.forBranchId : nowBranch;
+  const t = now();
+  await db.batch([
+    stmt(db, 'UPDATE cash_entries SET day = ?, narration = ?, for_branch_id = CASE WHEN kind = \'expense\' THEN ? ELSE for_branch_id END WHERE id = ?', day, narration, branch, e.id),
+    audit(db, { businessId: bid, userId: c.get('user').id, action: 'cashbook.entry.edit', table: 'cash_entries', rowId: e.id,
+      before: { bookId: e.accountId, kind: e.kind, day: e.day, amountPaise: e.amountPaise, narration: e.narration, forBranchId: nowBranch },
+      after: { bookId: e.accountId, kind: e.kind, day, amountPaise: e.amountPaise, narration, forBranchId: branch, changedBack: true }, at: t }),
+  ]);
+}
+
+// "Ask owner to fix" (30 Nov 2026): the Accountant (never changes an amount) or the cashier (a line the Owner already approved
+// or rejected) tells every Owner what is wrong; the Owner fixes it or keeps it.
+cashBookRoutes.post('/businesses/:businessId/cashbook-lines/:entryId/ask-fix', requireRole('rows.edit'), async (c) => {
+  const db = c.env.DB;
+  const bid = c.get('businessId');
+  const role = c.get('role');
+  const user = c.get('user');
+  if (role === 'owner') fail(400, 'Change it yourself with ✎ on the line.');
+  const e = await one<{ id: string; accountId: string; kind: string; day: string; amountPaise: number; narration: string | null; bookName: string; feeReportId: string | null }>(db,
+    `SELECT e.id, e.account_id AS accountId, e.kind, e.day, e.amount_paise AS amountPaise, e.narration, a.name AS bookName, e.fee_report_id AS feeReportId
+     FROM cash_entries e JOIN accounts a ON a.id = e.account_id WHERE e.id = ? AND e.business_id = ?`, id404(c.req.param('entryId'), 'Line'), bid);
+  if (!e) fail(404, 'Line not found.');
+  const book = await bookFor(db, bid, e.accountId, user.id, role);
+  if (!seesAllBooks(role) && book.cashierUserId !== user.id) fail(403, 'Only this book\'s cashier can ask about it.');
+  if (e.kind === 'fee' || e.feeReportId) fail(400, 'Fee cash comes from the fee box and the fee sheet.');
+  const note = text(await body(c), 'note', 'What is wrong', { max: 200 })!;
+  const t = now();
+  const owners = await ownersOf(db, bid);
+  if (!owners.length) fail(409, 'This business has no owner to ask.');
+  await db.batch([
+    ...owners.map((o) => notice(db, { bid, userId: o, kind: 'owner_change', entryId: e.id, by: user.id,
+      detail: { askFix: true, note, narration: e.narration, amountPaise: e.amountPaise, day: e.day, bookName: e.bookName, accountId: e.accountId, byName: user.name }, at: t })),
+    audit(db, { businessId: bid, userId: user.id, action: 'cashbook.askfix', table: 'cash_entries', rowId: e.id, after: { note }, at: t }),
+  ]);
   return c.json({ ok: true });
 });
 
@@ -1050,7 +1045,7 @@ cashBookRoutes.post('/businesses/:businessId/cashbook-lines/:entryId/review', re
   const bid = c.get('businessId');
   const user = c.get('user');
   const e = await reviewLine(db, bid, c.req.param('entryId'));
-  if (e.kind !== 'expense') fail(400, 'Only expenses are approved.');
+  if (e.kind !== 'expense' && e.cashDiff !== 'extra') fail(400, 'Only expenses and cash extra are approved.');
   if (await one(db, 'SELECT 1 AS ok FROM cash_counts WHERE settle_entry_id = ?', e.id)) fail(409, 'This line came from settling a count. Undo the settle instead.');
   const data = await body(c);
   const status = data.status;

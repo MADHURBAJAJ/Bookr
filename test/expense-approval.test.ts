@@ -18,7 +18,7 @@ async function setup() {
   const br = (await o.post(`/businesses/${h.bid}/branches`, { name: 'North Campus' })).json.id;
   const book = (await o.post(`/businesses/${h.bid}/cashbooks`, { name: 'Cashier North', branchId: br, cashierUserId: h.users.entry_staff.id, openingBalance: '10,000', openingDate: '2026-11-01' })).json.id as string;
   const heads = (await o.get(`/businesses/${h.bid}/heads`)).json.heads as { id: string; type: string; name: string }[];
-  const exp = heads.filter((x) => x.type === 'expense');
+  const exp = heads.filter((x) => x.type === 'expense' && x.name !== 'Cash shortage');
   const c = h.clients.entry_staff;
   const t = today();
   const add = async (narration: string, amount: string) => (await c.post(`/businesses/${h.bid}/cashbooks/${book}/entries`, { day: t, kind: 'expense', amount, narration })).json.id as string;

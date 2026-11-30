@@ -21,8 +21,8 @@ async function setup() {
   const sms = await book('SMS CR EXP', h.users.entry_staff.id, '84628');
   const haji = await book('Haji ji', second.id);
   const bank = (await o.post(`/businesses/${h.bid}/accounts`, { name: 'ICICI', kind: 'bank', openingBalance: '0', openingDate: '2026-04-01' })).json.id as string;
-  const heads = (await o.get(`/businesses/${h.bid}/heads`)).json.heads as { id: string; type: string }[];
-  const expenseHead = heads.find((x) => x.type === 'expense')!.id;
+  const heads = (await o.get(`/businesses/${h.bid}/heads`)).json.heads as { id: string; type: string; name: string }[];
+  const expenseHead = heads.find((x) => x.type === 'expense' && x.name !== 'Cash shortage')!.id;
   const cashier = h.clients.entry_staff;
   const add = (c: typeof cashier, accountId: string, b: Record<string, unknown>) => c.post(`/businesses/${h.bid}/cashbooks/${accountId}/entries`, { day: DAY, ...b });
   const dayOf = (c: typeof cashier, accountId: string, day = DAY) => c.get(`/businesses/${h.bid}/cashbooks/${accountId}/day/${day}`);
@@ -30,7 +30,7 @@ async function setup() {
 }
 
 describe('school cash book', () => {
-  it('the cashier writes the day and the book says what should be in hand; the count shows the gap', async () => {
+  it('the cashier writes the day and the book says what should be in hand; a difference is written as cash short', async () => {
     const s = await setup();
     expect((await s.add(s.cashier, s.sms, { kind: 'fee', amount: '1,14,180', narration: 'chilkana road fee received' })).status).toBe(201);
     for (const [amount, narration] of [['5500', 'stationery exam'], ['2000', 'rk tact'], ['1000', 'hardware']]) {
@@ -39,16 +39,18 @@ describe('school cash book', () => {
     // An expense needs what it was for, or a head (the accountant sets the head later, 21 Nov 2026).
     expect((await s.add(s.cashier, s.sms, { kind: 'expense', amount: '10' })).json.error).toMatch(/what this was for/);
     let d = (await s.dayOf(s.cashier, s.sms)).json;
-    expect(d).toMatchObject({ openingPaise: 8462800, inPaise: 11418000, outPaise: 850000, shouldPaise: 19030800, count: null });
-    // A short count needs a note.
-    expect((await s.cashier.put(`/businesses/${s.bid}/cashbooks/${s.sms}/count/${DAY}`, { counted: '1,90,000' })).json.error).toMatch(/short ₹ 308\. Write why/);
-    expect((await s.cashier.put(`/businesses/${s.bid}/cashbooks/${s.sms}/count/${DAY}`, { counted: '1,90,000', note: 'peon took 308 for gas' })).status).toBe(200);
+    expect(d).toMatchObject({ openingPaise: 8462800, inPaise: 11418000, outPaise: 850000, shouldPaise: 19030800, oldCount: null });
+    // No more counting (30 Nov 2026): ₹ 308 short is written as Cash short, with why.
+    expect((await s.cashier.put(`/businesses/${s.bid}/cashbooks/${s.sms}/count/${DAY}`, { counted: '1,90,000' })).status).toBe(409);
+    expect((await s.add(s.cashier, s.sms, { kind: 'expense', amount: '308', cashDiff: 'short' })).json.error).toMatch(/why the cash is short/);
+    expect((await s.add(s.cashier, s.sms, { kind: 'expense', amount: '308', cashDiff: 'short', narration: 'peon took 308 for gas' })).status).toBe(201);
     d = (await s.dayOf(s.cashier, s.sms)).json;
-    expect(d.count).toMatchObject({ gapPaise: -30800, note: 'peon took 308 for gas' });
+    expect(d.shouldPaise).toBe(19000000);
+    expect(d.entries.find((e: { cashDiff: string | null }) => e.cashDiff === 'short')).toMatchObject({ headName: 'Cash shortage', reviewStatus: null, amountPaise: 30800 });
     // The next day opens with what should have been in hand.
-    expect((await s.dayOf(s.cashier, s.sms, '2026-09-16')).json.openingPaise).toBe(19030800);
+    expect((await s.dayOf(s.cashier, s.sms, '2026-09-16')).json.openingPaise).toBe(19000000);
     const list = (await s.o.get(`/businesses/${s.bid}/cashbooks`)).json;
-    expect(list.books.find((b: { id: string }) => b.id === s.sms)).toMatchObject({ inHandPaise: 19030800, lastCount: { day: DAY, gapPaise: -30800 } });
+    expect(list.books.find((b: { id: string }) => b.id === s.sms)).toMatchObject({ inHandPaise: 19000000 });
   });
 
   it('a cashier sees and writes only their own book; the viewer sees all and writes none', async () => {

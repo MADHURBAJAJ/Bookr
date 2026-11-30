@@ -20,10 +20,15 @@ describe('cash book report', () => {
     const e1 = (await add('2026-11-11', { kind: 'expense', amount: '300', narration: 'Chalk' })).json.id;
     await add('2026-11-11', { kind: 'other_in', amount: '700', narration: 'Admission form' });
     await add('2026-11-12', { kind: 'handover_out', amount: '4,000', to: { kind: 'book', accountId: b } });
-    expect((await c.put(`/businesses/${h.bid}/cashbooks/${a}/count/2026-11-12`, { counted: '11,300', note: 'Coins' })).status).toBe(200);
-    const heads = (await o.get(`/businesses/${h.bid}/heads`)).json.heads as { id: string; type: string }[];
-    await o.put(`/businesses/${h.bid}/cashbook-lines/${e1}/head`, { headId: heads.find((x) => x.type === 'expense')!.id });
+    // A rejected expense is listed but not counted (30 Nov 2026).
+    const e2 = (await add('2026-11-12', { kind: 'expense', amount: '250', narration: 'Snacks' })).json.id;
+    const heads = (await o.get(`/businesses/${h.bid}/heads`)).json.heads as { id: string; type: string; name: string }[];
+    const ex = heads.filter((x) => x.type === 'expense' && x.name !== 'Cash shortage');
+    await o.put(`/businesses/${h.bid}/cashbook-lines/${e1}/head`, { headId: ex[0].id });
     expect((await o.post(`/businesses/${h.bid}/cashbook-lines/${e1}/review`, { status: 'approved' })).status).toBe(200);
+    expect((await o.post(`/businesses/${h.bid}/cashbook-lines/${e2}/review`, { status: 'rejected', note: 'Not a school cost' })).status).toBe(200);
+    // The head changed after approval is marked on the line and counted.
+    await h.clients.accountant.put(`/businesses/${h.bid}/cashbook-lines/${e1}/head`, { headId: ex[1].id });
 
     const q = (who: typeof o, x: string) => who.get(`/businesses/${h.bid}/cashbook-report?${x}`);
     const one = (await q(o, `book=${a}&from=2026-11-11&to=2026-11-13`)).json;
@@ -32,13 +37,15 @@ describe('cash book report', () => {
     expect(r.openingPaise).toBe(1000000);
     expect(r.days.map((d: { day: string }) => d.day)).toEqual(['2026-11-11', '2026-11-12', '2026-11-13']);
     expect(r.days[0]).toMatchObject({ openingPaise: 1000000, shouldPaise: 1000000 + 500000 - 30000 + 70000 });
-    expect(r.days[0].lines.find((l: { kind: string }) => l.kind === 'expense')).toMatchObject({ reviewStatus: 'approved', narration: 'Chalk' });
+    expect(r.days[0].lines.find((l: { kind: string }) => l.kind === 'expense')).toMatchObject({ reviewStatus: 'approved', narration: 'Chalk',
+      headChange: { from: ex[0].name, to: ex[1].name, byName: expect.any(String) } });
     expect(r.days[0].lines.find((l: { kind: string }) => l.kind === 'fee')).toMatchObject({ amountPaise: 500000, feeReceipts: 4 });
     expect(r.days[1].lines[0]).toMatchObject({ kind: 'handover_out', other: 'Cashier South' });
-    expect(r.days[1].count).toMatchObject({ countedPaise: 1130000, gapPaise: -10000, note: 'Coins' });
+    expect(r.days[1].lines[1]).toMatchObject({ narration: 'Snacks', reviewStatus: 'rejected', headChange: null });
     expect(r.totals).toEqual({ feePaise: 500000, receiptsPaise: 70000, expensesPaise: 30000, handedPaise: 400000, inHandPaise: 1140000 });
     expect(r.expenses.approved).toEqual({ n: 1, paise: 30000 });
-    expect(r.daysCounted).toBe(1);
+    expect(r.expenses.rejected).toEqual({ n: 1, paise: 25000 });
+    expect(r.headsChanged).toBe(1);
 
     // All cashiers: South starts on 12 Nov, so its opening is its start; a range before a book starts gives no days.
     const all = (await q(h.clients.accountant, 'book=all&from=2026-11-11&to=2026-11-13')).json;

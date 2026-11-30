@@ -83,9 +83,8 @@ describe('cashier app', () => {
     expect((await s.cashier.put(`${s.base}/fee/${D20}/settle`, { how: 'sheet' })).status).toBe(200);
     d = await s.day();
     expect(d.fee.state).toBe('sheet');
-    // The count against the sheet: short needs a note.
-    expect((await s.cashier.put(`${s.base}/count/${D20}`, { counted: '43,450' })).json.error).toMatch(/short ₹ 500\. Write why/);
-    expect((await s.cashier.put(`${s.base}/count/${D20}`, { counted: '43,950' })).status).toBe(200);
+    // Counting stopped on 30 Nov 2026: the cashier writes Cash short instead.
+    expect((await s.cashier.put(`${s.base}/count/${D20}`, { counted: '43,450' })).json.error).toMatch(/Counting is no longer used/);
   });
 
   it('a school\'s own sheet and the all-schools sheet next day never wipe out or count a school twice', async () => {
@@ -134,11 +133,11 @@ describe('cashier app', () => {
     expect((await s.o.post(`/businesses/${s.bid}/cashbook-lines/${e2}/review`, { status: 'rejected', note: 'Staff tea is not a school expense' })).status).toBe(200);
     r = (await s.o.get(`/businesses/${s.bid}/cashbook-reviews`)).json;
     expect(r.lines).toHaveLength(0);
-    // The cashier sees the outcome; the cash still left the book; a reviewed line cannot be removed.
+    // The cashier sees the outcome; a rejected expense's cash is back in the book (30 Nov 2026); a reviewed line cannot be removed.
     const lines = (await s.cashier.get(`${s.base}/lines`)).json.lines as { id: string; reviewStatus: string | null; reviewNote: string | null; headName: string | null }[];
     expect(lines.find((l) => l.id === e2)).toMatchObject({ reviewStatus: 'rejected', reviewNote: 'Staff tea is not a school expense' });
     expect(lines.find((l) => l.id === e1)?.reviewStatus).toBe('approved');
-    expect((await s.day()).shouldPaise).toBe(2045000 - 45000 - 30000 + 60000);
+    expect((await s.day()).shouldPaise).toBe(2045000 - 45000 + 60000);
     expect((await s.cashier.del(`${s.base}/entries/${e1}`)).status).toBe(409);
     // A rejected expense's head stays; an approved one's head can still change (see expense-approval.test.ts).
     expect((await s.clients.accountant.put(`/businesses/${s.bid}/cashbook-lines/${e2}/head`, { headId: exp })).status).toBe(409);
