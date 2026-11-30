@@ -178,6 +178,55 @@ describe('Reports in the Staff app', () => {
   });
 });
 
+describe('Restaurant sales: food put on a room or on credit', () => {
+  it('counts what was paid that day under how it was paid (room rent first); only what is unpaid stays room or credit', async () => {
+    const s = await setupBusiness();
+    const { B, owner, counter, ok, businessId, mgr } = s;
+    await ok(owner.call('PUT', `${B}/tables`, { sections: [{ name: 'Deluxe', kind: 'rooms', tables: ['201', '202'] }] }));
+    await ok(owner.post(`${B}/servers`, { name: 'Sample Reader', phone: '9800033305', pin: '358204', access: ['reports'] }));
+    const p = await phone(businessId, '9800033305', '358204');
+    const today = (await ok(p.get('/serve/reports/rooms'))).today;
+    const add = (d: string, n: number) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
+    const t = Date.now();
+    const booking = async (ref: string, guest: string, amount: number) => {
+      const id = crypto.randomUUID();
+      await q(`INSERT INTO bookings (id, business_id, source, ext_ref, guest_name, room_type, check_in, check_out, status, amount_paise, paid_paise, channel, booked_at, created_at, updated_at)
+        VALUES (?, ?, 'djubo', ?, ?, 'Deluxe', ?, ?, 'approved', ?, 0, 'Direct', ?, ?, ?)`, id, businessId, ref, guest, today, add(today, 1), amount, `${today} 10:00`, t, t);
+      return id;
+    };
+    const room = async (no: string, guest: string, rent: number) => {
+      const stay = (await ok(counter.post(`${B}/stays`, { room: no, guestName: guest, bookingId: await booking(`DJ-${no}`, guest, rent) }))).id;
+      return (await ok(counter.get(`${B}/stays/${stay}/bill`))).stay.accountId as string;
+    };
+    // 201: rent ₹2,000, a ₹180 dosa bill (₹189 with GST) put on the room; the guest pays ₹2,100 by UPI today:
+    // ₹2,000 pays the rent, ₹100 of the food, ₹89 is still on the room bill.
+    const a201 = await room('201', 'Sample Room Guest', 200_000);
+    const f1 = await billed(s, [['Masala Dosa', 1]]);
+    await ok(counter.post(`${B}/settlements`, { billIds: [f1.bill.id], payments: [{ mode: 'room', amount: String(f1.bill.totalPaise / 100), debtorAccountId: a201 }] }));
+    await ok(counter.post(`${B}/debtors/${a201}/receipts`, { kind: 'receipt', payments: [{ mode: 'upi', amount: '2100', payAccountId: s.upiCompany }] }));
+    // 202: rent ₹1,500, food put on the room, nothing paid: all of it stays room.
+    const a202 = await room('202', 'Sample Unpaid Guest', 150_000);
+    const f2 = await billed(s, [['Masala Chai', 2]]);
+    await ok(counter.post(`${B}/settlements`, { billIds: [f2.bill.id], payments: [{ mode: 'room', amount: String(f2.bill.totalPaise / 100), debtorAccountId: a202 }] }));
+    // Credit: a company's bill, paid in cash the same day.
+    const f3 = await billed(s, [['Butter Naan', 3]]);
+    await ok(counter.post(`${B}/settlements`, { billIds: [f3.bill.id], payments: [{ mode: 'credit', amount: String(f3.bill.totalPaise / 100), newCredit: { name: 'Sample Travels', phone: '9800033399' } }], ...mgr }));
+    const credit = (await q("SELECT account_id FROM debtor_entries WHERE bill_id = ? AND kind = 'charge'", f3.bill.id))[0].account_id;
+    await ok(counter.post(`${B}/debtors/${credit}/receipts`, { kind: 'receipt', payments: [{ mode: 'cash', amount: String(f3.bill.totalPaise / 100) }] }));
+
+    const r = await ok(p.get('/serve/reports/restaurant'));
+    const mode = (m: string) => r.byMode.find((x: any) => x.mode === m)?.paise ?? 0;
+    expect(mode('upi')).toBe(10_000);
+    expect(mode('room')).toBe(f1.bill.totalPaise - 10_000 + f2.bill.totalPaise);
+    expect(mode('cash')).toBe(f3.bill.totalPaise);
+    expect(mode('credit')).toBe(0);
+    expect(r.bills.find((x: any) => x.billNo === f1.bill.billNo).pays).toBe(`upi:10000,room:${f1.bill.totalPaise - 10_000}`);
+    // The PC's Sales still shows how each bill was settled (room, credit); only the phone splits them.
+    const pc = await ok(owner.get(`${B}/reports/sales?from=${r.day}&to=${r.day}`));
+    expect(pc.byMode.map((m: any) => m.mode).sort()).toEqual(['credit', 'room']);
+  });
+});
+
 describe('a cancelled dish is never waiting or late', () => {
   it('takes a cancel off the KOT it cancelled, even when the dish is ordered again after', async () => {
     const s = await setupBusiness();

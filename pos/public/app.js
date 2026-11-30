@@ -7744,7 +7744,8 @@ function rpRestaurant(d, sv, today) {
     ${secs.map((s) => rpRow({ k: `s:${s.k}`, col: s.col, lbl: s.l, sub: rpPl(s.qty, 'item'), amt: rr(s.v), pct: `${Math.round((s.v * 100) / secTot)}%` }))}
     <p class="rp-small">At menu prices, before GST. Sections come from the menu categories; hookah counts with cigarettes.</p></div>
   <div class="rp-card"><div class="rp-h">Payment mode</div>${rpMeter(modes.map((m) => ({ v: m.paise, col: RP_MODE[m.mode]?.[1] ?? 'quiet' })), modeTot)}
-    ${modes.map((m) => rpRow({ k: `m:${m.mode}`, col: RP_MODE[m.mode]?.[1] ?? 'quiet', lbl: RP_MODE[m.mode]?.[0] ?? m.mode, sub: rpPl(m.n, 'bill'), amt: rr(m.paise), pct: modeTot ? `${Math.round((m.paise * 100) / modeTot)}%` : '', cls: m.mode === 'room' || m.mode === 'credit' ? 'warn' : '' }))}</div>
+    ${modes.map((m) => rpRow({ k: `m:${m.mode}`, col: RP_MODE[m.mode]?.[1] ?? 'quiet', lbl: RP_MODE[m.mode]?.[0] ?? m.mode, sub: rpPl(m.n, 'bill'), amt: rr(m.paise), pct: modeTot ? `${Math.round((m.paise * 100) / modeTot)}%` : '', cls: m.mode === 'room' || m.mode === 'credit' ? 'warn' : '' }))}
+    <p class="rp-small">Food put on a room or on credit and paid ${today ? 'today' : 'that day'} is in Cash, UPI or Card, by how it was paid (a room bill pays its rent first). Only what is still unpaid shows as Room bill or Credit.</p></div>
   <div class="rp-card">${rpRow({ k: 'open', col: 'warn', lbl: 'Open tables now', sub: `${rpPl(d.open.length, 'table')} · not billed yet`, amt: rr(rpSum(d.open, (o) => o.sentPaise)), cls: d.open.length ? 'warn' : '' })}</div>
   <div class="rp-card"><div class="rp-h">Top items</div>${d.items.slice(0, 5).map((i) => rpKv(i.name, `${i.qty} · ${rr(i.amountPaise)}`))}
     ${rpRow({ k: 'items', col: 'quiet', lbl: 'All items', sub: rpPl(d.items.length, 'item') })}</div>

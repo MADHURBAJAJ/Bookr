@@ -208,7 +208,8 @@ const RENT_FLOOR_PAISE = 10_000;
 /** Gaps smaller than this (₹5) are rounding, not money owed (29 Nov 2026). */
 const ROUNDING_PAISE = 500;
 
-export interface NightMoney { kind: 'ota' | 'adv' | 'desk' | 'moved'; paise: number; label: string; at: number | null }
+/** `mode`: how desk money was paid (cash, upi, card), for the Staff app's Restaurant sales (1 Dec 2026). */
+export interface NightMoney { kind: 'ota' | 'adv' | 'desk' | 'moved'; paise: number; label: string; at: number | null; mode?: string | null }
 /**
  * The money on a stay's bill that can pay rent (29 Nov 2026), in the order it came: prepaid to the OTA and advances to the
  * booking team (before arrival), then money taken at the desk by time (receipts, advances at the hotel, and payments typed
@@ -241,7 +242,7 @@ export async function stayMoney(db: DB, accountId: string): Promise<NightMoney[]
       // A booking team advance Bookr confirmed (from 1 Dec 2026): the booking team's money, dated by its receipt.
       if (e.amount_paise < 0) team.push({ kind: 'adv', paise: -e.amount_paise, label: `Booking team · ${e.via === 'bank' ? 'bank transfer' : 'UPI'}${e.receipt_no ? ` · ${e.receipt_no}` : ''}`, at: e.at });
     } else if (e.kind === 'receipt' || e.kind === 'advance') {
-      if (e.amount_paise < 0) desk.push({ kind: 'desk', paise: -e.amount_paise, label: `Desk${e.mode ? ` · ${MODE_NAME[e.mode] ?? e.mode}` : ''}${e.receipt_no ? ` · ${e.receipt_no}` : ''}`, at: e.at, no: e.receipt_no, pre: false });
+      if (e.amount_paise < 0) desk.push({ kind: 'desk', paise: -e.amount_paise, label: `Desk${e.mode ? ` · ${MODE_NAME[e.mode] ?? e.mode}` : ''}${e.receipt_no ? ` · ${e.receipt_no}` : ''}`, at: e.at, mode: e.mode, no: e.receipt_no, pre: false });
       else { const left = e.receipt_no ? takeBack(e.amount_paise, (x) => x.no === e.receipt_no) : e.amount_paise; takeBack(left, () => true); }
     } else if (e.kind === 'refund' && e.amount_paise > 0) takeBack(e.amount_paise, () => true);
     else if (e.kind === 'room_rent' && isRentMoney(e)) {
@@ -254,7 +255,7 @@ export async function stayMoney(db: DB, accountId: string): Promise<NightMoney[]
   return [
     ...[...ota].filter(([, v]) => v > 0).map(([name, v]): NightMoney => ({ kind: 'ota', paise: v, label: `Prepaid to ${viaName(name, null)}`, at: null })),
     ...(await teamPieces(db, accountId, adv, pending)), ...team,
-    ...desk.filter((x) => x.paise > 0).map(({ kind, paise, label, at }) => ({ kind, paise, label, at })),
+    ...desk.filter((x) => x.paise > 0).map(({ kind, paise, label, at, mode }) => ({ kind, paise, label, at, ...(mode ? { mode } : {}) })),
     ...moved,
   ];
 }

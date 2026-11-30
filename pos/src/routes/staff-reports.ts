@@ -9,7 +9,7 @@ import { ADVANCES_FROM } from '../booking-advances';
 import { djuboPays } from '../djubo-desk';
 import { bookingTeam } from '../rooms';
 import { clock, loadBusiness } from '../util';
-import { addDays, chartData, occupancy, roomNight } from './frontdesk';
+import { addDays, chartData, isRentMoney, occupancy, roomNight, stayMoney } from './frontdesk';
 import { dailyCheckData, insightsData, salesData } from './reports';
 import { currentServer } from './serve';
 import { shiftSummary } from './shifts';
@@ -136,12 +136,12 @@ export function sectionOf(i: { name: string; category: string; station: string }
 }
 
 staffReportRoutes.get('/serve/reports/restaurant', async (c) => {
-  const { db, b, bid, day, today } = await ctx(c);
+  const { db, b, bid, day, today, start } = await ctx(c);
   const [s, y, ins, bills, open] = await Promise.all([
     salesData(db, bid, day, day), salesData(db, bid, addDays(day, -1), addDays(day, -1)), insightsData(db, b, bid, day, day),
     all<{ billNo: string; place: string; netPaise: number; totalPaise: number; pays: string | null }>(db, `SELECT b.bill_no AS billNo, o.place,
         b.taxable_paise + b.nongst_paise AS netPaise, b.total_paise AS totalPaise,
-        (SELECT group_concat(p.mode || ':' || p.amount_paise) FROM payments p WHERE p.settlement_id = b.settlement_id) AS pays
+        (SELECT group_concat(p.id || ':' || p.mode || ':' || p.amount_paise) FROM payments p WHERE p.settlement_id = b.settlement_id) AS pays
       FROM bills b JOIN orders o ON o.id = b.order_id WHERE b.business_id = ? AND b.shift_day = ? AND b.status <> 'void'
         AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.settlement_id = b.settlement_id AND p.mode = 'comp') ORDER BY b.bill_no`, bid, day),
     // Tables open now with food or drink sent (as the Daily check counts them).
@@ -151,9 +151,85 @@ staffReportRoutes.get('/serve/reports/restaurant', async (c) => {
   ]);
   const items = (ins.items as { name: string; category: string; station: string; qty: number; amountPaise: number }[])
     .map((i) => ({ name: i.name, section: sectionOf(i), qty: i.qty, amountPaise: i.amountPaise }));
+  // Bills put on a room or on credit (owner, 1 Dec 2026): what of each was paid that day goes in with how it was paid
+  // (cash, UPI, card); what money taken before that day paid is "advance"; only what is still unpaid stays room or credit.
+  const split = await paidOnTheDay(db, bid, day, start);
+  const byMode = new Map<string, { mode: string; n: number; paise: number }>();
+  const addMode = (mode: string, paise: number, n: number) => { if (paise <= 0) return; const x = byMode.get(mode) ?? { mode, n: 0, paise: 0 }; x.paise += paise; x.n += n; byMode.set(mode, x); };
+  const billsOut = bills.map((bl) => {
+    const parts: string[] = [];
+    for (const raw of (bl.pays ?? '').split(',').filter(Boolean)) {
+      const [id, mode, amt] = raw.split(':');
+      for (const [m, paise] of split.get(id) ?? [[mode, Number(amt)] as [string, number]]) { parts.push(`${m}:${paise}`); }
+    }
+    return { ...bl, pays: parts.join(',') };
+  });
+  for (const m of s.byMode as { mode: string; n: number; paise: number }[]) {
+    if (m.mode === 'room' || m.mode === 'credit') continue;
+    addMode(m.mode, m.paise, m.n);
+  }
+  for (const pieces of split.values()) for (const [m, paise] of pieces) addMode(m, paise, 1);
   return c.json({ day, today, paid: s.paid, yesterday: { day: addDays(day, -1), netPaise: y.paid.netAfterCreditNotesPaise, bills: y.paid.bills },
-    nc: s.nc, voids: s.voids, creditNotes: s.creditNoteList, byMode: s.byMode, items, bills, open: open.filter((o) => o.sentPaise > 0) });
+    nc: s.nc, voids: s.voids, creditNotes: s.creditNoteList, byMode: [...byMode.values()].sort((a, z) => z.paise - a.paise), items, bills: billsOut,
+    open: open.filter((o) => o.sentPaise > 0) });
 });
+
+/**
+ * Which money paid each charge on a room or credit account (owner, 1 Dec 2026): the account's money, in the night panel's
+ * order (stayMoney), pays the room rent first, then each charge in the order it was made. Keyed by the charge's payment.
+ */
+export async function chargeCover(db: DB, accountId: string) {
+  const [money, entries] = await Promise.all([stayMoney(db, accountId),
+    all<{ kind: string; amount_paise: number; note: string | null; payment_id: string | null }>(db,
+      "SELECT kind, amount_paise, note, payment_id FROM debtor_entries WHERE account_id = ? AND kind IN ('room_rent', 'charge') ORDER BY at, rowid", accountId)]);
+  const pieces = money.filter((m) => m.kind !== 'moved').map((m) => ({ ...m }));
+  let i = 0;
+  const take = (amount: number) => {
+    const got: { kind: string; mode: string | null; at: number | null; paise: number }[] = [];
+    let left = amount;
+    while (left > 0 && i < pieces.length) {
+      const p = pieces[i]; const k = Math.min(p.paise, left);
+      if (k > 0) { got.push({ kind: p.kind, mode: p.mode ?? null, at: p.at, paise: k }); p.paise -= k; left -= k; }
+      if (p.paise <= 0) i++;
+    }
+    return got;
+  };
+  take(Math.max(0, entries.filter((e) => e.kind === 'room_rent' && !isRentMoney(e)).reduce((t, e) => t + e.amount_paise, 0)));
+  const out = new Map<string, ReturnType<typeof take>>();
+  for (const e of entries) if (e.kind === 'charge' && e.amount_paise > 0) {
+    const got = take(e.amount_paise);
+    if (e.payment_id) out.set(e.payment_id, [...(out.get(e.payment_id) ?? []), ...got]);
+  }
+  return out;
+}
+
+/**
+ * The day's room and credit payments on bills, each split by what paid it: desk cash, UPI or card taken that day as that
+ * mode; money taken before the day (advances, OTA, the booking team, earlier receipts) as 'advance'; the rest stays room
+ * or credit. Keyed by payment id: [mode, paise][].
+ */
+export async function paidOnTheDay(db: DB, bid: string, day: string, start: number) {
+  const rows = await all<{ id: string; mode: string; amount_paise: number; account_id: string | null }>(db, `SELECT p.id, p.mode, p.amount_paise,
+      (SELECT e.account_id FROM debtor_entries e WHERE e.payment_id = p.id AND e.kind = 'charge' LIMIT 1) AS account_id
+    FROM payments p JOIN settlements st ON st.id = p.settlement_id WHERE p.business_id = ? AND p.shift_day = ? AND st.kind = 'bills' AND p.mode IN ('room', 'credit')`, bid, day);
+  const covers = new Map<string, Awaited<ReturnType<typeof chargeCover>>>();
+  const out = new Map<string, [string, number][]>();
+  for (const r of rows) {
+    if (r.account_id && !covers.has(r.account_id)) covers.set(r.account_id, await chargeCover(db, r.account_id));
+    const pieces = r.account_id ? covers.get(r.account_id)!.get(r.id) ?? [] : [];
+    const by = new Map<string, number>();
+    let left = r.amount_paise;
+    for (const x of pieces) {
+      const k = Math.min(x.paise, left); if (k <= 0) break; left -= k;
+      const m = x.kind === 'desk' && x.at !== null && x.at >= start && x.at < start + DAY && ['cash', 'upi', 'card'].includes(x.mode ?? '') ? x.mode!
+        : x.kind !== 'desk' || x.at === null || x.at < start ? 'advance' : r.mode;   // desk money after the day: unpaid on that day
+      by.set(m, (by.get(m) ?? 0) + k);
+    }
+    if (left > 0) by.set(r.mode, (by.get(r.mode) ?? 0) + left);
+    out.set(r.id, [...by]);
+  }
+  return out;
+}
 
 // ---------- 4. Money today: Day close's own money (restaurant bills and reception receipts by mode, UPI by account, the
 // cash drawer, refunds), plus the booking team's money taken on the day, which reaches the company outside the drawer.
