@@ -3426,10 +3426,6 @@ actions.bkDeskSave = async () => {
 /** The stay's tax invoice for room rent, with what was paid and the food bills paid on their own. */
 function roomInvoiceSlip(bill) {
   const inv = bill.invoice;
-  const sum = (kinds) => bill.lines.filter((l) => kinds.includes(l.kind)).reduce((t, l) => t + l.amountPaise, 0);
-  const prepaid = bill.lines.filter((l) => l.kind === 'prepaid');
-  const atHotel = -sum(['receipt', 'advance', 'deposit']) - sum(['refund']);
-  const food = bill.lines.filter((l) => l.kind === 'charge');
   return html`<div class="receipt"><div class="hd">${inv.entityName}</div>${inv.gstRegistered ? html`<div class="c">GSTIN ${inv.gstin}</div><div class="c">TAX INVOICE</div>` : html`<div class="c">INVOICE</div>`}
     <div class="rl"><span>${inv.invoiceNo}</span><span>${dateTime(inv.at)}</span></div>
     ${inv.billToName ? html`<div>Billed to: ${inv.billToName}</div>${inv.billToGstin ? html`<div>GSTIN: ${inv.billToGstin}</div>` : ''}${inv.billToAddress ? html`<div>${inv.billToAddress}</div>` : ''}` : ''}
@@ -3437,14 +3433,49 @@ function roomInvoiceSlip(bill) {
     ${inv.lines.map((l) => html`<div class="rl"><span>${l.name}</span><span>${rs(l.amountPaise)}</span></div>`)}<hr>
     ${inv.gstRateBp ? html`<div class="rl"><span>Value</span><span>${rs(inv.taxablePaise)}</span></div><div class="rl"><span>CGST ${inv.gstRateBp / 200}%</span><span>${rs(inv.cgstPaise)}</span></div>
       <div class="rl"><span>SGST ${inv.gstRateBp / 200}%</span><span>${rs(inv.sgstPaise)}</span></div><div class="small">SAC 996311</div>` : ''}
-    <div class="rl" style="font-weight:700"><span>TOTAL</span><span>${rs(inv.totalPaise)}</span></div><hr>
-    ${prepaid.map((l) => html`<div class="rl"><span>${l.note}</span><span>${rs(l.amountPaise)}</span></div>`)}
-    ${atHotel ? html`<div class="rl"><span>Paid at the hotel</span><span>${rs(-atHotel)}</span></div>` : ''}
-    ${bill.lines.filter((l) => l.kind === 'transfer' && l.amountPaise < 0).map((l) => html`<div class="rl"><span>${l.note}</span><span>${rs(l.amountPaise)}</span></div>`)}
-    ${(inv.creditNotes ?? []).map((n) => html`<div class="rl"><span>Credit note ${n.cnNo}</span><span>${rs(-n.totalPaise)}</span></div>`)}
-    ${food.length ? html`<div class="small">Food bills ${food.map((l) => l.billNo).join(', ')} (${rs(food.reduce((t, l) => t + l.amountPaise, 0))}) are invoiced on their own.</div>` : ''}
-    <div class="rl" style="font-weight:700"><span>BALANCE</span><span>${rs(0)}</span></div>
+    <div class="rl" style="font-weight:700"><span>TOTAL</span><span>${rs(inv.totalPaise)}</span></div>
+    ${staySummary(bill)}
     <div class="c small">Thank you for staying with us</div></div>`;
+}
+/**
+ * The stay summary under the room invoice (30 Nov 2026): the room invoice and each food bill put on the room make the
+ * stay's total; what was paid comes off it (to the OTA, before arrival, at the hotel by mode). Food paid in the
+ * restaurant is not on the room bill, so it is not here. A print only: nothing in the books changes.
+ */
+function staySummaryRows(bill) {
+  const inv = bill.invoice;
+  const lines = bill.lines ?? [];
+  const charges = [{ label: `Room ${inv.invoiceNo}`, paise: inv.totalPaise }];
+  for (const l of lines) {
+    if (l.kind === 'charge') charges.push({ label: l.billNo ? `Food ${l.billNo}${l.billDay ? ` · ${dayName(l.billDay)}` : ''}` : (l.note || 'Food'), paise: l.amountPaise });
+    else if (l.kind === 'transfer' && l.amountPaise > 0) charges.push({ label: l.note || 'Moved to this room', paise: l.amountPaise });
+    // A food credit note put back on the room: that food costs less.
+    else if (l.kind === 'credit_note') charges.push({ label: l.billNo ? `Credit note on ${l.billNo}` : 'Credit note', paise: l.amountPaise });
+  }
+  // A room credit note makes the stay cost less; money given back for it (not on the room bill) is shown as given back.
+  for (const n of inv.creditNotes ?? []) charges.push({ label: `Credit note ${n.cnNo}`, paise: -n.totalPaise });
+  const paid = [];
+  const add = (label, paise) => { if (!paise) return; const p = paid.find((x) => x.label === label); if (p) p.paise += paise; else paid.push({ label, paise }); };
+  const modeName = { cash: 'Cash', upi: 'UPI', card: 'Card' };
+  for (const l of lines) {
+    const off = -l.amountPaise;
+    if (l.kind === 'prepaid') add(l.note || 'Paid before arrival', off);
+    else if (['receipt', 'advance', 'deposit', 'refund'].includes(l.kind)) add(l.mode && modeName[l.mode] ? `Paid at the hotel · ${modeName[l.mode]}` : 'Paid at the hotel', off);
+    else if (l.kind === 'transfer' && l.amountPaise < 0) add(l.note || 'Moved to an account', off);
+  }
+  for (const n of inv.creditNotes ?? []) if (n.refundMode && n.refundMode !== 'none') add(`Given back · ${modeName[n.refundMode] ?? n.refundMode}`, -n.totalPaise);
+  const totalPaise = charges.reduce((t, x) => t + x.paise, 0);
+  const paidPaise = paid.reduce((t, x) => t + x.paise, 0);
+  return { charges, paid: paid.filter((x) => x.paise), totalPaise, balancePaise: totalPaise - paidPaise, food: lines.some((l) => l.kind === 'charge') };
+}
+function staySummary(bill) {
+  const s = staySummaryRows(bill);
+  return html`<hr><div class="c" style="font-weight:700">STAY SUMMARY</div><hr>
+    ${s.charges.map((x) => html`<div class="rl"><span>${x.label}</span><span>${rs(x.paise)}</span></div>`)}<hr>
+    <div class="rl" style="font-weight:700"><span>TOTAL FOR THE STAY</span><span>${rs(s.totalPaise)}</span></div>
+    ${s.paid.map((x) => html`<div class="rl"><span>${x.label}</span><span style="white-space:nowrap">${rs(-x.paise)}</span></div>`)}<hr>
+    <div class="rl" style="font-weight:700"><span>BALANCE</span><span>${rs(s.balancePaise)}</span></div>
+    ${s.food ? html`<div class="small">Each food bill is its own tax invoice; ask for copies if you need them.</div>` : ''}`;
 }
 actions.pickArrival = async (d, _el, quiet) => {
   const a = ui.arrivals.find((x) => x.id === d.id) ?? (ui.lateArrivals ?? []).find((x) => x.id === d.id);

@@ -182,6 +182,8 @@ describe('settle', () => {
     const { bill } = await billed(s, [['Masala Dosa', 1]]);
     expect((await s.counter.post(`${s.B}/settlements`, { billIds: [bill.id], payments: [{ mode: 'room', amount: '189', debtorAccountId: folio }] })).status).toBe(201);
     expect((await s.counter.get(`${s.B}/debtors/${folio}`)).json.balancePaise).toBe(18900);
+    // The room bill names the food bill and its day, for the stay summary printed at check-out (30 Nov 2026).
+    expect((await s.counter.get(`${s.B}/stays/${stay}/bill`)).json.lines.find((l: any) => l.kind === 'charge')).toMatchObject({ billNo: bill.billNo, billDay: bill.shiftDay, amountPaise: 18900 });
     expect((await s.counter.post(`${s.B}/stays/${stay}/check-out`)).status).toBe(409);
     const r = await s.counter.post(`${s.B}/debtors/${folio}/receipts`, { kind: 'receipt', payments: [{ mode: 'upi', amount: '189', payAccountId: s.upiCompany }] });
     expect(r.json.balancePaise).toBe(0);
