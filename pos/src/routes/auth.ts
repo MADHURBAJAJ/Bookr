@@ -83,7 +83,7 @@ authRoutes.post('/auth/pin', async (c) => {
     const failures = device.pin_failures + 1;
     const lock = failures >= PIN_TRIES ? t + PIN_LOCK_MS : null;
     await stmt(c.env.DB, 'UPDATE devices SET pin_failures = ?, locked_until = ? WHERE id = ?', lock ? 0 : failures, lock, device.id).run();
-    fail(401, lock ? 'Too many wrong PINs. PIN sign-in is locked on this device for 15 minutes.' : 'Wrong PIN.');
+    fail(401, lock ? 'Too many wrong PINs. PIN sign-in is locked on this device for 5 minutes.' : 'Wrong PIN.');
   }
   await stmt(c.env.DB, 'UPDATE devices SET pin_failures = 0, locked_until = NULL WHERE id = ?', device.id).run();
   await startSession(c, c.env.DB, st.id, 'pin', device.id);
