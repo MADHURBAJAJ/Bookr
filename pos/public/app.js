@@ -157,6 +157,7 @@ function shell(active, body) {
       : html`<a class="brand" href="#/" title="${me.business.name}">${me.business.name}</a>`}</div>
     <nav class="mainnav" aria-label="Main">${navLinks}</nav>
     ${links.length > 1 ? html`<details class="navmenu"><summary aria-label="Go to: ${current}">${current} <span aria-hidden="true">▾</span></summary><nav aria-label="Main">${navLinks}</nav></details>` : ''}
+    ${can('pos.view') ? findBox() : ''}
     <div class="who">${netChip()}${drawerChip()}${fullButton()}${themeButton()}<span class="shiftchip" title="Shift of ${dayName(me.business.shiftDay)}: a shift runs 8 am to 8 am" aria-label="Shift ${dayName(me.business.shiftDay)}">${dayName(me.business.shiftDay)}</span>
       <span class="person">${me.staff.name}</span><button type="button" data-act="logout">Sign out</button></div>
   </div></header>
@@ -174,7 +175,14 @@ const tabsNav = (label, items, current) => html`<nav class="tabs" aria-label="${
 const kpi = (k, v, n, tone = '') => html`<div class="kpi ${tone}"><span class="k">${k}</span><span class="v">${v}</span>${n ? html`<span class="n">${n}</span>` : ''}</div>`;
 
 let shownFlash = null;
-function paint(view) { root.innerHTML = asHtml(view); shownFlash = flash; flash = null; sortable(); const f = root.querySelector('[autofocus]'); if (f) f.focus(); }
+function paint(view) {
+  // Typing in the top bar's search while the screen redraws itself (30 Nov 2026): the box keeps the cursor.
+  const typing = document.activeElement?.classList?.contains('hfind-in') ? document.activeElement.selectionStart : null;
+  root.innerHTML = asHtml(view); shownFlash = flash; flash = null; sortable();
+  const box = typing !== null ? root.querySelector('.hfind-in') : null;
+  if (box) { box.focus(); try { box.setSelectionRange(typing, typing); } catch { /* not a text box */ } return; }
+  const f = root.querySelector('[autofocus]'); if (f) f.focus();
+}
 /** Every data table with more than two rows sorts by any titled column (25 Nov 2026): a Total row stays at the bottom. */
 function sortable() {
   for (const table of root.querySelectorAll('table.t')) {
@@ -246,6 +254,9 @@ async function route() {
       const hit = r.bills.find((x) => x.billNo === a) ?? r.bills[0];
       location.replace(hit ? `#/done/${hit.id}` : '#/payments/bills'); return;
     }
+    // A number's history (30 Nov 2026): the top bar's search, then what happened to the bill, receipt or invoice.
+    if (path === 'find') return await findScreen(decodeURIComponent(a ?? ''));
+    if (path === 'history') return await historyScreen(a, b);
     if (path === 'shift') return await shiftScreen();
     if (path === 'serving') return await servingScreen();
     if (path === 'handover') return await handoverScreen(a);
@@ -3424,6 +3435,67 @@ actions.bkDeskSave = async () => {
   flash = { kind: 'ok', text: users.length ? `No receipt needed for: ${users.join(', ')} and OTA bookings. Everyone else's money in Djubo needs a POS receipt.` : 'Everyone\'s money in Djubo needs a POS receipt (OTA bookings excepted).' }; route();
 };
 /** The stay's tax invoice for room rent, with what was paid and the food bills paid on their own. */
+/** The top bar's search (30 Nov 2026): any part of a bill, receipt, room invoice or credit note number; Enter finds it. */
+const findBox = () => html`<form class="hfind" role="search"><input type="search" class="hfind-in" data-model="findQ" value="${ui.findQ ?? ''}" placeholder="Bill or receipt no."
+  aria-label="Find a bill, receipt, invoice or credit note number" autocomplete="off" enterkeyhint="search"><button type="button" data-act="findGo" data-submit hidden>Find</button></form>`;
+actions.findGo = () => {
+  const q = String(ui.findQ ?? '').trim();
+  if (q.length < 2) return;
+  const h = `#/find/${encodeURIComponent(q)}`;
+  if (location.hash === h) route(); else location.hash = h;
+};
+const HIST_KIND = { bill: 'Food bill', receipt: 'Receipt', invoice: 'Room invoice' };
+async function findScreen(q) {
+  const r = await api('GET', `${B()}/history/search?q=${encodeURIComponent(q)}`);
+  const hits = r.hits;
+  const up = q.toUpperCase().replace(/\s+/g, '');
+  const exact = hits.filter((x) => x.no === up || x.via === up);
+  // One answer, or the one number typed in full: open it at once.
+  if (hits.length === 1 || exact.length === 1) { const h = exact[0] ?? hits[0]; location.replace(`#/history/${h.kind}/${h.id}`); return; }
+  ui.findQ = q;
+  paint(shell('#/find', html`${pageHead(`Find “${q}”`, hits.length ? `${plural(hits.length, 'number')} found` : null)}
+    ${hits.length ? html`<div class="card"><table class="t"><tbody>${hits.map((x) => html`<tr><td><a href="#/history/${x.kind}/${x.id}"><b>${x.no}</b></a></td>
+      <td>${x.via ? `Credit note ${x.via}` : HIST_KIND[x.kind]}</td><td>${x.via ? '' : x.label ?? ''}</td><td class="small quiet">${dateTime(x.at)}</td><td class="num">${x.totalPaise ? rs(x.totalPaise) : ''}</td></tr>`)}</tbody></table></div>`
+      : html`<div class="msg">No bill, receipt, invoice or credit note has “${q}” in its number.</div>`}`));
+}
+const HIST_TONE = (state) => (/void|cancel|credit note/i.test(state) ? 'bad' : /not paid|held/i.test(state) ? 'warn' : 'ok');
+function historyView(h) {
+  const facts = h.kind === 'bill' ? [['Place', `${h.place}${h.guest ? ` · ${h.guest}` : ''}`], ['Items', h.items.join(', ')], ['Total', rs(h.totalPaise)], ['Billed by', h.by]]
+    : h.kind === 'receipt' ? [['For', h.guest], ['Money', h.money], ['Taken by', h.by]]
+    : [['Guest', h.guest], ['Stay', h.stay], ['Total', rs(h.totalPaise)], ['Invoice by', h.by]];
+  const linkTo = (l) => html`<a href="#/history/${l.kind}/${l.id}">${l.no}</a>`;
+  let lastDay = null;
+  const steps = h.steps.map((x) => {
+    const day = new Date(x.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+    const showDay = day !== lastDay; lastDay = day;
+    return html`<li><span class="h-tm">${time(x.at)}${showDay ? html`<br><span class="small quiet">${day}</span>` : ''}</span><span class="h-dot ${x.tone ?? ''}"></span>
+      <div class="h-what"><b>${x.what}</b>${x.link ? html` · ${linkTo(x.link)}` : ''}${x.detail || x.by ? html`<div class="small quiet">${[x.detail, x.by].filter(Boolean).join(' · ')}</div>` : ''}</div></li>`;
+  });
+  const bk = h.bookr;
+  const bookrBox = h.kind === 'invoice' ? '' : !bk ? html`<div class="h-bookr small quiet">${h.bookrLoading ? 'Asking Bookr…' : 'Bookr check: not asked (voided or cancelled).'}</div>`
+    : !bk.connected ? html`<div class="h-bookr small quiet">Bookr is not linked to this POS.</div>`
+    : bk.error ? html`<div class="h-bookr small quiet">Bookr could not be reached: ${bk.error}</div>`
+    : html`<div class="h-bookr"><b>Bookr check</b> ${(() => { const [tone, label] = PROOF_STATUS[bk.status ?? 'unknown'] ?? PROOF_STATUS.unknown; return tone ? html`<span class="status ${tone}">${label}</span>` : html`<span class="small quiet">${bk.status ? label : 'Not in Bookr’s list'}</span>`; })()}
+      ${(bk.notes ?? []).map((n) => html`<div class="small">${n}</div>`)}
+      ${(bk.roundOff ?? []).map((x) => html`<div class="small quiet">${x.mode.toUpperCase()} ${rs(Math.abs(x.diffPaise))} ${x.diffPaise < 0 ? 'short' : 'over'} · round-off</div>`)}
+      ${(bk.proof ?? []).map((p) => html`<div class="small quiet">Proof: ${p.kind === 'upi' ? 'UPI screenshot' : p.kind === 'card' ? 'card slip' : 'bill photo'}${p.amountPaise ? ` ${rs(p.amountPaise)}` : ''} · posted ${dateTime(p.sentAt)}${p.how ? ` · ${p.how}` : ''}</div>`)}</div>`;
+  return html`<div class="card h-card"><div class="h-head"><h2>${h.no}</h2><span class="status ${HIST_TONE(h.state)}">${h.state}</span></div>
+    <p class="small quiet" style="margin:0">${HIST_KIND[h.kind]}</p>
+    <dl class="h-facts">${facts.filter((f) => f[1]).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
+    <ol class="h-tl">${steps}</ol>
+    ${h.links.length ? html`<div class="h-links small">See also: ${h.links.map((l, i) => html`${i ? ', ' : ''}${HIST_KIND[l.kind]} ${linkTo(l)}`)}</div>` : ''}
+    ${bookrBox}
+    ${h.kind === 'invoice' && h.stayId ? html`<p class="small" style="margin:0"><button type="button" class="linkbtn" data-act="counterBill" data-id="${h.stayId}">Open the room bill</button></p>` : ''}</div>`;
+}
+async function historyScreen(kind, id) {
+  const h = await api('GET', `${B()}/history/${kind}/${id}?bookr=0`);
+  const draw = (x) => paint(shell('#/find', html`${pageHead('History', html`<a href="javascript:history.back()">Back</a>`)}${historyView(x)}`));
+  draw({ ...h, bookrLoading: kind !== 'invoice' });
+  if (kind === 'invoice') return;
+  const here = location.hash;
+  const full = await api('GET', `${B()}/history/${kind}/${id}`).catch((e) => ({ ...h, bookr: { connected: true, error: e.message } }));
+  if (location.hash === here) draw(full);
+}
 function roomInvoiceSlip(bill) {
   const inv = bill.invoice;
   return html`<div class="receipt"><div class="hd">${inv.entityName}</div>${inv.gstRegistered ? html`<div class="c">GSTIN ${inv.gstin}</div><div class="c">TAX INVOICE</div>` : html`<div class="c">INVOICE</div>`}
