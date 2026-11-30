@@ -5,6 +5,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { Client, db, dispose, q, setupBusiness } from './helpers';
 import { ADVANCES_FROM, issueAdvanceReceipt, pullConfirmed, syncAdvances } from '../src/booking-advances';
+import { stayMoney } from '../src/routes/frontdesk';
 
 afterAll(dispose);
 const msgs = async (bid: string, kind: string) => (await q('SELECT body FROM outbox WHERE business_id = ? AND kind = ? ORDER BY created_at, rowid', bid, kind)).map((r: any) => JSON.parse(r.body));
@@ -51,6 +52,11 @@ describe('booking team advances', () => {
     expect(pend).toBe(-400000);
     expect(bill.lines.filter((l: any) => l.kind === 'prepaid' && l.note !== 'Advance (booking team), pending confirmation').reduce((t: number, l: any) => t + l.amountPaise, 0)).toBe(0);
     const before = bill.balancePaise;
+    // The night panel (1 Dec 2026): the booking team's money on its own line, dated by its Djubo entry while pending.
+    const acc = bill.stay.accountId;
+    let money = await stayMoney(db, acc);
+    expect(money.filter((m) => m.kind === 'desk')).toEqual([]);
+    expect(money.filter((m) => m.kind === 'adv')).toEqual([expect.objectContaining({ paise: 400000, label: 'Booking team · pending confirmation', at: ADVANCES_FROM + 3_600_000 })]);
 
     // Bookr confirms a different amount: nothing. The exact amount: a receipt on the room bill, sent to Bookr.
     expect(await issueAdvanceReceipt(db, businessId, { advanceId, amountPaise: 300000, mode: 'bank' })).toBeNull();
@@ -68,11 +74,29 @@ describe('booking team advances', () => {
     bill = await ok(counter.get(`${B}/stays/${stay}/bill`));
     expect(bill.lines.filter((l: any) => l.note === 'Advance (booking team), pending confirmation').reduce((t: number, l: any) => t + l.amountPaise, 0)).toBe(0);
     expect(bill.balancePaise).toBe(before);   // the same money, now as its receipt: never counted twice
+    // Confirmed: the booking team's money, dated by its receipt, never "Paid at desk".
+    money = await stayMoney(db, acc);
+    expect(money.filter((m) => m.kind === 'desk')).toEqual([]);
+    expect(money.filter((m) => m.kind === 'adv')).toEqual([expect.objectContaining({ paise: 400000, label: `Booking team · bank transfer · ${r.receipt_no}` })]);
 
     // Out of the counter's totals: no receipt money in the shift for it.
     const day = (await ok(owner.get('/me'))).business.shiftDay;
     const sum = (await ok(owner.get(`${B}/shifts/${day}`))).summary;
     expect(JSON.stringify(sum.receipts ?? [])).not.toContain('400000');
+  });
+
+  it('dates the booking team\'s money from before 1 Dec by its Djubo mails, on its own line', async () => {
+    const s = await setupBusiness();
+    const { B, counter, ok, businessId } = s;
+    await q("UPDATE businesses SET no_receipt_users = '[\"Sample Booker\"]' WHERE id = ?", businessId);
+    const t1 = ADVANCES_FROM - 2 * 86_400_000; const t2 = ADVANCES_FROM - 86_400_000;
+    const bk = await djubo(businessId, 'DJ-PRE', 'Sample Early Guest', 100000, 'Sample Booker', t1);
+    await djubo(businessId, 'DJ-PRE', 'Sample Early Guest', 250000, 'Sample Booker', t2, bk);
+    await q("UPDATE bookings SET check_in = ?, check_out = ? WHERE id = ?", '2026-11-29', '2026-12-02', bk);
+    const stay = (await ok(counter.post(`${B}/stays`, { room: '205', guestName: 'Sample Early Guest', bookingId: bk }))).id;
+    const acc = (await ok(counter.get(`${B}/stays/${stay}/bill`))).stay.accountId;
+    const money = (await stayMoney(db, acc)).filter((m) => m.kind === 'adv');
+    expect(money).toEqual([expect.objectContaining({ paise: 100000, label: 'Booking team · in Djubo', at: t1 }), expect.objectContaining({ paise: 150000, label: 'Booking team · in Djubo', at: t2 })]);
   });
 
   it('Payment proof on the phone: only for people ticked for it, and says it is not ready until Bookr is', async () => {

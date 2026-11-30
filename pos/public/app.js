@@ -4517,7 +4517,7 @@ function roomRevenueTable(rv, invoicedTaxable) {
     <div class="small quiet" style="margin-top:6px">${T.notInvoicedPaise ? `${rs(T.notInvoicedPaise)} of it is from guests not checked out yet (invoiced at check-out). ` : ''}${T.unknownNights ? `${plural(T.unknownNights, 'night')} from before the POS have no known rent. ` : ''}${T.noShowPaise ? `No-show charges kept: ${rs(T.noShowPaise)}. ` : ''}Room invoices in these dates (made at check-out, before GST): ${rs(invoicedTaxable)}.</div></section>`;
 }
 // ----- Reports › Rooms: one night's rooms and how each was paid (29 Nov 2026)
-const RN_KIND = { ota: ['Prepaid to OTA', 'guest paid the booking site · payout to you due'], adv: ['Advance', 'to the booking team before arrival'],
+const RN_KIND = { ota: ['Prepaid to OTA', 'guest paid the booking site · payout to you due'], adv: ['Booking team', 'taken by the booking team (Djubo), whenever taken'],
   desk: ['Paid at desk', 'at reception'], moved: ['Moved to another bill', 'on credit or another guest\'s bill'], due: ['Not paid yet', 'still to take'] };
 actions.rrNight = async (d) => {
   if (ui.rrNight?.day === d.d) { ui.rrNight = null; rerender(); return; }
