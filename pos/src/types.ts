@@ -9,6 +9,8 @@ export interface Env {
   /** '1' once Bookr stores bill_open, bill_changed and an uncounted shift_closed (29 Nov 2026); until then they wait here. */
   BOOKR_RECON?: string;
   /** Worker secret: the key Bookr gave each business, JSON {"<business id>": "<key>"}. Never sent to the browser. */
+  /** '1' once Bookr's payment proof and booking advance calls are live (30 Nov 2026). */
+  BOOKR_PROOF?: string;
   BOOKR_KEYS?: string;
   ASSETS?: { fetch: typeof fetch };
   /** R2 bucket for photos of supplier bills. Served only through the Worker after a role check. */

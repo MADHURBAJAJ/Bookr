@@ -32,7 +32,7 @@ type Mode = 'cash' | 'upi' | 'card' | 'room' | 'credit' | 'comp' | 'advance';
 interface Pay {
   id: string; mode: Mode; amountPaise: number; tenderedPaise: number | null; payAccountId: string | null; payAccountEntity: string | null;
   cardApproval: string | null; cardLast4: string | null; debtorAccountId: string | null; newCredit: { name: string; phone: string | null } | null;
-  compGuest: string | null; compReason: string | null; payAccountName: string | null; bookrAccountId: string | null; debtorName: string | null;
+  compGuest: string | null; compReason: string | null; payAccountName: string | null; bookrAccountId: string | null; debtorName: string | null; debtorPhone: string | null;
 }
 
 const amountOf = (v: unknown, label: string): number => {
@@ -52,7 +52,7 @@ async function readPayment(db: DB, bid: string, raw: unknown, n: number, allowed
   const mode = p.mode as Mode;
   if (!allowed.includes(mode)) fail(400, `Payment ${n}: ${String(p.mode)} cannot be used here.`);
   const out: Pay = { id: newId(), mode, amountPaise: amountOf(p.amount, `Payment ${n} amount`), tenderedPaise: null, payAccountId: null, payAccountEntity: null,
-    cardApproval: null, cardLast4: null, debtorAccountId: null, newCredit: null, compGuest: null, compReason: null, payAccountName: null, bookrAccountId: null, debtorName: null };
+    cardApproval: null, cardLast4: null, debtorAccountId: null, newCredit: null, compGuest: null, compReason: null, payAccountName: null, bookrAccountId: null, debtorName: null, debtorPhone: null };
   if (mode === 'cash' && p.tendered !== undefined && p.tendered !== null && p.tendered !== '') {
     out.tenderedPaise = amountOf(p.tendered, `Payment ${n} cash given`);
     if (out.tenderedPaise < out.amountPaise) fail(400, `Payment ${n}: cash given is less than the amount.`);
@@ -76,12 +76,13 @@ async function readPayment(db: DB, bid: string, raw: unknown, n: number, allowed
   }
   if (mode === 'room') {
     // A room or bed checked in with others (24 Nov 2026) is billed on the group's first room.
-    const a = await one<{ id: string; name: string }>(db, `SELECT g.id, g.name FROM debtor_accounts d JOIN stays s ON s.id = d.stay_id
+    const a = await one<{ id: string; name: string; phone: string | null }>(db, `SELECT g.id, g.name, coalesce(g.phone, gs.phone, s.phone) AS phone FROM debtor_accounts d JOIN stays s ON s.id = d.stay_id
       JOIN debtor_accounts g ON g.stay_id = coalesce(s.group_stay_id, s.id) JOIN stays gs ON gs.id = g.stay_id
       WHERE d.id = ? AND d.business_id = ? AND d.kind = 'room' AND s.checked_out_at IS NULL AND gs.checked_out_at IS NULL`, p.debtorAccountId ?? null, bid);
     if (!a) fail(400, `Payment ${n}: choose an in-house room.`);
     out.debtorAccountId = a.id;
     out.debtorName = a.name;
+    out.debtorPhone = a.phone;
   }
   if (mode === 'credit') {
     if (p.newCredit && typeof p.newCredit === 'object') {
@@ -100,29 +101,34 @@ async function readPayment(db: DB, bid: string, raw: unknown, n: number, allowed
         }
         out.debtorAccountId = a.id;
         out.debtorName = a.name;
+        out.debtorPhone = phone;
         return out;
       }
       out.newCredit = { name, phone };
       out.debtorAccountId = newId();
       out.debtorName = out.newCredit.name;
+      out.debtorPhone = phone;
     } else {
-      const a = await one<{ id: string; credit_limit_paise: number | null; name: string }>(db,
-        "SELECT id, credit_limit_paise, name FROM debtor_accounts WHERE id = ? AND business_id = ? AND kind = 'credit'", p.debtorAccountId ?? null, bid);
+      const a = await one<{ id: string; credit_limit_paise: number | null; name: string; phone: string | null }>(db,
+        "SELECT id, credit_limit_paise, name, phone FROM debtor_accounts WHERE id = ? AND business_id = ? AND kind = 'credit'", p.debtorAccountId ?? null, bid);
       if (!a) fail(400, `Payment ${n}: choose a credit account, or add a new one.`);
       if (a.credit_limit_paise !== null && (await balance(db, a.id)) + out.amountPaise > a.credit_limit_paise) {
         fail(409, `Payment ${n}: ${a.name} would go over its credit limit of ${rs(a.credit_limit_paise)}.`);
       }
       out.debtorAccountId = a.id;
       out.debtorName = a.name;
+      out.debtorPhone = a.phone;
     }
   }
   if (mode === 'advance') {
-    const a = await one<{ id: string; name: string }>(db, 'SELECT id, name FROM debtor_accounts WHERE id = ? AND business_id = ?', p.debtorAccountId ?? null, bid);
+    const a = await one<{ id: string; name: string; phone: string | null }>(db, `SELECT d.id, d.name, coalesce(d.phone, (SELECT s.phone FROM stays s WHERE s.id = d.stay_id)) AS phone
+      FROM debtor_accounts d WHERE d.id = ? AND d.business_id = ?`, p.debtorAccountId ?? null, bid);
     if (!a) fail(400, `Payment ${n}: choose whose advance to use.`);
     const bal = await balance(db, a.id);
     if (-bal < out.amountPaise) fail(409, `Payment ${n}: ${a.name} has ${rs(Math.max(0, -bal))} of advance left.`);
     out.debtorAccountId = a.id;
     out.debtorName = a.name;
+    out.debtorPhone = a.phone;
   }
   if (mode === 'comp') {
     out.compGuest = text(p, 'compGuest', `Payment ${n}: the guest's name for a complimentary bill`, { max: 80 });
@@ -292,7 +298,7 @@ function settledMessage(billId: string, bills: { id: string; bill_no: string }[]
       const p = pays.find((q) => q.id === x.paymentId)!;
       return { paymentId: p.id, mode: p.mode, amountPaise: x.amountPaise, paymentTotalPaise: p.amountPaise, payAccountId: p.payAccountId,
         payAccountName: p.payAccountName, bookrAccountId: p.bookrAccountId, cardApproval: p.cardApproval, cardLast4: p.cardLast4,
-        debtorAccountId: p.debtorAccountId, debtorName: p.debtorName, compGuest: p.compGuest, compReason: p.compReason };
+        debtorAccountId: p.debtorAccountId, debtorName: p.debtorName, debtorPhone: p.debtorPhone, compGuest: p.compGuest, compReason: p.compReason };
     }),
   };
 }
@@ -318,7 +324,8 @@ settleRoutes.post(`${B}/debtors/:id/receipts`, requireAction('debtors.receive'),
   const bid = c.get('businessId');
   const db = c.env.DB;
   // A bed checked in with a group (27 Nov 2026): money taken on it goes on the group's bill, on the first room.
-  const acc = await one<{ id: string; kind: string; name: string }>(db, `SELECT coalesce(g.id, d.id) AS id, d.kind, coalesce(g.name, d.name) AS name FROM debtor_accounts d
+  const acc = await one<{ id: string; kind: string; name: string; phone: string | null }>(db, `SELECT coalesce(g.id, d.id) AS id, d.kind, coalesce(g.name, d.name) AS name,
+      coalesce(g.phone, d.phone, (SELECT gs.phone FROM stays gs WHERE gs.id = s.group_stay_id), s.phone) AS phone FROM debtor_accounts d
     LEFT JOIN stays s ON s.id = d.stay_id LEFT JOIN debtor_accounts g ON g.stay_id = s.group_stay_id
     WHERE d.id = ? AND d.business_id = ?`, c.req.param('id'), bid);
   if (!acc) fail(404, 'Account not found.');
@@ -345,7 +352,7 @@ settleRoutes.post(`${B}/debtors/:id/receipts`, requireAction('debtors.receive'),
         newId(), bid, acc.id, kind, -p.amountPaise, p.id, staff.id, t)),
       stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', json_set(?, '$.receiptNo', (SELECT receipt_no FROM settlements WHERE id = ?)), ?)", newId(), bid, JSON.stringify({
         // Bookr knows receipts and advances: a deposit is money held, as an advance is.
-        settlementId, kind: kind === 'deposit' ? 'advance' : kind, account: { id: acc.id, kind: acc.kind, name: acc.name }, shiftDay, at: t, by: staff.name,
+        settlementId, kind: kind === 'deposit' ? 'advance' : kind, account: { id: acc.id, kind: acc.kind, name: acc.name, phone: acc.phone ?? null }, shiftDay, at: t, by: staff.name,
         payments: pays.map((p) => ({ paymentId: p.id, mode: p.mode, amountPaise: p.amountPaise, payAccountId: p.payAccountId, payAccountName: p.payAccountName,
           bookrAccountId: p.bookrAccountId, cardApproval: p.cardApproval, cardLast4: p.cardLast4 })),
       }), settlementId, t),
@@ -423,7 +430,7 @@ export async function deskAdvance(c: Context<AppEnv>, data: Record<string, unkno
       stmt(db, `INSERT INTO desk_advances (id, business_id, booking_id, guest_name, phone, check_in, amount_paise, settlement_id, by_staff, at, reservation_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, bid, booking?.id ?? null, guest, phone, checkIn, total, settlementId, staff.id, t, reservation?.id ?? null),
       stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', json_set(?, '$.receiptNo', (SELECT receipt_no FROM settlements WHERE id = ?)), ?)", newId(), bid, JSON.stringify({
-        settlementId, kind: 'advance', account: { id: null, kind: 'booking', name: guest, booking: booking?.ext_ref ?? null }, shiftDay, at: t, by: staff.name,
+        settlementId, kind: 'advance', account: { id: null, kind: 'booking', name: guest, booking: booking?.ext_ref ?? null, phone: phone ?? null }, shiftDay, at: t, by: staff.name,
         payments: pays.map((p) => ({ paymentId: p.id, mode: p.mode, amountPaise: p.amountPaise, payAccountId: p.payAccountId, payAccountName: p.payAccountName,
           bookrAccountId: p.bookrAccountId, cardApproval: p.cardApproval, cardLast4: p.cardLast4 })),
       }), settlementId, t),
@@ -608,7 +615,9 @@ settleRoutes.post(`${B}/bookings/:id/djubo-paid`, requireAction('debtors.receive
   const staff = c.get('staff');
   const t = closed ? now() : e.at;
   const settlementId = newId();
-  const acc = e.stayId ? await one<{ id: string; name: string }>(db, 'SELECT id, name FROM debtor_accounts WHERE stay_id = ? AND business_id = ?', e.stayId, bid) : null;
+  const acc = e.stayId ? await one<{ id: string; name: string; phone: string | null }>(db, `SELECT d.id, d.name, coalesce(d.phone, (SELECT s.phone FROM stays s WHERE s.id = d.stay_id)) AS phone
+    FROM debtor_accounts d WHERE d.stay_id = ? AND d.business_id = ?`, e.stayId, bid) : null;
+  const bookingPhone = (await one<{ phone: string | null }>(db, 'SELECT phone FROM bookings WHERE id = ?', e.bookingId))?.phone ?? null;
   const room = e.stayId ? await one<{ room: string }>(db, 'SELECT room FROM stays WHERE id = ?', e.stayId) : null;
   try {
     await db.batch([
@@ -620,7 +629,7 @@ settleRoutes.post(`${B}/bookings/:id/djubo-paid`, requireAction('debtors.receive
           SELECT ?, ?, id, coalesce(guest_name, 'Guest'), phone, check_in, ?, ?, ?, ? FROM bookings WHERE id = ?`, newId(), bid, pay.amountPaise, settlementId, staff.id, t, e.bookingId),
       stmt(db, 'UPDATE booking_paid_log SET settlement_id = ? WHERE booking_id = ? AND mail_id = ?', settlementId, e.bookingId, e.mailId),
       stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', json_set(?, '$.receiptNo', (SELECT receipt_no FROM settlements WHERE id = ?)), ?)", newId(), bid, JSON.stringify({
-        settlementId, kind: acc ? 'receipt' : 'advance', account: acc ? { id: acc.id, kind: 'room', name: acc.name } : { id: null, kind: 'booking', name: e.guestName ?? 'Guest', booking: e.extRef },
+        settlementId, kind: acc ? 'receipt' : 'advance', account: acc ? { id: acc.id, kind: 'room', name: acc.name, phone: acc.phone ?? bookingPhone } : { id: null, kind: 'booking', name: e.guestName ?? 'Guest', booking: e.extRef, phone: bookingPhone },
         shiftDay, at: t, by: staff.name, djubo: { by: e.by, at: e.at },
         payments: [{ paymentId: pay.id, mode: pay.mode, amountPaise: pay.amountPaise, payAccountId: pay.payAccountId, payAccountName: pay.payAccountName,
           bookrAccountId: pay.bookrAccountId, cardApproval: pay.cardApproval, cardLast4: pay.cardLast4 }],
@@ -726,7 +735,7 @@ settleRoutes.post(`${B}/restaurant-advances`, requireAction('debtors.receive'), 
       ...pays.map((p) => stmt(db, "INSERT INTO debtor_entries (id, business_id, account_id, kind, amount_paise, payment_id, by_staff, at) VALUES (?, ?, ?, 'advance', ?, ?, ?, ?)",
         newId(), bid, accId, -p.amountPaise, p.id, staff.id, t)),
       stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', json_set(?, '$.receiptNo', (SELECT receipt_no FROM settlements WHERE id = ?)), ?)", newId(), bid, JSON.stringify({
-        settlementId, kind: 'advance', account: { id: accId, kind: 'credit', name: accName }, shiftDay, at: t, by: staff.name,
+        settlementId, kind: 'advance', account: { id: accId, kind: 'credit', name: accName, phone: phone ?? null }, shiftDay, at: t, by: staff.name,
         payments: pays.map((p) => ({ paymentId: p.id, mode: p.mode, amountPaise: p.amountPaise, payAccountId: p.payAccountId, payAccountName: p.payAccountName,
           bookrAccountId: p.bookrAccountId, cardApproval: p.cardApproval, cardLast4: p.cardLast4 })),
       }), settlementId, t),

@@ -1,0 +1,102 @@
+// Payment proof in the Staff app (owner, 30 Nov 2026). Bookr does the work: the lists, search, reading each screenshot,
+// matching, keeping the photos. The phone talks only to the POS; the POS asks Bookr with its own key (never on the phone)
+// and says who is asking (staff, staffPhone). Desk staff (Payment proof) see this shift's UPI bills and receipts; the
+// booking team (Booking advances) see only their Djubo bookings. The POS keeps no photo.
+import { Hono, type Context } from 'hono';
+import { one } from '../../../src/db';
+import { body, fail } from '../../../src/http';
+import { proofOn, pullConfirmed } from '../booking-advances';
+import { bookrLink } from '../sync';
+import { currentServer, type Server } from './serve';
+import type { AppEnv } from '../types';
+
+export const staffProofRoutes = new Hono<AppEnv>();
+const MAX_UPLOAD = 10 * 1024 * 1024;
+const REASONS = ['tip', 'other_receipt', 'discount', 'part_cash', 'wrong'];
+
+type Who = Server & { phone: string | null; job: 'desk' | 'booking' };
+/** The person on this phone, ticked for Payment proof or Booking advances (Booking advances wins: it sees only bookings). */
+async function who(c: Context<AppEnv>): Promise<Who> {
+  const s = await currentServer(c);
+  const job = s.access.includes('booking_advances') ? 'booking' : s.access.includes('payment_proof') ? 'desk' : fail(403, 'You are not set up for Payment proof. Ask the owner.');
+  const phone = (await one<{ phone: string | null }>(c.env.DB, 'SELECT phone FROM servers WHERE id = ?', s.id))?.phone ?? null;
+  return { ...s, phone, job };
+}
+/** Bookr's address for this business, with who is asking; null when Bookr is not linked or not ready. */
+function bookr(c: Context<AppEnv>, w: Who, path: string, q: Record<string, string> = {}) {
+  const link = bookrLink(c.env, w.businessId);
+  if (!link || !proofOn(c.env)) return null;
+  const qs = new URLSearchParams({ businessId: link.bookrId, staff: w.name, staffPhone: w.phone ?? '', ...q });
+  return { url: `${link.base}/api/pos/staff-proof${path}?${qs}`, headers: { Authorization: `Bearer ${link.key}` } };
+}
+const notReady = { ready: false, message: 'Payment proof starts once Bookr is ready. Nothing to do here yet.' };
+async function relay(res: Response) {
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) fail(res.status === 404 ? 404 : 502, (data as { error?: string })?.error ?? 'Bookr could not answer. Try again in a minute.');
+  return data as Record<string, unknown>;
+}
+
+staffProofRoutes.get('/serve/proof', async (c) => {
+  const w = await who(c);
+  const b = bookr(c, w, '');
+  if (!b) return c.json({ ...notReady, job: w.job, name: w.name });
+  // Advances Bookr has confirmed get their receipts now too, not only on the 5-minute round.
+  c.executionCtx.waitUntil(pullConfirmed(c.env, w.businessId).catch(() => 0));
+  const d = await relay(await fetch(b.url, { headers: b.headers }));
+  // Each sees only their own lists, whatever comes back: desk staff never see the booking team's uploads.
+  const desk = (k: string) => ((d[k] as { advance?: boolean; items?: { kind?: string }[] }[] | undefined) ?? [])
+    .filter((u) => !u.advance && !(u.items ?? []).some((i) => i.kind === 'advance'));
+  const out = w.job === 'booking' ? { advances: d.advances ?? [] } : { waiting: desk('waiting'), reading: desk('reading'), needs: desk('needs'), done: desk('done') };
+  return c.json({ ready: true, job: w.job, name: w.name, shiftDay: d.shiftDay ?? w.shiftDay, ...out });
+});
+
+staffProofRoutes.get('/serve/proof/search', async (c) => {
+  const w = await who(c);
+  if (w.job !== 'desk') fail(403, 'Search is for desk staff.');
+  const q = (c.req.query('q') ?? '').trim().slice(0, 60);
+  if (q.length < 2) return c.json({ groups: [] });
+  const b = bookr(c, w, '/search', { q });
+  if (!b) return c.json({ groups: [] });
+  return c.json(await relay(await fetch(b.url, { headers: b.headers })));
+});
+
+/** One screenshot for the ticked items: b:<billId>, r:<paymentId> (desk) or a:<advanceId> (booking team). */
+staffProofRoutes.post('/serve/proof/uploads', async (c) => {
+  const w = await who(c);
+  const items = (c.req.query('items') ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (!items.length || items.length > 40) fail(400, 'Tick what this payment covers.');
+  const ok = w.job === 'booking' ? items.length === 1 && /^a:[\w-]{8,64}$/.test(items[0]) : items.every((x) => /^[br]:[\w-]{8,64}$/.test(x));
+  if (!ok) fail(400, 'Only listed items can be ticked.');
+  const how = c.req.query('how') === 'camera' ? 'camera' : 'upload';
+  const type = (c.req.header('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
+  if (!['image/jpeg', 'image/png', 'application/pdf'].includes(type)) fail(400, 'Send a photo (JPEG or PNG) or a PDF.');
+  const bytes = await c.req.arrayBuffer();
+  if (!bytes.byteLength) fail(400, 'The photo is empty.');
+  if (bytes.byteLength > MAX_UPLOAD) fail(400, 'The photo is over 10 MB.');
+  const b = bookr(c, w, '/uploads', { items: items.join(','), how });
+  if (!b) fail(409, notReady.message);
+  return c.json(await relay(await fetch(b!.url, { method: 'POST', headers: { ...b!.headers, 'Content-Type': type }, body: bytes })), 201);
+});
+
+staffProofRoutes.get('/serve/proof/uploads/:id/file', async (c) => {
+  const w = await who(c);
+  const id = c.req.param('id');
+  if (!/^[\w-]{8,64}$/.test(id)) fail(404, 'Not found.');
+  const b = bookr(c, w, `/uploads/${id}/file`);
+  if (!b) fail(404, 'Not found.');
+  const res = await fetch(b!.url, { headers: b!.headers });
+  if (!res.ok) fail(404, 'Not found.');
+  return new Response(res.body, { headers: { 'Content-Type': res.headers.get('Content-Type') ?? 'application/octet-stream', 'Cache-Control': 'private, no-store' } });
+});
+
+staffProofRoutes.post('/serve/proof/uploads/:id/reason', async (c) => {
+  const w = await who(c);
+  const id = c.req.param('id');
+  if (!/^[\w-]{8,64}$/.test(id)) fail(404, 'Not found.');
+  const data = await body(c);
+  const reason = typeof data.reason === 'string' && REASONS.includes(data.reason) ? data.reason : fail(400, 'Choose why.');
+  if (w.job === 'booking' && reason !== 'wrong') fail(400, 'For an advance, only "Wrong screenshot".');
+  const b = bookr(c, w, `/uploads/${id}/reason`);
+  if (!b) fail(409, notReady.message);
+  return c.json(await relay(await fetch(b!.url, { method: 'POST', headers: { ...b!.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) })));
+});

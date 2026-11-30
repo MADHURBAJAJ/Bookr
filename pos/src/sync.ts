@@ -6,7 +6,7 @@ import { all, now, stmt, type DB } from '../../src/db';
 import type { Env } from './types';
 
 /** Message kinds added 29 Nov 2026 (bills for reconciliation): kept until Bookr stores them, never dropped as rejected. */
-const NEW_KINDS = new Set(['bill_open', 'bill_changed']);
+const NEW_KINDS = new Set(['bill_open', 'bill_changed', 'booking_advance']);
 /** The same, in SQL: left out of a send while Bookr cannot store them. */
 const HELD_SQL = "AND NOT (kind IN ('bill_open', 'bill_changed') OR (kind = 'shift_closed' AND json_extract(body, '$.drawerCounted') = 0))";
 /** A message a Bookr from before 29 Nov 2026 cannot store yet: the new kinds, and a shift closed with no drawer count. */
@@ -47,7 +47,8 @@ export async function sendOutbox(env: Env, businessId: string, fetcher: typeof f
   const rows = await all<{ id: string; kind: string; body: string }>(db,
     // Until Bookr stores them (BOOKR_RECON = '1', set once Bookr is deployed with them), the new kinds and an uncounted
     // shift_closed are not sent at all: a Bookr that rejects a message remembers it, and would answer "duplicate" later.
-    `SELECT id, kind, body FROM outbox WHERE business_id = ? AND sent_at IS NULL ${env.BOOKR_RECON === '1' ? '' : HELD_SQL}
+    // Booking advances (30 Nov 2026) wait the same way, until BOOKR_PROOF = '1'.
+    `SELECT id, kind, body FROM outbox WHERE business_id = ? AND sent_at IS NULL ${env.BOOKR_RECON === '1' ? '' : HELD_SQL} ${env.BOOKR_PROOF === '1' ? '' : "AND kind <> 'booking_advance'"}
       ORDER BY coalesce(last_error LIKE 'Waiting for Bookr%', 0), created_at, rowid LIMIT 50`, businessId);
   if (!rows.length) return { sent: 0, rejected: 0, waiting: 0 };
   const waiting = async () => (await all<{ n: number }>(db, 'SELECT count(*) AS n FROM outbox WHERE business_id = ? AND sent_at IS NULL', businessId))[0].n;

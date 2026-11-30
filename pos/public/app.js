@@ -2,6 +2,7 @@
 // Hiding buttons by role here is for tidiness only. Every value from the server is escaped before it is shown.
 
 import * as offline from './offline.js';
+import * as speed from './speed.js';
 
 const root = document.getElementById('app');
 const printArea = document.getElementById('print');
@@ -52,6 +53,7 @@ async function api(method, path, body, extraHeaders = {}) {
   // Offline mode (27 Nov 2026): with no internet, or for an order still only on this PC, the counter answers from this PC.
   if (offline.handles(method, path, body)) return localApi(method, path, body);
   let res;
+  const sentAt = performance.now();
   try {
     res = await fetch(`/api${path}`, {
       method, credentials: 'same-origin',
@@ -64,6 +66,8 @@ async function api(method, path, body, extraHeaders = {}) {
     throw new ApiError('No internet. Check the Wi-Fi, then try again.', 0, 'network');
   }
   const data = await res.json().catch(() => null);
+  // The slow-taps log (30 Nov 2026): this call's wait, and the server's own part of it.
+  speed.call(sentAt, performance.now(), Number(/dur=([\d.]+)/.exec(res.headers.get('Server-Timing') ?? '')?.[1]));
   if (res.ok && method === 'GET') { offline.remember(path, data); return offline.merge(path, data); }
   if (res.status === 401 && !['/me', '/auth/login', '/auth/pin'].includes(path) && !path.startsWith('/admin') && !path.startsWith('/serve/')) { me = null; go('#/signin'); throw new ApiError('Please sign in.', 401, 'signin'); }
   if (!res.ok) throw new ApiError(data?.error ?? 'Something went wrong.', res.status, data?.code, data);
@@ -174,14 +178,22 @@ const tabsNav = (label, items, current) => html`<nav class="tabs" aria-label="${
 /** A headline number. tone: '', 'good', 'warn' or 'bad'. */
 const kpi = (k, v, n, tone = '') => html`<div class="kpi ${tone}"><span class="k">${k}</span><span class="v">${v}</span>${n ? html`<span class="n">${n}</span>` : ''}</div>`;
 
+/** Names in the slow-taps log (30 Nov 2026): screens by address, taps by what they do. */
+const SCREEN_NAME = { '': 'Tables', order: 'order', bill: 'bill', settle: 'payment screen', done: 'paid bill', rooms: 'Rooms', counter: 'Counter', credit: 'Credit',
+  payments: 'Payments', shift: 'Day close', serving: 'Serving', handover: 'Handover', exceptions: 'Daily check', reports: 'Reports', stock: 'Stock', settings: 'Settings',
+  find: 'search', history: 'history', billno: 'bill by number' };
+const TAP_NAME = { pickAdd: 'Add item', kot: 'Send KOT', toBill: 'Bill the order', printBill: 'Print bill', quick: 'Pay in one tap', settle: 'Settle bill', openOrder: 'Open order',
+  quickTable: 'Open table', roomBill: 'Open room bill', recvGo: 'Take receipt', checkOut: 'Check out', findBill: 'Find bill', folioPost: 'Post to room', reprint: 'Reprint bill',
+  voidGo: 'Void bill', cnGo: 'Credit note', mvGo: 'Move order', advGo: 'Take advance', lateServed: 'Mark served' };
 let shownFlash = null;
 function paint(view) {
   // Typing in the top bar's search while the screen redraws itself (30 Nov 2026): the box keeps the cursor.
   const typing = document.activeElement?.classList?.contains('hfind-in') ? document.activeElement.selectionStart : null;
   root.innerHTML = asHtml(view); shownFlash = flash; flash = null; sortable();
   const box = typing !== null ? root.querySelector('.hfind-in') : null;
-  if (box) { box.focus(); try { box.setSelectionRange(typing, typing); } catch { /* not a text box */ } return; }
+  if (box) { box.focus(); try { box.setSelectionRange(typing, typing); } catch { /* not a text box */ } speed.end(); return; }
   const f = root.querySelector('[autofocus]'); if (f) f.focus();
+  speed.end();
 }
 /** Every data table with more than two rows sorts by any titled column (25 Nov 2026): a Total row stays at the bottom. */
 function sortable() {
@@ -230,6 +242,7 @@ async function route() {
     if (!me) return await signIn();
     offlineReady();
     const [path, a, b] = location.hash.replace(/^#\/?/, '').split('/');
+    speed.start(`Open ${SCREEN_NAME[path ?? ''] ?? path}`, me?.staff?.name);
     if (path === 'offline') return offlineScreen();
     if (!offline.isOnline() && !OFFLINE_PATHS.includes(path ?? '')) return offlineOnly();
     if (startHere) {
@@ -294,6 +307,7 @@ root.addEventListener('click', async (ev) => {
   if (!fn || el.classList.contains('busy')) return;
   // Taps that only change the screen finish at once; one that waits on the server shows it is working, and a second tap is ignored.
   el.classList.add('busy');
+  speed.start(TAP_NAME[el.dataset.act] ?? el.dataset.act, me?.staff?.name);
   const wait = setTimeout(() => el.setAttribute('aria-busy', 'true'), 150);
   try { await fn(el.dataset, el); } catch (e) { await actionError(e, el.dataset.act, el.dataset); } finally { clearTimeout(wait); el.classList.remove('busy'); el.removeAttribute('aria-busy'); }
 });
@@ -549,7 +563,7 @@ function advanceTakeForm() {
       <label class="f">People<input class="in" inputmode="numeric" data-model="advPeople" value="${ui.advPeople ?? ''}"></label></div>`}
     <div class="grid2"><label class="f">Amount (₹)<input class="in" inputmode="decimal" data-model="advAmt" value="${ui.advAmt ?? ''}"></label>
       <div class="f">Paid by<div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.advMode ?? 'cash') === k}" data-act="pick" data-k="advMode" data-id="${k}">${t}</button>`)}</div></div></div>
-    ${ui.advMode === 'upi' ? html`<div class="f">QR paid into<div class="chips">${accs.map((a) => html`<button type="button" class="chip" aria-pressed="${ui.advAcc === a.id}" data-act="pick" data-k="advAcc" data-id="${a.id}">${a.name}</button>`)}</div></div>` : ''}
+    ${ui.advMode === 'upi' ? html`${upiSet('advAcc', null)}<div class="f">QR paid into<div class="chips">${accs.map((a) => html`<button type="button" class="chip" aria-pressed="${ui.advAcc === a.id}" data-act="pick" data-k="advAcc" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('advAcc', null)}</div>` : ''}
     <div class="row"><button class="btn pri" type="submit" data-act="advTakeGo" data-submit>Take advance and print receipt</button><button class="btn" type="button" data-act="advFormNo">Cancel</button></div></form>`;
 }
 actions.partyAdv = () => { ui.advForm = {}; ui.advMode = 'cash'; Object.assign(ui, { advGName: undefined, advGPhone: undefined, advDay: undefined, advTime: undefined, advPeople: undefined, advAmt: undefined, advAcc: undefined }); ui.error = null; rerender(); };
@@ -1597,7 +1611,7 @@ async function settleScreen(billId) {
         ${errorBox()}
         ${!ui.pays.length && !ui.shares ? html`<div><p class="label">Paid in full · one tap settles</p><div class="quick">
           <button class="btn go" type="button" data-act="quick" data-m="cash"><span>Cash</span><span class="s">${rs(due)} exact</span></button>
-          ${cache.payAccounts.filter((a) => a.active).map((a) => html`<button class="btn pri" type="button" data-act="quick" data-m="upi" data-id="${a.id}"><span>UPI</span><span class="s">${a.name}</span></button>`)}</div></div>
+          ${cache.payAccounts.filter((a) => a.active).sort((a, b) => Number(b.id === upiFor(ui.bill.entityId)) - Number(a.id === upiFor(ui.bill.entityId))).map((a) => html`<button class="btn pri" type="button" data-act="quick" data-m="upi" data-id="${a.id}"><span>UPI</span><span class="s">${a.name}</span></button>`)}</div></div>
           <p class="divider">Or a different amount, card, room, credit, complimentary, part payments</p>` : ''}
         <div><p class="label">${ui.pays.length ? 'Next payment' : 'Payment by'}</p>
           <div class="chips">${modes.map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${m === k}" data-act="mode" data-m="${k}">${t}</button>`)}</div></div>
@@ -1605,7 +1619,7 @@ async function settleScreen(billId) {
           ${ui.shares ? html`<span class="badge open">Share ${Math.min(ui.pays.length + 1, ui.shares)} of ${ui.shares}</span>` : ''}</div>
         <form class="grid2">
           ${amountField ? html`<label class="f">${m === 'advance' ? 'Amount (₹)' : 'Amount the guest paid (₹)'}<input class="in" inputmode="decimal" data-model="amount" data-live value="${ui.amount ?? (left > 0 ? rupees(shareOf(due, left)) : '')}"></label>` : ''}
-          ${m === 'upi' ? html`<div class="f" style="grid-column:1/-1">QR paid into<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === a.id}" data-act="pick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div></div>` : ''}
+          ${m === 'upi' ? html`${upiSet('payAccountId', ui.bill.entityId)}<div class="f" style="grid-column:1/-1">QR paid into<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === a.id}" data-act="pick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', ui.bill.entityId)}</div>` : ''}
           ${m === 'card' ? html`<label class="f">Approval code (optional)<input class="in" data-model="cardApproval" value="${ui.cardApproval ?? ''}" maxlength="12" autocomplete="off"></label>
             <label class="f">Card last 4 (optional)<input class="in" inputmode="numeric" data-model="cardLast4" value="${ui.cardLast4 ?? ''}" maxlength="4" autocomplete="off"></label>` : ''}
           ${m === 'room' ? html`<div style="grid-column:1/-1">${stayPicker('pick', ui.debtorAccountId, (s) => s.accountId)}</div>` : ''}
@@ -1773,7 +1787,7 @@ async function doneScreen(billId) {
           ${can('bills.settle') && ['cash', 'upi', 'card'].includes(p.mode) && !ui.pc ? html` <button class="btn ghost" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}">Change</button>` : ''}</span><span>${rs(p.amountPaise)}</span></div>`)}</div>
         ${ui.pc ? html`<form class="msg warn" style="display:flex;flex-direction:column;gap:10px"><strong>Change how ${rs(bill.payments.find((p) => p.id === ui.pc.id).amountPaise)} was paid</strong>
           <div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.pc.mode === k}" data-act="pcMode" data-m="${k}">${t}</button>`)}</div>
-          ${ui.pc.mode === 'upi' ? html`<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.pc.payAccountId === a.id}" data-act="pcAcc" data-id="${a.id}">${a.name}</button>`)}</div>` : ''}
+          ${ui.pc.mode === 'upi' ? html`${upiSet('payAccountId', ui.done?.entityId, ui.pc)}<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.pc.payAccountId === a.id}" data-act="pcAcc" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', ui.done?.entityId, ui.pc)}` : ''}
           ${ui.pc.mode === 'card' ? html`<div class="grid2"><label class="f">Approval code (from the slip)<input class="in" data-model="pcAppr" maxlength="6" autocomplete="off"></label><label class="f">Card last 4<input class="in" inputmode="numeric" data-model="pcLast4" maxlength="4" autocomplete="off"></label></div>` : ''}
           <label class="f">Reason (required)<input class="in" data-model="pcWhy" value="${ui.pcWhy ?? ''}" placeholder="e.g. Guest paid by UPI, entered as cash"></label>
           <p class="small quiet">Only while this shift is open. A cashier needs a manager's PIN. It shows on the Daily check.</p>
@@ -1792,7 +1806,7 @@ async function doneScreen(billId) {
         <div class="f">Money goes back by<div class="chips">${onAcc.map((a) => html`<button type="button" class="chip" aria-pressed="${cn.mode === 'account' && cn.debtorAccountId === a.accountId}" data-act="cnAcc" data-id="${a.accountId}">Take off ${a.name} bill</button>`)}
           ${[...(allOnAcc ? [] : [['cash', 'Cash from the drawer'], ['upi', 'UPI'], ['card', 'Card machine reversal']]), ['none', 'Nothing (not paid in money)']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${cn.mode === k}" data-act="cnMode" data-m="${k}">${t}</button>`)}</div>
           ${onAcc.length ? html`<span class="small quiet">Goes back only to the ${onAcc.length > 1 ? 'rooms or accounts' : onAcc[0].kind === 'room' ? 'room' : 'account'} this bill was put on${allOnAcc ? '. Cash, UPI and card are hidden: it was not paid in money.' : '.'}</span>` : ''}</div>
-        ${cn.mode === 'upi' ? html`<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${cn.payAccountId === a.id}" data-act="cnPick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div>` : ''}
+        ${cn.mode === 'upi' ? html`${upiSet('payAccountId', ui.done?.entityId, cn)}<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${cn.payAccountId === a.id}" data-act="cnPick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', ui.done?.entityId, cn)}` : ''}
         <div class="row"><button class="btn danger" type="submit" data-act="cnGo" data-submit>Make credit note</button><button class="btn" type="button" data-act="cnNo">Cancel</button></div></form>` : ''}
     </section>
     <section class="panel" style="align-items:center"><p class="label" style="align-self:flex-start">Receipt</p>${receipt(bill, true)}</section></div>`));
@@ -1945,7 +1959,7 @@ function moneyForms() {
 /** Cash, UPI or card, and the amount. */
 const payFields = (amountKey = 'recvAmount') => html`<div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.recvMode ?? 'cash') === k}" data-act="pick" data-k="recvMode" data-id="${k}">${t}</button>`)}</div>
   <div class="grid2"><label class="f">Amount (₹)<input class="in" inputmode="decimal" data-model="${amountKey}" ${amountKey === 'nrAdv' ? 'data-live' : ''} value="${ui[amountKey] ?? ''}"></label>
-    ${ui.recvMode === 'upi' ? html`<div class="f">QR paid into<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === a.id}" data-act="pick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div></div>` : ''}
+    ${ui.recvMode === 'upi' ? html`${upiSet('payAccountId', null)}<div class="f">QR paid into<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === a.id}" data-act="pick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', null)}</div>` : ''}
     ${ui.recvMode === 'card' ? html`<label class="f">Approval code (optional)<input class="in" data-model="cardApproval" maxlength="12"></label><label class="f">Card last 4 (optional)<input class="in" inputmode="numeric" data-model="cardLast4" maxlength="4"></label>` : ''}</div>`;
 const payOf = (amountKey = 'recvAmount') => ({ mode: ui.recvMode ?? 'cash', amount: ui[amountKey] ?? '', payAccountId: ui.payAccountId, cardApproval: ui.cardApproval, cardLast4: ui.cardLast4 });
 
@@ -3390,7 +3404,7 @@ function advanceForm() {
       <label class="f">Check-in<input class="in" type="date" data-model="advIn" value="${ui.advIn ?? ''}"></label></div>`}
     <div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.recvMode ?? 'cash') === k}" data-act="pick" data-k="recvMode" data-id="${k}">${t}</button>`)}</div>
     <div class="grid2"><label class="f">Amount (₹)<input class="in" inputmode="decimal" data-model="recvAmount" value="${ui.recvAmount ?? ''}"></label>
-      ${ui.recvMode === 'upi' ? html`<div class="f">QR paid into<div class="chips">${cache.payAccounts.filter((x) => x.active).map((x) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === x.id}" data-act="pick" data-k="payAccountId" data-id="${x.id}">${x.name}</button>`)}</div></div>` : ''}
+      ${ui.recvMode === 'upi' ? html`${upiSet('payAccountId', null)}<div class="f">QR paid into<div class="chips">${cache.payAccounts.filter((x) => x.active).map((x) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === x.id}" data-act="pick" data-k="payAccountId" data-id="${x.id}">${x.name}</button>`)}</div>${upiPick('payAccountId', null)}</div>` : ''}
       ${ui.recvMode === 'card' ? html`<label class="f">Approval code (optional)<input class="in" data-model="cardApproval" maxlength="12"></label><label class="f">Card last 4 (optional)<input class="in" inputmode="numeric" data-model="cardLast4" maxlength="4"></label>` : ''}</div>
     <div class="row"><button class="btn pri" type="submit" data-act="advGo" data-submit>Take advance and print receipt</button><button class="btn" type="button" data-act="advNo">Cancel</button></div></form>`;
 }
@@ -3429,6 +3443,57 @@ actions.bkDeskSave = async () => {
   flash = { kind: 'ok', text: users.length ? `No receipt needed for: ${users.join(', ')} and OTA bookings. Everyone else's money in Djubo needs a POS receipt.` : 'Everyone\'s money in Djubo needs a POS receipt (OTA bookings excepted).' }; route();
 };
 /** The stay's tax invoice for room rent, with what was paid and the food bills paid on their own. */
+/**
+ * The UPI account picked by itself (owner, 30 Nov 2026): of a billing name, its only active account, else its default
+ * from Settings. Money with no bill (room receipts, advances) is in the main billing name, as the room invoice is.
+ */
+const mainEntityId = () => (cache.entities ?? []).find((e) => e.active)?.id ?? (cache.payAccounts ?? []).find((a) => a.entityMain)?.entityId ?? null;
+function upiFor(entityId) {
+  const accs = (cache.payAccounts ?? []).filter((a) => a.active);
+  if (accs.length === 1) return accs[0].id;
+  const ent = entityId ?? mainEntityId();
+  const mine = accs.filter((a) => a.entityId === ent);
+  return mine.length === 1 ? mine[0].id : mine.find((a) => a.isDefault)?.id ?? null;
+}
+/** The pick made before the chips are drawn (so the chip shows pressed). */
+const upiSet = (key, entityId, obj = ui) => { upiPick(key, entityId, obj); return ''; };
+/** Sets ui[key] to the picked account when nothing is picked yet; returns the hint shown under the chips. */
+function upiPick(key, entityId, obj = ui) {
+  if (!obj[key]) { const id = upiFor(entityId); if (id) { obj[key] = id; obj[key + 'Auto'] = id; } }
+  const a = (cache.payAccounts ?? []).find((x) => x.id === obj[key]);
+  return obj[key] && obj[key + 'Auto'] === obj[key] && a ? html`<span class="small quiet" style="font-weight:500">Picked: ${a.name}, the UPI account of ${a.entityName}. Tap another if the guest scanned a different QR.</span>` : '';
+}
+/** Speed on this device (30 Nov 2026): the slow-taps log, kept in this browser only. */
+function speedSection() {
+  const x = speed.summary(ui.speedDay);
+  const sec = (ms) => `${(ms / 1000).toFixed(1)} s`;
+  const tone = (ms) => (ms > 2000 ? 'color:var(--bad);font-weight:700' : ms > 1000 ? 'color:var(--warn);font-weight:700' : '');
+  const bar = (k) => { const t = k.parts[0] + k.parts[1] + k.parts[2]; if (!t) return html`<span class="small quiet">no slow taps</span>`;
+    const w = (v) => `${Math.round((v / t) * 100)}%`;
+    return html`<div class="spbar" title="Server ${sec(k.parts[0] / k.slow)} · Internet ${sec(k.parts[1] / k.slow)} · Drawing ${sec(k.parts[2] / k.slow)} (each slow tap, on average)"><i class="s" style="width:${w(k.parts[0])}"></i><i class="n" style="width:${w(k.parts[1])}"></i><i class="d" style="width:${w(k.parts[2])}"></i></div>`; };
+  return html`<section class="panel" style="margin-bottom:16px"><h2>Speed on this device</h2>
+    <div class="row" style="justify-content:space-between;align-items:center;gap:12px">
+      <label class="tickline"><input type="checkbox" data-act-change="speedOn" ${x.on ? 'checked' : ''}> Keep a slow-taps log on this device</label>
+      ${x.days.length > 1 ? html`<select class="in" style="max-width:180px" data-model="speedDay" aria-label="Day">${x.days.map((d) => html`<option value="${d}" ${d === x.day ? 'selected' : ''}>${dayName(d)}</option>`)}</select>`
+        : html`<span class="small quiet">${dayName(x.day)} · kept 7 days, on this device only</span>`}</div>
+    <div class="kpis">${kpi('Taps', String(x.taps), 'that loaded or saved something')}${kpi('Usual tap', x.taps ? sec(x.usual) : '—', 'half of all taps were quicker', !x.taps ? '' : x.usual > 1000 ? 'warn' : 'good')}
+      ${kpi('Slow taps (over 1 s)', String(x.slowN), x.taps ? `${Math.round((x.slowN / x.taps) * 100)}% of taps` : '', x.slowN ? 'warn' : '')}
+      ${kpi('Slowest', x.slowest ? sec(x.slowest.total) : '—', x.slowest ? `${x.slowest.label} · ${time(x.slowest.at)}` : '')}</div>
+    ${x.screens.length ? html`<p class="small quiet" style="margin:0">Slow taps split into <span class="splg s"></span>server working, <span class="splg n"></span>internet (to Cloudflare and back) and <span class="splg d"></span>drawing the screen on this device.</p>
+      <div class="scroll"><table class="t"><thead><tr><th>Screen or tap</th><th class="num">Taps</th><th class="num">Usual</th><th class="num">Slow</th><th>Where the slow time goes</th></tr></thead><tbody>
+        ${x.screens.map((k) => html`<tr><td>${k.label}</td><td class="num">${k.n}</td><td class="num">${sec(k.usual)}</td><td class="num" style="${k.slow ? 'color:var(--warn);font-weight:700' : ''}">${k.slow}</td><td>${bar(k)}</td></tr>`)}</tbody></table></div>`
+      : html`<p class="small quiet">${x.on ? 'Nothing timed yet on this day: taps are counted as staff use the POS on this device.' : 'The log is off on this device.'}</p>`}
+    ${x.slow.length ? html`<div class="row" style="justify-content:space-between;align-items:center"><h3 style="margin:0">Slow taps</h3>
+        <div class="row"><button class="btn pri" type="button" data-act="speedCopy">Copy for Claude</button><button class="btn" type="button" data-act="speedCsv">Download (CSV)</button><button class="btn ghost" type="button" data-act="speedClear">Clear</button></div></div>
+      <div class="scroll"><table class="t"><thead><tr><th>Time</th><th>Who</th><th>Screen or tap</th><th class="num">Total</th><th class="num">Server</th><th class="num">Internet</th><th class="num">Drawing</th><th class="num">Calls</th></tr></thead><tbody>
+        ${x.slow.slice(0, 100).map((r) => html`<tr><td>${time(r.at)}</td><td>${r.who ?? ''}</td><td>${r.label}</td><td class="num" style="${tone(r.total)}">${sec(r.total)}</td><td class="num">${sec(r.server)}</td><td class="num">${sec(r.net)}</td><td class="num">${sec(r.draw)}</td><td class="num">${r.calls}</td></tr>`)}</tbody></table></div>
+      <p class="small quiet" style="margin:0">When "Internet" is most of a slow tap, this device's connection is the cause, not the POS.</p>` : ''}
+  </section>`;
+}
+actions.speedOn = (_d, el) => { speed.setOn(el.checked); rerender(); };
+actions.speedCopy = async () => { const t = speed.copyText(ui.speedDay); try { await navigator.clipboard.writeText(t); flash = { kind: 'ok', text: 'Copied. Paste it to Claude.' }; } catch { prompt('Copy this:', t); } rerender(); };
+actions.speedCsv = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([speed.csv(ui.speedDay)], { type: 'text/csv' })); a.download = `pos-slow-taps-${ui.speedDay ?? 'today'}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+actions.speedClear = () => { if (!confirm('Clear the slow-taps log on this device?')) return; speed.clear(); rerender(); };
 /** The top bar's search (30 Nov 2026): any part of a bill, receipt, room invoice or credit note number; Enter finds it. */
 const findBox = () => html`<form class="hfind" role="search"><input type="search" class="hfind-in" data-model="findQ" value="${ui.findQ ?? ''}" placeholder="Bill or receipt no."
   aria-label="Find a bill, receipt, invoice or credit note number" autocomplete="off" enterkeyhint="search"><button type="button" data-act="findGo" data-submit hidden>Find</button></form>`;
@@ -6232,9 +6297,13 @@ async function settingsScreen(tab = 'menu') {
         <div class="row"><button class="btn pri" type="submit" data-act="addEntity" data-submit>Save billing name</button>${ui.editEntity ? html`<button class="btn" type="button" data-act="editCancel">Cancel</button>` : ''}</div></form></section>
       ${catTaxSection()}`;
     if (tab === 'accounts') body = html`<section class="panel"><h2>UPI accounts</h2><p class="quiet small">Each QR's bank account belongs to one billing name. A bill paid into another name's account is asked about at the counter.</p>${errorBox()}
-      <div class="scroll"><table class="t"><thead><tr><th>Account</th><th>Belongs to</th><th>Bookr account id</th></tr></thead><tbody>
-        ${cache.payAccounts.map((a) => html`<tr><td>${a.name}${a.active ? '' : ' (not used)'}</td><td>${a.entityName}</td><td class="small">${a.bookrAccountId ?? ''}</td>
-          <td class="act">${iconBtn('acctEdit', a.id, 'edit', `Edit ${a.name}`)}</td></tr>`)}</tbody></table></div>
+      <p class="quiet small">The default of each billing name is picked by itself on its bills, receipts and advances; a name with one account in use needs none set.</p>
+      <div class="scroll"><table class="t"><thead><tr><th>Account</th><th>Belongs to</th><th>Default for this name</th><th>Bookr account id</th></tr></thead><tbody>
+        ${cache.payAccounts.map((a) => { const same = cache.payAccounts.filter((x) => x.active && x.entityId === a.entityId).length;
+          return html`<tr><td>${a.name}${a.active ? '' : ' (not used)'}</td><td>${a.entityName}</td>
+          <td>${!a.active ? '' : same === 1 ? html`<span class="small quiet">Only account: used by itself</span>` : a.isDefault ? html`<span class="status ok">Default</span>`
+            : html`<button class="btn sm" type="button" data-act="acctDefault" data-id="${a.id}">Make default</button>`}</td><td class="small">${a.bookrAccountId ?? ''}</td>
+          <td class="act">${iconBtn('acctEdit', a.id, 'edit', `Edit ${a.name}`)}</td></tr>`; })}</tbody></table></div>
       <form class="grid3"><h2 style="grid-column:1/-1">${ui.editAcct ? 'Edit account' : 'Add account'}</h2><label class="f">Account name<input class="in" data-model="aName" value="${ui.aName ?? ''}" ${ui.editAcct ? 'autofocus' : ''}></label>
         <label class="f">Belongs to<select class="in" data-model="aEntity"><option value="">Choose</option>${cache.entities.map((e) => html`<option value="${e.id}" ${ui.aEntity === e.id ? 'selected' : ''}>${e.name}</option>`)}</select></label>
         <label class="f">Bookr account id (optional)<input class="in" data-model="aBookr" value="${ui.aBookr ?? ''}"></label>
@@ -6268,7 +6337,7 @@ async function settingsScreen(tab = 'menu') {
       ${serversPanel()}`;
     if (tab === 'bookings') body = html`<div class="stack" style="max-width:900px">${errorBox()}${bookingsPanel(ui.bk, 'settings')}${ratesForm(true)}</div>`;
     if (tab === 'whatsapp') body = whatsappSettings();
-    if (tab === 'device') body = html`${window.bookrDesktop ? html`<section class="panel" style="margin-bottom:16px"><h2>Printers on this PC</h2>
+    if (tab === 'device') body = html`${speedSection()}${window.bookrDesktop ? html`<section class="panel" style="margin-bottom:16px"><h2>Printers on this PC</h2>
       <p class="quiet small">This PC runs the Bookr POS Windows app (version ${window.bookrDesktop.version || '1'}): bills and each station's KOTs print straight to their own printers.</p>
       <button class="btn pri" type="button" data-act="deskPrinters">Choose printers</button></section>` : ''}<section class="panel"><h2>Counter devices</h2><p class="quiet small">Counter staff sign in with a PIN only on a device set up here. Set up the billing PC or tablet by signing in on it as the Owner and pressing the button below.</p>${errorBox()}
       <p class="quiet small">Works offline: a device turned on keeps taking orders, printing KOTs and bills, and taking payments when the internet is off, and sends them up when it is back. Its offline bills carry its letter (C261126A001). Turn it on for the billing PC only.</p>
@@ -7239,6 +7308,7 @@ actions.addAccount = async () => {
   else await api('POST', B() + '/pay-accounts', body);
   route();
 };
+actions.acctDefault = async (d) => { await api('POST', `${B()}/pay-accounts/${d.id}/default`, {}); flash = { kind: 'ok', text: 'Default UPI account saved.' }; delete cache.payAccounts; route(); };
 actions.acctEdit = (d) => { const a = cache.payAccounts.find((x) => x.id === d.id); Object.assign(ui, { editAcct: a.id, aName: a.name, aEntity: a.entityId, aBookr: a.bookrAccountId ?? '', aActive: a.active ? 'yes' : 'no' }); rerender(); };
 actions.addStaff = async () => {
   const body = { name: ui.sName, role: ui.sRole ?? 'cashier', pin: ui.sPin, email: ui.sEmail, password: ui.sPassword };
@@ -7346,6 +7416,9 @@ const staffFirstJob = () => (/^\/(serve|count)\//i.exec(location.pathname) ?? []
 const STAFF_JOBS = [
   { key: 'serve', icon: '🍽', name: 'Serve', has: (a) => a.includes('serve'), note: 'Mark food served' },
   { key: 'count', icon: '🍾', name: 'Bar count', has: (a) => a.some((x) => x.endsWith('_count')), note: 'Count stock, approve counts' },
+  // Payment proof (30 Nov 2026): the desk's UPI screenshots; the booking team's Djubo advances. Bookr reads and matches.
+  { key: 'proof', icon: '🧾', name: 'Payment proof', has: (a) => a.includes('payment_proof') && !a.includes('booking_advances'), note: 'UPI screenshots for bills and receipts' },
+  { key: 'advances', icon: '📒', name: 'Booking advances', has: (a) => a.includes('booking_advances'), note: 'Proof for Djubo advances' },
 ];
 /** This phone's Staff app: the business, who is signed in, their jobs and the job open now. Kept across redraws. */
 let staff = null;
@@ -7382,7 +7455,7 @@ const staffJobsOf = (access) => STAFF_JOBS.filter((j) => j.has(access));
 async function staffApp(bid, job) {
   document.body.classList.remove('desk');
   document.title = document.querySelector('meta[name="apple-mobile-web-app-title"]')?.getAttribute('content') ?? 'Staff';
-  stopServe(); stopCount();
+  stopServe(); stopCount(); stopProofApp();
   if (staff?.bid !== bid) staff = { bid, who: null, job: '' };
   let who;
   try { who = await serveCall('GET', '/serve/me'); }
@@ -7404,7 +7477,7 @@ async function staffApp(bid, job) {
     return;
   }
   staff.job = pick;
-  return pick === 'serve' ? serveScreen(bid) : countAppScreen(bid);
+  return pick === 'serve' ? serveScreen(bid) : pick === 'proof' || pick === 'advances' ? proofApp(bid, pick) : countAppScreen(bid);
 }
 /** The start screen (two or more jobs), and the sign-in before anyone is known. */
 function paintStaff() {
@@ -7438,7 +7511,7 @@ staffBar.setAttribute('aria-label', 'Jobs');
 document.body.appendChild(staffBar);
 function paintStaffBar() {
   const sv = ui.sv;
-  const home = staff?.who && staffPath() && sv && ((sv.app === 'staff' && sv.screen === 'start') || (sv.app === 'count' && sv.screen === 'home') || (!sv.app && sv.screen === 'list'));
+  const home = staff?.who && staffPath() && sv && ((sv.app === 'staff' && sv.screen === 'start') || (sv.app === 'count' && sv.screen === 'home') || (sv.app === 'proof' && sv.screen === 'list') || (!sv.app && sv.screen === 'list'));
   staffBar.hidden = !home; document.body.classList.toggle('st-on', !!home);
   if (!home) return;
   const jobs = staffJobsOf(staff.who.access); const now = sv.app === 'staff' ? '' : staff.job;
@@ -7448,6 +7521,168 @@ function paintStaffBar() {
 new MutationObserver(() => paintStaffBar()).observe(root, { childList: true });
 // The bar is outside the screens, so its taps are handled here.
 staffBar.addEventListener('click', (ev) => { const b = ev.target.closest('button[data-j]'); if (b) staffApp(staff.bid, b.dataset.j); });
+
+// ---------- Payment proof in the Staff app (owner, 30 Nov 2026). Bookr does the lists, the reading and the matching; this
+// only shows them. Desk staff: this shift's UPI bills and receipts, tick what one payment covers, add the screenshot.
+// Booking team: their Djubo bookings with an advance, add the UPI screenshot or bank slip. Receipts are never shown to them.
+let pfAppTimer = null;
+function stopProofApp() { if (pfAppTimer) { clearInterval(pfAppTimer); pfAppTimer = null; } }
+const PF_REF = { bill: 'b', receipt: 'r', advance: 'a' };
+const pfRef = (it) => `${PF_REF[it.kind] ?? 'b'}:${it.id}`;
+const pfDay = (d) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '');
+const pfStay = (a) => [pfDay(a.stayFrom), pfDay(a.stayTo)].filter(Boolean).join('–');
+async function proofApp(bid, job) {
+  ui.sv = { app: 'proof', bid, job, screen: 'list', tab: 'w', q: '', groups: null, sel: new Set(), pick: null, d: null, msg: null, err: null, open: null };
+  rerender = paintProof;
+  await proofLoad();
+  stopProofApp();
+  // Again every 6 seconds while a screenshot is being read; every 30 seconds otherwise.
+  let n = 0;
+  pfAppTimer = setInterval(() => { n++; const reading = (ui.sv?.d?.reading ?? []).length || (ui.sv?.d?.advances ?? []).some((a) => a.status === 'reading');
+    if (ui.sv?.app === 'proof' && (reading || n % 5 === 0) && document.visibilityState === 'visible') proofLoad(); }, 6000);
+}
+async function proofLoad() {
+  const sv = ui.sv;
+  try { sv.d = await serveCall('GET', '/serve/proof'); sv.err = null; }
+  catch (e) { if (e.status === 401) { stopProofApp(); return staffApp(sv.bid, sv.job); } sv.err = e.message; }
+  if (ui.sv === sv && sv.screen === 'list') paintProof();
+}
+function paintProof() {
+  const sv = ui.sv;
+  const d = sv.d;
+  const desk = sv.job === 'proof';
+  const now = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+  const head = html`<header class="pf-top"><span class="t">${desk ? 'Payment proof · Reception' : `Booking advances · ${d?.name ?? staff?.who?.name ?? ''}`}</span>
+    <span class="s">${desk ? `Shift ${pfDay(d?.shiftDay ?? '')} · ${now}` : pfDay(d?.shiftDay ?? '')}</span></header>`;
+  if (!d) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${sv.err ?? 'Loading…'}</p></main>`); return; }
+  if (!d.ready) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${d.message}</p></main>`); return; }
+  root.innerHTML = asHtml(html`<main class="sv pf">${head}${desk ? proofDesk(sv, d) : proofAdvances(sv, d)}</main>`);
+}
+function proofDesk(sv, d) {
+  const all = [...(d.waiting ?? []), ...(sv.groups ?? []).flatMap((g) => g.items ?? [])];
+  const sel = all.filter((it, i, a) => sv.sel.has(pfRef(it)) && a.findIndex((x) => pfRef(x) === pfRef(it)) === i);
+  const tot = sel.reduce((t, it) => t + it.amountPaise, 0);
+  const totBar = html`<div class="pf-tot"><span>${sel.length ? `${sel.length} ticked` : 'Tick what the payment covers'}</span><span class="big">${rs(tot)}</span></div>`;
+  if (sv.screen === 'sent') return html`${totBar}<div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? 'Photo taken' : 'Screenshot uploaded'}. Carry on with your work.</div>
+    <div class="pf-chk">${sv.sent.map((it) => html`<span class="y">✓ ${it.no} · ${rs(it.amountPaise)}</span>`)}</div>
+    <button class="pf-opt main" type="button" data-act="pfBack">Next payment</button></div>`;
+  if (sv.screen === 'why') {
+    const u = sv.open; const more = (u.diffPaise ?? 0) > 0;
+    // A read problem with no amount to compare (not a payment, the same UTR again): only "Wrong screenshot".
+    if (u.diffPaise == null) return html`<div class="sv-body pf-body"><div class="pf-toast warn">${u.note ?? 'Bookr could not use this screenshot.'}</div>
+      ${u.id ? html`<a class="pf-shot" href="/api/serve/proof/uploads/${u.id}/file" target="_blank" rel="noopener">See the screenshot</a>` : ''}
+      <div class="pf-opts"><button class="pf-opt" type="button" data-act="pfWhy" data-r="wrong">Wrong screenshot</button></div>
+      <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
+    const opts = more ? [['tip', 'Tip'], ['other_receipt', `Also pays something else: take a receipt in the POS for ${rs(Math.abs(u.diffPaise))}, then tick it`], ['wrong', 'Wrong screenshot']]
+      : [['discount', 'Discount'], ['part_cash', `${rs(Math.abs(u.diffPaise ?? 0))} paid in cash`], ['wrong', 'Wrong screenshot']];
+    return html`<div class="sv-body pf-body"><div class="pf-toast warn">In Needs you: screenshot ${rs(u.amountPaise ?? 0)}, ticked ${rs(u.tickedPaise ?? 0)}</div>
+      ${u.id ? html`<a class="pf-shot" href="/api/serve/proof/uploads/${u.id}/file" target="_blank" rel="noopener">See the screenshot</a>` : ''}
+      <div class="pf-ask">Why ${rs(Math.abs(u.diffPaise ?? 0))} ${more ? 'more' : 'less'}?</div>
+      <div class="pf-opts">${opts.map(([k, t]) => html`<button class="pf-opt" type="button" data-act="pfWhy" data-r="${k}">${t}</button>`)}</div>
+      <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
+  }
+  if (sv.screen === 'saved') return html`<div class="sv-body pf-body"><div class="pf-toast">Saved: ${sv.saved}. The accountant checks it.</div><button class="pf-opt" type="button" data-act="pfBack">Next payment</button></div>`;
+  const reading = d.reading ?? [];
+  const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab === 'w' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${(d.waiting ?? []).length}</button>
+    <button type="button" class="${sv.tab === 'n' ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you ${(d.needs ?? []).length}</button>
+    <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${(d.done ?? []).length}</button></div>`;
+  const row = (it) => html`<label class="pf-it"><input type="checkbox" data-act-change="pfTick" data-ref="${pfRef(it)}" ${sv.sel.has(pfRef(it)) ? 'checked' : ''}>
+    <span class="grow"><b>${it.no}</b> · ${it.label ?? ''}<br><span class="m">${it.kind === 'receipt' ? 'receipt' : 'bill'} · UPI · ${it.shiftDay && it.shiftDay !== d.shiftDay ? `${pfDay(it.shiftDay)} shift · ` : ''}${it.at ? time(it.at) : ''}</span></span><span class="amt">${rs(it.amountPaise)}</span></label>`;
+  let list;
+  if (sv.tab === 'n') list = (d.needs ?? []).length ? (d.needs ?? []).map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b> · ${(u.items ?? [])[0]?.label ?? ''}<br><span class="m">${u.note ?? ''}</span></span></button>`)
+    : html`<div class="pf-quiet">Nothing needs you.</div>`;
+  else if (sv.tab === 'd') list = (d.done ?? []).length ? (d.done ?? []).map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b><br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}</span></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)
+    : html`<div class="pf-quiet">Nothing matched yet today.</div>`;
+  else {
+    const q = sv.q.trim();
+    const body = !q || q.length < 2 ? (d.waiting ?? []).map(row)
+      : sv.groups === null ? html`<div class="pf-quiet">Searching…</div>`
+      : !sv.groups.length ? html`<div class="pf-quiet">Nothing found.</div>`
+      : sv.groups.map((g) => { const tick = (g.items ?? []).filter((it) => (it.kind === 'bill' || it.kind === 'receipt') && !it.info && it.tickable !== false);
+          const grey = [...(Array.isArray(g.owe) ? g.owe : []), ...(g.items ?? []).filter((it) => it.info || it.tickable === false)];
+          return html`<div class="pf-gh"><span>${g.name}${g.phone ? ` · ••••${String(g.phone).slice(-4)}` : ''}</span><span>${tick.length} to prove</span></div>
+          ${tick.map(row)}
+          ${grey.map((it) => html`<div class="pf-it grey"><span style="width:18px"></span><span class="grow">${it.no} · on ${it.mode ?? it.kind}${it.shiftDay && it.shiftDay !== d.shiftDay ? ` · ${pfDay(it.shiftDay)} shift` : ''}<br><span class="m">paid through a receipt, not ticked here</span></span><span class="amt">${rs(it.amountPaise)}</span></div>`)}
+          ${tick.length ? '' : html`<div class="m" style="padding:0 4px">Nothing to tick now. Money for these bills comes in on a receipt in the POS; it then shows here.</div>`}`; });
+    list = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="Name, phone, room, bill or receipt no." aria-label="Search guest, room or bill">
+      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
+      <div class="pf-list">${body}</div>
+      <div class="pf-btns"><button class="pf-opt main" type="button" data-act="pfShot" data-how="camera" ${sel.length ? '' : 'disabled'}>📷 Camera</button>
+        <button class="pf-opt main" type="button" data-act="pfShot" data-how="upload" ${sel.length ? '' : 'disabled'}>⬆ Upload</button></div>`;
+  }
+  return html`${totBar}<div class="sv-body pf-body">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>`;
+}
+function proofAdvances(sv, d) {
+  const advs = d.advances ?? [];
+  const waiting = advs.filter((a) => a.status !== 'confirmed' && a.status !== 'closed');
+  const done = advs.filter((a) => a.status === 'confirmed' || a.status === 'closed');
+  const a = waiting.find((x) => x.id === sv.pick);
+  if (sv.screen === 'sent') return html`<div class="pf-tot"><span>${sv.sentAdv.guestName} · ${sv.sentAdv.bookingNo}</span><span class="big">${rs(sv.sentAdv.amountPaise)}</span></div>
+    <div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? 'Photo taken' : 'Screenshot uploaded'}. Carry on.</div><button class="pf-opt" type="button" data-act="pfBack">Back to advances</button></div>`;
+  const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab !== 'd' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${waiting.length}</button>
+    <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${done.length}</button></div>`;
+  const list = sv.tab === 'd'
+    ? (done.length ? done.map((x) => html`<div class="pf-row"><span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)} · ${x.mode === 'bank' ? 'bank transfer' : 'UPI'} · confirmed</span></span><span class="amt">${rs(x.amountPaise)}</span></div>`) : html`<div class="pf-quiet">Nothing confirmed yet.</div>`)
+    : html`${waiting.map((x) => html`<label class="pf-it"><input type="radio" name="pfav" data-act-change="pfPick" data-id="${x.id}" ${sv.pick === x.id ? 'checked' : ''}>
+        <span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)} · entered ${x.at ? time(x.at) : ''}</span>
+          ${x.status === 'reading' ? html`<br><span class="m"><span class="pf-spin"></span> Reading…</span>` : ''}
+          ${x.status === 'pending' || x.status === 'needs' ? html`<br><span class="m warn">${x.note ?? 'Pending: correct the amount in Djubo'}</span>` : ''}</span><span class="amt">${rs(x.amountPaise)}</span></label>
+        ${(x.status === 'pending' || x.status === 'needs') && x.uploadId ? html`<button type="button" class="pf-opt small" data-act="pfAdvWrong" data-id="${x.uploadId}">Wrong screenshot</button>` : ''}`)}
+      ${waiting.length ? '' : html`<div class="pf-quiet">No advance waiting.</div>`}
+      <div class="pf-btns"><button class="pf-opt main" type="button" data-act="pfShot" data-how="camera" ${a ? '' : 'disabled'}>📷 Camera</button>
+        <button class="pf-opt main" type="button" data-act="pfShot" data-how="upload" ${a ? '' : 'disabled'}>⬆ Upload</button></div>`;
+  return html`<div class="sv-body pf-body">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>`;
+}
+actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; paintProof(); };
+actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.delete(d.ref); paintProof(); };
+actions.pfPick = (d) => { ui.sv.pick = d.id; paintProof(); };
+actions.pfBack = () => { Object.assign(ui.sv, { screen: 'list', open: null, msg: null }); proofLoad(); paintProof(); };
+actions.pfOpen = (d) => { const u = (ui.sv.d.needs ?? []).find((x) => String(x.id) === d.id); if (!u) return; Object.assign(ui.sv, { screen: 'why', open: u }); paintProof(); };
+actions.pfWhy = async (d) => {
+  const sv = ui.sv;
+  await serveCall('POST', `/serve/proof/uploads/${sv.open.id}/reason`, { reason: d.r });
+  sv.saved = { tip: 'Tip', other_receipt: 'Also pays something else', discount: 'Discount', part_cash: 'Part paid in cash', wrong: 'Wrong screenshot' }[d.r];
+  sv.screen = d.r === 'wrong' ? 'list' : 'saved'; if (d.r === 'wrong') sv.tab = 'w';
+  await proofLoad(); paintProof();
+};
+actions.pfAdvWrong = async (d) => { await serveCall('POST', `/serve/proof/uploads/${d.id}/reason`, { reason: 'wrong' }); await proofLoad(); };
+/** The photo, made smaller (about 1600 px) before it is sent; a PDF goes as it is. */
+async function pfShrink(file) {
+  if (file.type === 'application/pdf') return { blob: file, type: 'application/pdf' };
+  if (!/^image\//.test(file.type)) throw new Error('Choose a photo or a PDF.');
+  const img = await createImageBitmap(file).catch(() => null);
+  if (!img) return { blob: file, type: file.type === 'image/png' ? 'image/png' : 'image/jpeg' };
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const cv = Object.assign(document.createElement('canvas'), { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+  cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+  return { blob: await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.85)), type: 'image/jpeg' };
+}
+actions.pfShot = (d) => {
+  const sv = ui.sv;
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: d.how === 'camera' ? 'image/*' : 'image/*,application/pdf' });
+  if (d.how === 'camera') input.setAttribute('capture', 'environment');
+  input.addEventListener('change', async () => {
+    const f = input.files?.[0]; if (!f) return;
+    sv.msg = null;
+    try {
+      const desk = sv.job === 'proof';
+      const all = [...(sv.d.waiting ?? []), ...(sv.groups ?? []).flatMap((g) => g.items ?? [])];
+      const items = desk ? [...sv.sel] : [`a:${sv.pick}`];
+      const { blob, type } = await pfShrink(f);
+      await serveCall('POST', `/serve/proof/uploads?items=${encodeURIComponent(items.join(','))}&how=${d.how}`, blob, type);
+      if (desk) sv.sent = items.map((r) => all.find((it) => pfRef(it) === r)).filter((x, i, a) => x && a.indexOf(x) === i);
+      else sv.sentAdv = (sv.d.advances ?? []).find((x) => x.id === sv.pick);
+      Object.assign(sv, { screen: 'sent', how: d.how, pick: null, q: '', groups: null }); sv.sel.clear();
+      paintProof(); proofLoad();
+    } catch (e) { sv.msg = e.message; paintProof(); }
+  });
+  input.click();
+};
+let pfSearchTimer = null;
+LIVE_CHECKS.pfQ = () => { const sv = ui.sv; if (!sv || sv.app !== 'proof') return false;
+  sv.q = ui.pfQ ?? ''; sv.groups = null; clearTimeout(pfSearchTimer);
+  if (sv.q.trim().length >= 2) pfSearchTimer = setTimeout(async () => { try { const r = await serveCall('GET', `/serve/proof/search?q=${encodeURIComponent(sv.q.trim())}`); if (ui.sv === sv) { sv.groups = r.groups ?? []; refocus('pfQ', () => paintProof()); } } catch (e) { sv.msg = e.message; } }, 300);
+  return sv.q; };
 const SERVE_PHONE_KEY = 'bookr-serve-phone';
 const savedServePhone = () => { try { return localStorage.getItem(SERVE_PHONE_KEY) ?? ''; } catch { return ''; } };
 let serveTimer = null;
@@ -8026,7 +8261,8 @@ root.addEventListener('input', (ev) => {
 
 // ----- Settings › Staff and PINs: people on phones (Owner)
 // Tick boxes per person (28 Nov 2026): which phone apps they may use, and whether they approve counts on the phone.
-const PHONE_ACCESS = [['serve', 'Serve'], ['bar_count', 'Bar count'], ['kitchen_count', 'Kitchen count'], ['approve_counts', 'Approve counts']];
+const PHONE_ACCESS = [['serve', 'Serve'], ['bar_count', 'Bar count'], ['kitchen_count', 'Kitchen count'], ['approve_counts', 'Approve counts'],
+  ['payment_proof', 'Payment proof (desk)'], ['booking_advances', 'Booking advances (booking team only)']];
 function serversPanel() {
   const link = staffLink();
   const quiet14 = (s) => s.active && Date.now() - (s.lastSeenAt ?? s.createdAt) > 14 * 86_400_000;

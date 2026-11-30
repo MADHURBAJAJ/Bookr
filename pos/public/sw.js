@@ -1,8 +1,8 @@
 // Bookr POS offline (27 Nov 2026): keeps the counter's own pages on this PC so they open with no internet. Always asks the
 // server first, so a new version is used as soon as it is out; the saved copy is used only when the server cannot be
 // reached. The POS's data (/api) is never kept here: the page itself decides what it saves.
-const CACHE = 'bookr-pos-v2';
-const PAGES = ['/', '/app.js', '/app.css', '/offline.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
+const CACHE = 'bookr-pos-v3';
+const PAGES = ['/', '/app.js', '/app.css', '/offline.js', '/speed.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 // A page kept as itself: the server sends /index.html as a redirect to /, and a kept redirect cannot open a page.
 const plain = async (res) => (res.redirected ? new Response(await res.blob(), { status: res.status, headers: res.headers }) : res);

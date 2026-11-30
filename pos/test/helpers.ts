@@ -37,9 +37,10 @@ async function open(): Promise<{ db: D1Database; bills: R2Bucket; dispose: () =>
   if (process.env.D1_REAL === '1') {
     const { getPlatformProxy } = await import('wrangler');
     const dir = mkdtempSync(join(tmpdir(), 'pos-d1-'));
-    const proxy = await getPlatformProxy<{ DB: D1Database; UPLOADS: R2Bucket }>({ persist: { path: dir } });
+    const proxy = await getPlatformProxy<{ DB: D1Database; UPLOADS?: R2Bucket; BILLS?: R2Bucket }>({ persist: { path: dir } });
     for (const f of migrationFiles()) await proxy.env.DB.batch(splitStatements(f.text).map((x) => proxy.env.DB.prepare(x)));
-    return { db: proxy.env.DB, bills: proxy.env.UPLOADS, dispose: async () => { await proxy.dispose(); rmSync(dir, { recursive: true, force: true }); } };
+    // Run from the repo root the bucket is Bookr's UPLOADS; from pos/ it is the POS's BILLS.
+    return { db: proxy.env.DB, bills: (proxy.env.UPLOADS ?? proxy.env.BILLS)!, dispose: async () => { await proxy.dispose(); rmSync(dir, { recursive: true, force: true }); } };
   }
   const dir = mkdtempSync(join(tmpdir(), 'pos-db-'));
   const file = join(dir, 'test.sqlite');

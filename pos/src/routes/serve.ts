@@ -36,7 +36,8 @@ const connOf = (c: Context<AppEnv>, bid: string) => sha256(`serve-conn:${bid}:${
 const photoKey = (bid: string, batch: string) => `pos/${bid}/served/${batch}.jpg`;
 
 /** What a person on a phone may use (28 Nov 2026): tick boxes the Owner sets in Settings › Staff and PINs › People on phones. */
-export const ACCESS = ['serve', 'bar_count', 'kitchen_count', 'approve_counts'] as const;
+// Payment proof for desk staff, Booking advances for the booking team (30 Nov 2026).
+export const ACCESS = ['serve', 'bar_count', 'kitchen_count', 'approve_counts', 'payment_proof', 'booking_advances'] as const;
 export type Access = (typeof ACCESS)[number];
 export interface Server { id: string; name: string; businessId: string; businessName: string; shiftDay: string; access: Access[] }
 const accessOf = (v: string | null): Access[] => { try { const a = JSON.parse(v ?? '[]'); return Array.isArray(a) ? ACCESS.filter((x) => a.includes(x)) : []; } catch { return []; } };

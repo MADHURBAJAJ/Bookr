@@ -48,7 +48,7 @@ export async function shiftBills(db: DB, bid: string, day: string, open = true):
          (SELECT 'Advance · ' || g.guest_name FROM desk_advances g WHERE g.settlement_id = s.id LIMIT 1)) AS debtor,
        (SELECT da.stay_id FROM debtor_entries e JOIN debtor_accounts da ON da.id = e.account_id WHERE e.payment_id = p.id LIMIT 1) AS stayId
      FROM settlements s JOIN payments p ON p.settlement_id = s.id LEFT JOIN debtor_accounts d ON d.id = p.debtor_account_id
-     WHERE s.business_id = ? AND s.kind = 'receipt' AND s.shift_day = ? AND NOT EXISTS (SELECT 1 FROM receipt_cancels rc WHERE rc.settlement_id = s.id) ORDER BY p.at`, bid, day);
+     WHERE s.business_id = ? AND s.kind = 'receipt' AND s.shift_day = ? AND s.source IS NULL AND NOT EXISTS (SELECT 1 FROM receipt_cancels rc WHERE rc.settlement_id = s.id) ORDER BY p.at`, bid, day);
   const tender = ({ paymentId, mode, amountPaise, totalPaise, cardApproval, cardLast4, paidAt }: Tender): Tender =>
     ({ paymentId, mode, amountPaise, totalPaise, cardApproval, cardLast4, paidAt });
   const out: ProofBill[] = bills.map((b) => ({ key: b.id, billNo: b.bill_no, kind: 'bill', state: b.status, totalPaise: b.total_paise, discountPaise: b.discount_paise,
