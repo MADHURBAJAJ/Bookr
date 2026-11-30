@@ -74,12 +74,12 @@ describe('matchProof', () => {
       bill('C261124011', 700, [tender('cash', 700, at(14, 30))]),
       bill('C261124012', 9500, [tender('cash', 9500, at(15, 0))], { discountPaise: 5000 }),
     ], [
-      item('u', 'upi', { amountPaise: 99900, caption: 'C261124010' }),
+      item('u', 'upi', { amountPaise: 90000, caption: 'C261124010' }),
       item('v', 'upi', { amountPaise: 70000, caption: '261124011' }),
       item('w', 'bill', { billNo: 'C261124012', amountPaise: 950000, caption: 'pay cash 9500(discount 90)' }),
     ]);
     expect(r.rows.map((x) => x.differences)).toEqual([
-      ['UPI ₹999 posted, settled ₹1,000 UPI'],
+      ['UPI ₹900 posted, settled ₹1,000 UPI'],
       ['UPI screenshot ₹700 posted, settled as cash'],
       ['Discount ₹90 in caption, ₹50 on the bill'],
     ]);
@@ -114,15 +114,15 @@ describe('matchProof', () => {
     const next = at(8, 0) + 86400_000; // the 25 Nov shift in these tests starts here
     const prev = bill('C261125017', 368, [tender('upi', 368, next - 11 * 60_000)], { at: next - 11 * 60_000, context: true, shiftDay: '2026-11-24' });
     const r = matchProof([prev], [
-      item('u', 'upi', { amountPaise: 36000, sentAt: next + 35 * 60_000, replyTo: null }),
+      item('u', 'upi', { amountPaise: 30000, sentAt: next + 35 * 60_000, replyTo: null }),
       item('p', 'bill', { amountPaise: 36800, billNo: 'C261125017', caption: 'C261125017', replyTo: 'm-u', sentAt: next + 36 * 60_000 }),
     ], [], next, next + 86400_000);
     expect(r.rows).toEqual([]);
     expect(r.extras).toEqual([]);
     expect(r.earlier.map((x) => [x.billNo, x.shiftDay, x.status, x.differences])).toEqual([
-      ['C261125017', '2026-11-24', 'difference', ['UPI ₹360 posted, settled ₹368 UPI']]]);
+      ['C261125017', '2026-11-24', 'difference', ['UPI ₹300 posted, settled ₹368 UPI']]]);
     // On the bill's own shift it is a row as before, and nothing is listed as earlier.
-    const own = run([{ ...prev, context: false }], [item('u', 'upi', { amountPaise: 36000, sentAt: next + 35 * 60_000, caption: 'C261125017' })]);
+    const own = run([{ ...prev, context: false }], [item('u', 'upi', { amountPaise: 30000, sentAt: next + 35 * 60_000, caption: 'C261125017' })]);
     expect(own.rows[0].status).toBe('difference');
     expect(own.earlier).toEqual([]);
   });
@@ -139,8 +139,8 @@ describe('matchProof', () => {
     expect(r.earlier.map((x) => [x.billNo, x.status])).toEqual([['C261124024', 'matched']]);
     // Paid ₹10 less than both together: said once, naming both bills.
     const less = run([bill('C261124024', 902, [tender('upi', 902, at(8, 30))]), bill('C261124037', 44, [tender('upi', 44, at(8, 37))])], [
-      item('u', 'upi', { amountPaise: 93600, caption: 'C261124024 C261124037', sentAt: at(8, 38) })]);
-    expect(less.rows[1].differences).toEqual(['UPI ₹936 posted, settled ₹946 UPI for C261124024 + C261124037']);
+      item('u', 'upi', { amountPaise: 86600, caption: 'C261124024 C261124037', sentAt: at(8, 38) })]);
+    expect(less.rows[1].differences).toEqual(['UPI ₹866 posted, settled ₹946 UPI for C261124024 + C261124037']);
   });
 
   it('room and credit bills need no proof', () => {
@@ -163,5 +163,31 @@ describe('matchProof', () => {
       item('y', 'upi', { amountPaise: 10000, sentAt: FROM - 60_000 }), // the shift before
     ]);
     expect(r.extras.map((e) => e.what)).toEqual(['UPI ₹500, no POS bill', 'Cash bill 26112443 ₹1,200, not in the POS']);
+  });
+});
+
+describe('round-off (owner, 29 Nov 2026)', () => {
+  it('up to ₹50 off is matched with a note; the shift adds the shorts up and flags them over ₹100', () => {
+    const r = run([
+      bill('C261129082', 297, [tender('upi', 297, at(22, 22))]),
+      bill('C261129044', 200, [tender('upi', 200, at(22, 30))]),
+      bill('C261129090', 500, [tender('upi', 500, at(22, 40))]),
+    ], [
+      item('a', 'upi', { amountPaise: 26900, caption: 'C261129082' }),   // ₹28 short
+      item('b', 'upi', { amountPaise: 22200, caption: 'C261129044' }),   // ₹22 over
+      item('c', 'upi', { amountPaise: 44000, caption: 'C261129090' }),   // ₹60 short: a difference
+    ]);
+    expect(r.rows.map((x) => [x.billNo, x.status, x.differences, x.roundOff.map((o) => o.diffPaise)])).toEqual([
+      ['C261129082', 'matched', [], [-2800]],
+      ['C261129044', 'matched', [], [2200]],
+      ['C261129090', 'difference', ['UPI ₹440 posted, settled ₹500 UPI'], []],
+    ]);
+    expect(r.roundOff).toEqual({ shortPaise: 2800, overPaise: 2200, count: 2, flag: false });
+    // The WhatsApp checks still see every amount (they tick round-offs and add them up themselves).
+    expect(r.rows[0].issues).toEqual([expect.objectContaining({ type: 'amount', postedPaise: 26900, settledPaise: 29700 })]);
+    // Shorts over ₹100 in the shift are flagged.
+    const many = run([1, 2, 3].map((n) => bill(`C26112910${n}`, 300, [tender('upi', 300, at(21, n))])),
+      [1, 2, 3].map((n) => item(`x${n}`, 'upi', { amountPaise: 26000, caption: `C26112910${n}` })));
+    expect(many.roundOff).toEqual({ shortPaise: 12000, overPaise: 0, count: 3, flag: true });
   });
 });
