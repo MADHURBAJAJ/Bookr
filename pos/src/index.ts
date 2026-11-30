@@ -1,4 +1,5 @@
 import { app, staffIcon, staffLabel } from './app';
+import { advancesAll } from './booking-advances';
 import { sendAll } from './sync';
 import { buildHistory, receiveMail } from './mail';
 import { autoCloseAll, sendMissedCloses } from './routes/shifts';
@@ -38,7 +39,9 @@ export default {
     // Also closes the shift just ended at the shift's hour if nobody did (24 Nov 2026).
     ctx.waitUntil(autoCloseAll(env.DB).catch((e) => console.error('auto close', e))
       // Shifts closed with nothing sent to Bookr (29 Nov 2026), from 27 Nov: sent now, before the outbox goes.
-      .then(() => sendMissedCloses(env.DB)).catch((e) => console.error('missed closes', e)).then(() => sendAll(env))
+      .then(() => sendMissedCloses(env.DB)).catch((e) => console.error('missed closes', e))
+      // Booking team advances (30 Nov 2026): new ones to Bookr, and receipts for those Bookr confirmed.
+      .then(() => advancesAll(env)).catch((e) => console.error('advances', e)).then(() => sendAll(env))
       // Each booking's mail history (26 Nov 2026): the mails kept before it began are added a batch at a time.
       .then(() => buildHistory(env)).catch((e) => console.error('mail history', e)));
   },

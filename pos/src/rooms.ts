@@ -20,6 +20,8 @@ export function prepaidNote(channel: string | null, source: string): string {
  * added (an extra night adds rent, a cancellation takes it all back). Nothing changes once the stay is invoiced.
  * Each is one statement, so the difference is worked out and written together.
  */
+/** The room bill's line for booking team advances not yet confirmed (also in booking-advances.ts). */
+const PENDING_NOTE = 'Advance (booking team), pending confirmation';
 export async function syncStay(db: DB, bid: string, stayId: string) {
   if (await one(db, 'SELECT 1 FROM room_invoices WHERE stay_id = ?', stayId)) return;
   const acc = await one<{ id: string }>(db, "SELECT id FROM debtor_accounts WHERE stay_id = ? AND business_id = ? AND kind = 'room'", stayId, bid);
@@ -46,12 +48,22 @@ export async function syncStay(db: DB, bid: string, stayId: string) {
     // Djubo's daily report with no total keeps no rent here (owner's choice): its invoice is not the POS's.
     const ota = bk.source === 'djubo' && bk.amount_paise !== null ? (await one<{ p: number | null }>(db, `SELECT max(paid_paise) AS p FROM bookings
       WHERE id IN (SELECT value FROM json_each(?)) AND source = 'mmt' AND status <> 'cancelled'`, JSON.stringify(ids)))?.p ?? 0 : 0;
-    const paid = live ? Math.min(Math.max(0, Math.max(bk.paid_paise ?? 0, ota) - bk.desk_paid_paise), rent) : 0;
+    // The booking team's advances from 1 Dec 2026 (owner, 30 Nov 2026) are not "paid before arrival": until Bookr confirms
+    // them they show as pending, then as their receipt.
+    const team = live ? (await one<{ p: number | null }>(db, `SELECT sum(amount_paise) AS p FROM booking_advances WHERE booking_id IN (SELECT value FROM json_each(?)) AND cancelled = 0`,
+      JSON.stringify(ids)))?.p ?? 0 : 0;
+    const paid = live ? Math.min(Math.max(0, Math.max(bk.paid_paise ?? 0, ota) - bk.desk_paid_paise - team), rent) : 0;
     const put = (kind: 'room_rent' | 'prepaid', target: number, note: string | null) => stmt(db, `INSERT INTO debtor_entries (id, business_id, account_id, kind, amount_paise, booking_id, note, at)
       SELECT ?, ?, ?, ?, x.d, ?, ?, ? FROM (SELECT ? - coalesce((SELECT sum(amount_paise) FROM debtor_entries WHERE account_id = ? AND kind = ?
         AND booking_id IN (SELECT value FROM json_each(?))), 0) AS d) x WHERE x.d <> 0`, newId(), bid, acc.id, kind, bk.id, note, t, target, acc.id, kind, JSON.stringify(ids));
     stmts.push(put('room_rent', rent, null), put('prepaid', -paid, prepaidNote(bk.channel, bk.source)));
   }
+  // The booking team's advances still waiting for Bookr's confirmation: one "pending confirmation" line for all of them.
+  const pending = (await one<{ p: number | null }>(db, `SELECT sum(a.amount_paise) AS p FROM booking_advances a JOIN bookings k ON k.id = a.booking_id
+    WHERE a.cancelled = 0 AND a.settlement_id IS NULL AND k.status <> 'cancelled' AND (k.stay_id = ?1 OR k.match_id IN (SELECT id FROM bookings WHERE stay_id = ?1))`, stayId))?.p ?? 0;
+  stmts.push(stmt(db, `INSERT INTO debtor_entries (id, business_id, account_id, kind, amount_paise, note, at)
+    SELECT ?, ?, ?, 'prepaid', x.d, ?, ? FROM (SELECT ? - coalesce((SELECT sum(amount_paise) FROM debtor_entries WHERE account_id = ? AND kind = 'prepaid' AND booking_id IS NULL AND note = ?), 0) AS d) x
+    WHERE x.d <> 0`, newId(), bid, acc.id, PENDING_NOTE, t, -pending, acc.id, PENDING_NOTE));
   // Advances taken at the desk before check-in, for its bookings (or their MakeMyTrip twins), move onto the room's bill.
   const held = await all<{ id: string; payment_id: string; amount_paise: number }>(db, `SELECT d.id, p.id AS payment_id, p.amount_paise FROM desk_advances d
     JOIN payments p ON p.settlement_id = d.settlement_id WHERE d.business_id = ? AND d.status = 'held' AND d.booking_id IN (SELECT id FROM bookings WHERE stay_id = ?)`, bid, stayId);

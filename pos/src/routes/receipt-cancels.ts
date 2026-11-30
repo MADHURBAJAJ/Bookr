@@ -17,6 +17,8 @@ receiptCancelRoutes.use(`${B}/*`, requireStaff);
 export const CANCEL_REASONS = ['No money was taken', 'Typed twice', 'Wrong guest or room', 'Wrong amount'];
 /** SQL: the receipt (settlement) `s` is not cancelled. */
 export const notCancelled = (s: string) => `NOT EXISTS (SELECT 1 FROM receipt_cancels rc WHERE rc.settlement_id = ${s})`;
+/** Money the counter took (30 Nov 2026): not cancelled, and not a booking team advance confirmed by Bookr (never in the drawer). */
+export const counterMoney = (s: string) => `${notCancelled(s)} AND NOT EXISTS (SELECT 1 FROM settlements sx WHERE sx.id = ${s} AND sx.source = 'djubo')`;
 
 const rs = (p: number) => `₹${(p / 100).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 const MODE: Record<string, string> = { cash: 'Cash', upi: 'UPI', card: 'Card' };

@@ -1,0 +1,90 @@
+// Booking team advances (30 Nov 2026): an advance the booking team enters in Djubo from 1 Dec goes to Bookr as
+// booking_advance (resent with the same id when it changes); the room bill shows it as pending; once Bookr confirms the
+// exact amount the POS issues a receipt (RCPT, not printed) that is kept out of the counter's totals. And the Staff app's
+// Payment proof says it is not ready while Bookr is not. Names, bookings and amounts are invented.
+import { afterAll, describe, expect, it } from 'vitest';
+import { Client, db, dispose, q, setupBusiness } from './helpers';
+import { ADVANCES_FROM, issueAdvanceReceipt, pullConfirmed, syncAdvances } from '../src/booking-advances';
+
+afterAll(dispose);
+const msgs = async (bid: string, kind: string) => (await q('SELECT body FROM outbox WHERE business_id = ? AND kind = ? ORDER BY created_at, rowid', bid, kind)).map((r: any) => JSON.parse(r.body));
+
+async function djubo(bid: string, ref: string, guest: string, paid: number, by: string, at: number, bookingId?: string) {
+  const id = bookingId ?? crypto.randomUUID();
+  const t = Date.now();
+  if (!bookingId) {
+    await q(`INSERT INTO bookings (id, business_id, source, ext_ref, guest_name, phone, room_type, check_in, check_out, status, amount_paise, paid_paise, created_at, updated_at)
+      VALUES (?, ?, 'djubo', ?, ?, '9876500010', 'Deluxe', '2026-12-05', '2026-12-07', 'approved', 600000, ?, ?, ?)`, id, bid, ref, guest, paid, t, t);
+  } else await q('UPDATE bookings SET paid_paise = ? WHERE id = ?', paid, id);
+  const mail = crypto.randomUUID();
+  await q(`INSERT INTO inbound_mails (id, business_id, message_id, from_addr, source, received_at, r2_key, status, created_at) VALUES (?, ?, ?, 'djubo@example.com', 'djubo', ?, 'x', 'read', ?)`,
+    mail, bid, `<${mail}@example>`, at, t);
+  await q('INSERT INTO booking_paid_log (booking_id, mail_id, business_id, paid_paise, entered_by, received_at) VALUES (?, ?, ?, ?, ?, ?)', id, mail, bid, paid, by, at);
+  return id;
+}
+
+describe('booking team advances', () => {
+  it('sends new and changed advances, shows them pending on the room bill, and issues a receipt kept out of the counter once Bookr confirms', async () => {
+    const s = await setupBusiness();
+    const { B, owner, counter, ok, businessId } = s;
+    await q("UPDATE businesses SET no_receipt_users = '[\"Sample Booker\"]' WHERE id = ?", businessId);
+    await ok(owner.post(`${B}/servers`, { name: 'Sample Booker', phone: '9800022299', pin: '482916', access: ['booking_advances'] }));
+    // Before 1 Dec: left alone. From 1 Dec: ₹3,000, then raised to ₹4,000 in Djubo. A desk person's entry is not the team's.
+    await djubo(businessId, 'DJ-OLD', 'Sample Old Guest', 200000, 'Sample Booker', ADVANCES_FROM - 3_600_000);
+    const bk = await djubo(businessId, 'DJ-NEW', 'Sample Team Guest', 300000, 'Sample Booker', ADVANCES_FROM + 3_600_000);
+    await djubo(businessId, 'DJ-DESK', 'Sample Desk Guest', 100000, 'Sample Desk Person', ADVANCES_FROM + 3_600_000);
+    expect(await syncAdvances(db, businessId)).toBe(1);
+    let sent = await msgs(businessId, 'booking_advance');
+    expect(sent).toEqual([expect.objectContaining({ bookingNo: 'DJ-NEW', guestName: 'Sample Team Guest', amountPaise: 300000, takenBy: 'Sample Booker',
+      takenByPhone: '9800022299', stayFrom: '2026-12-05', stayTo: '2026-12-07' })]);
+    const advanceId = sent[0].advanceId;
+    expect(await syncAdvances(db, businessId)).toBe(0);   // nothing changed, nothing sent
+    await djubo(businessId, 'DJ-NEW', 'Sample Team Guest', 400000, 'Sample Booker', ADVANCES_FROM + 7_200_000, bk);
+    await syncAdvances(db, businessId);
+    sent = await msgs(businessId, 'booking_advance');
+    expect(sent.at(-1)).toMatchObject({ advanceId, amountPaise: 400000 });
+
+    // The guest checks in before Bookr confirms: "pending confirmation" on the room bill, not "paid before arrival".
+    const stay = (await ok(counter.post(`${B}/stays`, { room: '204', guestName: 'Sample Team Guest', bookingId: bk }))).id;
+    let bill = await ok(counter.get(`${B}/stays/${stay}/bill`));
+    const pend = bill.lines.filter((l: any) => l.note === 'Advance (booking team), pending confirmation').reduce((t: number, l: any) => t + l.amountPaise, 0);
+    expect(pend).toBe(-400000);
+    expect(bill.lines.filter((l: any) => l.kind === 'prepaid' && l.note !== 'Advance (booking team), pending confirmation').reduce((t: number, l: any) => t + l.amountPaise, 0)).toBe(0);
+    const before = bill.balancePaise;
+
+    // Bookr confirms a different amount: nothing. The exact amount: a receipt on the room bill, sent to Bookr.
+    expect(await issueAdvanceReceipt(db, businessId, { advanceId, amountPaise: 300000, mode: 'bank' })).toBeNull();
+    const fake = (async () => new Response(JSON.stringify({ confirmed: [{ advanceId, amountPaise: 400000, mode: 'bank', payee: 'Company QR', utr: '433812345678' }] }))) as unknown as typeof fetch;
+    const env = { DB: db, BOOKR_URL: 'https://bookr.example', BOOKR_KEYS: JSON.stringify({ [businessId]: 'k' }), BOOKR_PROOF: '1' } as any;
+    expect(await pullConfirmed(env, businessId, fake)).toBe(1);
+    expect(await pullConfirmed(env, businessId, fake)).toBe(0);   // once only
+    const r = (await q("SELECT receipt_no, source, taken_by, advance_id FROM settlements WHERE business_id = ? AND source = 'djubo'", businessId))[0];
+    expect(r).toMatchObject({ source: 'djubo', taken_by: 'Sample Booker', advance_id: advanceId });
+    expect(r.receipt_no).toMatch(/^RCPT\//);
+    expect((await q('SELECT mode, via FROM payments WHERE settlement_id = (SELECT id FROM settlements WHERE advance_id = ?)', advanceId))[0]).toMatchObject({ mode: 'upi', via: 'bank' });
+    const rc = (await msgs(businessId, 'receipt')).at(-1);
+    expect(rc).toMatchObject({ kind: 'advance', advanceId, source: 'djubo', takenBy: 'Sample Booker', takenByPhone: '9800022299', receiptNo: r.receipt_no });
+    expect(rc.payments[0]).toMatchObject({ mode: 'bank', amountPaise: 400000, payAccountName: 'Company QR' });
+    bill = await ok(counter.get(`${B}/stays/${stay}/bill`));
+    expect(bill.lines.filter((l: any) => l.note === 'Advance (booking team), pending confirmation').reduce((t: number, l: any) => t + l.amountPaise, 0)).toBe(0);
+    expect(bill.balancePaise).toBe(before);   // the same money, now as its receipt: never counted twice
+
+    // Out of the counter's totals: no receipt money in the shift for it.
+    const day = (await ok(owner.get('/me'))).business.shiftDay;
+    const sum = (await ok(owner.get(`${B}/shifts/${day}`))).summary;
+    expect(JSON.stringify(sum.receipts ?? [])).not.toContain('400000');
+  });
+
+  it('Payment proof on the phone: only for people ticked for it, and says it is not ready until Bookr is', async () => {
+    const s = await setupBusiness();
+    const { B, owner, ok, businessId } = s;
+    await ok(owner.post(`${B}/servers`, { name: 'Sample Desk', phone: '9800022288', pin: '482917', access: ['payment_proof'] }));
+    await ok(owner.post(`${B}/servers`, { name: 'Sample Waiter', phone: '9800022277', pin: '482918', access: ['serve'] }));
+    const phone = async (mobile: string, pin: string) => { const p = new Client(); const r = await p.call('POST', '/serve/signin', { businessId, phone: mobile, pin }, { 'CF-Connecting-IP': '203.0.113.7' }); expect(r.status).toBe(200); return p; };
+    const desk = await phone('9800022288', '482917');
+    expect((await desk.get('/serve/proof')).json).toMatchObject({ ready: false, job: 'desk', name: 'Sample Desk' });
+    expect([400, 415]).toContain((await desk.call('POST', '/serve/proof/uploads?items=a:12345678-aaaa&how=upload', undefined)).status);
+    const waiter = await phone('9800022277', '482918');
+    expect((await waiter.get('/serve/proof')).status).toBe(403);
+  });
+});

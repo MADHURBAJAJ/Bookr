@@ -27,6 +27,7 @@ import { offlineRoutes } from './routes/offline';
 import { whatsappRoutes } from './routes/whatsapp';
 import { serveRoutes } from './routes/serve';
 import { countAppRoutes } from './routes/count-app';
+import { staffProofRoutes } from './routes/staff-proof';
 
 export const app = new Hono<AppEnv>().basePath('/api');
 
@@ -42,8 +43,11 @@ app.use('*', async (c, next) => {
     const menuPage = c.req.method === 'POST' && /^\/api\/businesses\/[^/]+\/menu\/upload\/read$/.test(c.req.path);
     // A served photo from a server's phone (28 Nov 2026).
     const servedPhoto = c.req.method === 'POST' && /^\/api\/serve\/photo\/[^/]+$/.test(c.req.path);
+    // A payment screenshot from the Staff app (30 Nov 2026), passed on to Bookr.
+    const proofPhoto = c.req.method === 'POST' && c.req.path === '/api/serve/proof/uploads';
     if (type !== 'application/json' && !(photo && ['image/jpeg', 'image/png'].includes(type))
-      && !(menuPage && ['image/jpeg', 'image/png', 'application/pdf'].includes(type)) && !(servedPhoto && type === 'image/jpeg')) throw new HTTPException(415, { message: 'Send JSON.' });
+      && !(menuPage && ['image/jpeg', 'image/png', 'application/pdf'].includes(type)) && !(servedPhoto && type === 'image/jpeg')
+      && !(proofPhoto && ['image/jpeg', 'image/png', 'application/pdf'].includes(type))) throw new HTTPException(415, { message: 'Send JSON.' });
   }
   const t0 = performance.now();
   await next();
@@ -112,6 +116,7 @@ app.route('/', whatsappRoutes);
 app.route('/', offlineRoutes);
 app.route('/', serveRoutes);
 app.route('/', countAppRoutes);
+app.route('/', staffProofRoutes);
 app.route('/', adminRoutes);
 
 app.notFound((c) => c.json({ error: 'Not found.' }, 404));

@@ -7416,6 +7416,9 @@ const staffFirstJob = () => (/^\/(serve|count)\//i.exec(location.pathname) ?? []
 const STAFF_JOBS = [
   { key: 'serve', icon: '🍽', name: 'Serve', has: (a) => a.includes('serve'), note: 'Mark food served' },
   { key: 'count', icon: '🍾', name: 'Bar count', has: (a) => a.some((x) => x.endsWith('_count')), note: 'Count stock, approve counts' },
+  // Payment proof (30 Nov 2026): the desk's UPI screenshots; the booking team's Djubo advances. Bookr reads and matches.
+  { key: 'proof', icon: '🧾', name: 'Payment proof', has: (a) => a.includes('payment_proof') && !a.includes('booking_advances'), note: 'UPI screenshots for bills and receipts' },
+  { key: 'advances', icon: '📒', name: 'Booking advances', has: (a) => a.includes('booking_advances'), note: 'Proof for Djubo advances' },
 ];
 /** This phone's Staff app: the business, who is signed in, their jobs and the job open now. Kept across redraws. */
 let staff = null;
@@ -7452,7 +7455,7 @@ const staffJobsOf = (access) => STAFF_JOBS.filter((j) => j.has(access));
 async function staffApp(bid, job) {
   document.body.classList.remove('desk');
   document.title = document.querySelector('meta[name="apple-mobile-web-app-title"]')?.getAttribute('content') ?? 'Staff';
-  stopServe(); stopCount();
+  stopServe(); stopCount(); stopProofApp();
   if (staff?.bid !== bid) staff = { bid, who: null, job: '' };
   let who;
   try { who = await serveCall('GET', '/serve/me'); }
@@ -7474,7 +7477,7 @@ async function staffApp(bid, job) {
     return;
   }
   staff.job = pick;
-  return pick === 'serve' ? serveScreen(bid) : countAppScreen(bid);
+  return pick === 'serve' ? serveScreen(bid) : pick === 'proof' || pick === 'advances' ? proofApp(bid, pick) : countAppScreen(bid);
 }
 /** The start screen (two or more jobs), and the sign-in before anyone is known. */
 function paintStaff() {
@@ -7508,7 +7511,7 @@ staffBar.setAttribute('aria-label', 'Jobs');
 document.body.appendChild(staffBar);
 function paintStaffBar() {
   const sv = ui.sv;
-  const home = staff?.who && staffPath() && sv && ((sv.app === 'staff' && sv.screen === 'start') || (sv.app === 'count' && sv.screen === 'home') || (!sv.app && sv.screen === 'list'));
+  const home = staff?.who && staffPath() && sv && ((sv.app === 'staff' && sv.screen === 'start') || (sv.app === 'count' && sv.screen === 'home') || (sv.app === 'proof' && sv.screen === 'list') || (!sv.app && sv.screen === 'list'));
   staffBar.hidden = !home; document.body.classList.toggle('st-on', !!home);
   if (!home) return;
   const jobs = staffJobsOf(staff.who.access); const now = sv.app === 'staff' ? '' : staff.job;
@@ -7518,6 +7521,160 @@ function paintStaffBar() {
 new MutationObserver(() => paintStaffBar()).observe(root, { childList: true });
 // The bar is outside the screens, so its taps are handled here.
 staffBar.addEventListener('click', (ev) => { const b = ev.target.closest('button[data-j]'); if (b) staffApp(staff.bid, b.dataset.j); });
+
+// ---------- Payment proof in the Staff app (owner, 30 Nov 2026). Bookr does the lists, the reading and the matching; this
+// only shows them. Desk staff: this shift's UPI bills and receipts, tick what one payment covers, add the screenshot.
+// Booking team: their Djubo bookings with an advance, add the UPI screenshot or bank slip. Receipts are never shown to them.
+let pfAppTimer = null;
+function stopProofApp() { if (pfAppTimer) { clearInterval(pfAppTimer); pfAppTimer = null; } }
+const PF_REF = { bill: 'b', receipt: 'r', advance: 'a' };
+const pfRef = (it) => `${PF_REF[it.kind] ?? 'b'}:${it.id}`;
+const pfDay = (d) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '');
+const pfStay = (a) => [pfDay(a.stayFrom), pfDay(a.stayTo)].filter(Boolean).join('–');
+async function proofApp(bid, job) {
+  ui.sv = { app: 'proof', bid, job, screen: 'list', tab: 'w', q: '', groups: null, sel: new Set(), pick: null, d: null, msg: null, err: null, open: null };
+  rerender = paintProof;
+  await proofLoad();
+  stopProofApp();
+  // Again every 6 seconds while a screenshot is being read; every 30 seconds otherwise.
+  let n = 0;
+  pfAppTimer = setInterval(() => { n++; const reading = (ui.sv?.d?.reading ?? []).length || (ui.sv?.d?.advances ?? []).some((a) => a.status === 'reading');
+    if (ui.sv?.app === 'proof' && (reading || n % 5 === 0) && document.visibilityState === 'visible') proofLoad(); }, 6000);
+}
+async function proofLoad() {
+  const sv = ui.sv;
+  try { sv.d = await serveCall('GET', '/serve/proof'); sv.err = null; }
+  catch (e) { if (e.status === 401) { stopProofApp(); return staffApp(sv.bid, sv.job); } sv.err = e.message; }
+  if (ui.sv === sv && sv.screen === 'list') paintProof();
+}
+function paintProof() {
+  const sv = ui.sv;
+  const d = sv.d;
+  const desk = sv.job === 'proof';
+  const now = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+  const head = html`<header class="pf-top"><span class="t">${desk ? 'Payment proof · Reception' : `Booking advances · ${d?.name ?? staff?.who?.name ?? ''}`}</span>
+    <span class="s">${desk ? `Shift ${pfDay(d?.shiftDay ?? '')} · ${now}` : pfDay(d?.shiftDay ?? '')}</span></header>`;
+  if (!d) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${sv.err ?? 'Loading…'}</p></main>`); return; }
+  if (!d.ready) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${d.message}</p></main>`); return; }
+  root.innerHTML = asHtml(html`<main class="sv pf">${head}${desk ? proofDesk(sv, d) : proofAdvances(sv, d)}</main>`);
+}
+function proofDesk(sv, d) {
+  const all = [...(d.waiting ?? []), ...(sv.groups ?? []).flatMap((g) => g.items ?? [])];
+  const sel = all.filter((it, i, a) => sv.sel.has(pfRef(it)) && a.findIndex((x) => pfRef(x) === pfRef(it)) === i);
+  const tot = sel.reduce((t, it) => t + it.amountPaise, 0);
+  const totBar = html`<div class="pf-tot"><span>${sel.length ? `${sel.length} ticked` : 'Tick what the payment covers'}</span><span class="big">${rs(tot)}</span></div>`;
+  if (sv.screen === 'sent') return html`${totBar}<div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? 'Photo taken' : 'Screenshot uploaded'}. Carry on with your work.</div>
+    <div class="pf-chk">${sv.sent.map((it) => html`<span class="y">✓ ${it.no} · ${rs(it.amountPaise)}</span>`)}</div>
+    <button class="pf-opt main" type="button" data-act="pfBack">Next payment</button></div>`;
+  if (sv.screen === 'why') {
+    const u = sv.open; const more = (u.diffPaise ?? 0) > 0;
+    const opts = more ? [['tip', 'Tip'], ['other_receipt', `Also pays something else: take a receipt in the POS for ${rs(Math.abs(u.diffPaise))}, then tick it`], ['wrong', 'Wrong screenshot']]
+      : [['discount', 'Discount'], ['part_cash', `${rs(Math.abs(u.diffPaise ?? 0))} paid in cash`], ['wrong', 'Wrong screenshot']];
+    return html`<div class="sv-body pf-body"><div class="pf-toast warn">In Needs you: screenshot ${rs(u.amountPaise ?? 0)}, ticked ${rs(u.tickedPaise ?? 0)}</div>
+      ${u.id ? html`<a class="pf-shot" href="/api/serve/proof/uploads/${u.id}/file" target="_blank" rel="noopener">See the screenshot</a>` : ''}
+      <div class="pf-ask">Why ${rs(Math.abs(u.diffPaise ?? 0))} ${more ? 'more' : 'less'}?</div>
+      <div class="pf-opts">${opts.map(([k, t]) => html`<button class="pf-opt" type="button" data-act="pfWhy" data-r="${k}">${t}</button>`)}</div>
+      <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
+  }
+  if (sv.screen === 'saved') return html`<div class="sv-body pf-body"><div class="pf-toast">Saved: ${sv.saved}. The accountant checks it.</div><button class="pf-opt" type="button" data-act="pfBack">Next payment</button></div>`;
+  const reading = d.reading ?? [];
+  const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab === 'w' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${(d.waiting ?? []).length}</button>
+    <button type="button" class="${sv.tab === 'n' ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you ${(d.needs ?? []).length}</button>
+    <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${(d.done ?? []).length}</button></div>`;
+  const row = (it) => html`<label class="pf-it"><input type="checkbox" data-act-change="pfTick" data-ref="${pfRef(it)}" ${sv.sel.has(pfRef(it)) ? 'checked' : ''}>
+    <span class="grow"><b>${it.no}</b> · ${it.label ?? ''}<br><span class="m">${it.kind === 'receipt' ? 'receipt' : 'bill'} · UPI · ${it.shiftDay && it.shiftDay !== d.shiftDay ? `${pfDay(it.shiftDay)} shift · ` : ''}${it.at ? time(it.at) : ''}</span></span><span class="amt">${rs(it.amountPaise)}</span></label>`;
+  let list;
+  if (sv.tab === 'n') list = (d.needs ?? []).length ? (d.needs ?? []).map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b> · ${(u.items ?? [])[0]?.label ?? ''}<br><span class="m">${u.note ?? ''}</span></span></button>`)
+    : html`<div class="pf-quiet">Nothing needs you.</div>`;
+  else if (sv.tab === 'd') list = (d.done ?? []).length ? (d.done ?? []).map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b><br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}</span></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)
+    : html`<div class="pf-quiet">Nothing matched yet today.</div>`;
+  else {
+    const q = sv.q.trim();
+    const body = !q || q.length < 2 ? (d.waiting ?? []).map(row)
+      : sv.groups === null ? html`<div class="pf-quiet">Searching…</div>`
+      : !sv.groups.length ? html`<div class="pf-quiet">Nothing found.</div>`
+      : sv.groups.map((g) => html`<div class="pf-gh"><span>${g.name}${g.phone ? ` · ••••${String(g.phone).slice(-4)}` : ''}</span><span>${g.owe ? `owes ${rs(g.owe)}` : ''}</span></div>
+          ${(g.items ?? []).filter((it) => it.kind === 'bill' || it.kind === 'receipt').filter((it) => !it.info).map(row)}
+          ${(g.items ?? []).filter((it) => it.info || it.tickable === false).map((it) => html`<div class="pf-it grey"><span style="width:18px"></span><span class="grow">${it.no} · on ${it.mode ?? it.kind}<br><span class="m">paid through a receipt, not ticked here</span></span><span class="amt">${rs(it.amountPaise)}</span></div>`)}`);
+    list = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="Name, phone, room, bill or receipt no." aria-label="Search guest, room or bill">
+      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
+      <div class="pf-list">${body}</div>
+      <div class="pf-btns"><button class="pf-opt main" type="button" data-act="pfShot" data-how="camera" ${sel.length ? '' : 'disabled'}>📷 Camera</button>
+        <button class="pf-opt main" type="button" data-act="pfShot" data-how="upload" ${sel.length ? '' : 'disabled'}>⬆ Upload</button></div>`;
+  }
+  return html`${totBar}<div class="sv-body pf-body">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>`;
+}
+function proofAdvances(sv, d) {
+  const advs = d.advances ?? [];
+  const waiting = advs.filter((a) => a.status !== 'confirmed' && a.status !== 'closed');
+  const done = advs.filter((a) => a.status === 'confirmed' || a.status === 'closed');
+  const a = waiting.find((x) => x.id === sv.pick);
+  if (sv.screen === 'sent') return html`<div class="pf-tot"><span>${sv.sentAdv.guestName} · ${sv.sentAdv.bookingNo}</span><span class="big">${rs(sv.sentAdv.amountPaise)}</span></div>
+    <div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? 'Photo taken' : 'Screenshot uploaded'}. Carry on.</div><button class="pf-opt" type="button" data-act="pfBack">Back to advances</button></div>`;
+  const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab !== 'd' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${waiting.length}</button>
+    <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${done.length}</button></div>`;
+  const list = sv.tab === 'd'
+    ? (done.length ? done.map((x) => html`<div class="pf-row"><span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)} · ${x.mode === 'bank' ? 'bank transfer' : 'UPI'} · confirmed</span></span><span class="amt">${rs(x.amountPaise)}</span></div>`) : html`<div class="pf-quiet">Nothing confirmed yet.</div>`)
+    : html`${waiting.map((x) => html`<label class="pf-it"><input type="radio" name="pfav" data-act-change="pfPick" data-id="${x.id}" ${sv.pick === x.id ? 'checked' : ''}>
+        <span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)} · entered ${x.at ? time(x.at) : ''}</span>
+          ${x.status === 'reading' ? html`<br><span class="m"><span class="pf-spin"></span> Reading…</span>` : ''}
+          ${x.status === 'pending' || x.status === 'needs' ? html`<br><span class="m warn">${x.note ?? 'Pending: correct the amount in Djubo'}</span>` : ''}</span><span class="amt">${rs(x.amountPaise)}</span></label>
+        ${(x.status === 'pending' || x.status === 'needs') && x.uploadId ? html`<button type="button" class="pf-opt small" data-act="pfAdvWrong" data-id="${x.uploadId}">Wrong screenshot</button>` : ''}`)}
+      ${waiting.length ? '' : html`<div class="pf-quiet">No advance waiting.</div>`}
+      <div class="pf-btns"><button class="pf-opt main" type="button" data-act="pfShot" data-how="camera" ${a ? '' : 'disabled'}>📷 Camera</button>
+        <button class="pf-opt main" type="button" data-act="pfShot" data-how="upload" ${a ? '' : 'disabled'}>⬆ Upload</button></div>`;
+  return html`<div class="sv-body pf-body">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>`;
+}
+actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; paintProof(); };
+actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.delete(d.ref); paintProof(); };
+actions.pfPick = (d) => { ui.sv.pick = d.id; paintProof(); };
+actions.pfBack = () => { Object.assign(ui.sv, { screen: 'list', open: null, msg: null }); proofLoad(); paintProof(); };
+actions.pfOpen = (d) => { const u = (ui.sv.d.needs ?? []).find((x) => String(x.id) === d.id); if (!u) return; Object.assign(ui.sv, { screen: 'why', open: u }); paintProof(); };
+actions.pfWhy = async (d) => {
+  const sv = ui.sv;
+  await serveCall('POST', `/serve/proof/uploads/${sv.open.id}/reason`, { reason: d.r });
+  sv.saved = { tip: 'Tip', other_receipt: 'Also pays something else', discount: 'Discount', part_cash: 'Part paid in cash', wrong: 'Wrong screenshot' }[d.r];
+  sv.screen = d.r === 'wrong' ? 'list' : 'saved'; if (d.r === 'wrong') sv.tab = 'w';
+  await proofLoad(); paintProof();
+};
+actions.pfAdvWrong = async (d) => { await serveCall('POST', `/serve/proof/uploads/${d.id}/reason`, { reason: 'wrong' }); await proofLoad(); };
+/** The photo, made smaller (about 1600 px) before it is sent; a PDF goes as it is. */
+async function pfShrink(file) {
+  if (file.type === 'application/pdf') return { blob: file, type: 'application/pdf' };
+  if (!/^image\//.test(file.type)) throw new Error('Choose a photo or a PDF.');
+  const img = await createImageBitmap(file).catch(() => null);
+  if (!img) return { blob: file, type: file.type === 'image/png' ? 'image/png' : 'image/jpeg' };
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const cv = Object.assign(document.createElement('canvas'), { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+  cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+  return { blob: await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.85)), type: 'image/jpeg' };
+}
+actions.pfShot = (d) => {
+  const sv = ui.sv;
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: d.how === 'camera' ? 'image/*' : 'image/*,application/pdf' });
+  if (d.how === 'camera') input.setAttribute('capture', 'environment');
+  input.addEventListener('change', async () => {
+    const f = input.files?.[0]; if (!f) return;
+    sv.msg = null;
+    try {
+      const desk = sv.job === 'proof';
+      const all = [...(sv.d.waiting ?? []), ...(sv.groups ?? []).flatMap((g) => g.items ?? [])];
+      const items = desk ? [...sv.sel] : [`a:${sv.pick}`];
+      const { blob, type } = await pfShrink(f);
+      await serveCall('POST', `/serve/proof/uploads?items=${encodeURIComponent(items.join(','))}&how=${d.how}`, blob, type);
+      if (desk) sv.sent = items.map((r) => all.find((it) => pfRef(it) === r)).filter((x, i, a) => x && a.indexOf(x) === i);
+      else sv.sentAdv = (sv.d.advances ?? []).find((x) => x.id === sv.pick);
+      Object.assign(sv, { screen: 'sent', how: d.how, pick: null, q: '', groups: null }); sv.sel.clear();
+      paintProof(); proofLoad();
+    } catch (e) { sv.msg = e.message; paintProof(); }
+  });
+  input.click();
+};
+let pfSearchTimer = null;
+LIVE_CHECKS.pfQ = () => { const sv = ui.sv; if (!sv || sv.app !== 'proof') return false;
+  sv.q = ui.pfQ ?? ''; sv.groups = null; clearTimeout(pfSearchTimer);
+  if (sv.q.trim().length >= 2) pfSearchTimer = setTimeout(async () => { try { const r = await serveCall('GET', `/serve/proof/search?q=${encodeURIComponent(sv.q.trim())}`); if (ui.sv === sv) { sv.groups = r.groups ?? []; refocus('pfQ', () => paintProof()); } } catch (e) { sv.msg = e.message; } }, 300);
+  return sv.q; };
 const SERVE_PHONE_KEY = 'bookr-serve-phone';
 const savedServePhone = () => { try { return localStorage.getItem(SERVE_PHONE_KEY) ?? ''; } catch { return ''; } };
 let serveTimer = null;
@@ -8096,7 +8253,8 @@ root.addEventListener('input', (ev) => {
 
 // ----- Settings › Staff and PINs: people on phones (Owner)
 // Tick boxes per person (28 Nov 2026): which phone apps they may use, and whether they approve counts on the phone.
-const PHONE_ACCESS = [['serve', 'Serve'], ['bar_count', 'Bar count'], ['kitchen_count', 'Kitchen count'], ['approve_counts', 'Approve counts']];
+const PHONE_ACCESS = [['serve', 'Serve'], ['bar_count', 'Bar count'], ['kitchen_count', 'Kitchen count'], ['approve_counts', 'Approve counts'],
+  ['payment_proof', 'Payment proof (desk)'], ['booking_advances', 'Booking advances (booking team only)']];
 function serversPanel() {
   const link = staffLink();
   const quiet14 = (s) => s.active && Date.now() - (s.lastSeenAt ?? s.createdAt) > 14 * 86_400_000;
