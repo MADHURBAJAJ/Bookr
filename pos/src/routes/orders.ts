@@ -348,7 +348,7 @@ orderRoutes.post(`${B}/orders/:id/items`, requireAction('orders.edit'), async (c
   if (cancelSent > 0) {
     const reason = await reasonLabel(db, bid, 'kot_cancel', data.reasonId, 'A reason for cancelling an item already sent to the kitchen');
     // Cancelling what the kitchen already has needs a manager or owner (21 Nov 2026): their own sign-in, or their PIN here.
-    const approver = isManager(c) ? { name: c.get('staff').name } : await approverOf(c, data.approverId, data.approverPin);
+    const approver = await approval(c, data, 'Cancelling an item already sent to the kitchen');
     const what = [line.name, ...chosenOf(line).map((x) => x.name)].join(' + ');
     statements.push(event(db, bid, 'kot_cancel', `${o.place} · ${cancelSent} × ${what}`, cancelSent * line.price_paise, reason, `Approved by ${approver.name}`,
       c.get('staff').id, clock(bizOf(c)).shiftDay));
@@ -573,7 +573,7 @@ orderRoutes.post(`${B}/orders/:id/cancel`, requireAction('orders.edit'), async (
   if (o.kind === 'table' && !isManager(c) && isNcPlace(tableLayout(bizOf(c)), o.place)) fail(403, 'NC tables are for managers and owners.');
   const data = await body(c);
   const reason = await reasonLabel(db, bid, 'kot_cancel', data.reasonId, 'A reason for cancelling an order already sent to the kitchen');
-  const approver = isManager(c) ? { name: c.get('staff').name } : await approverOf(c, data.approverId, data.approverPin);
+  const approver = await approval(c, data, 'Cancelling an order already sent to the kitchen');
   const { shiftDay } = clock(bizOf(c));
   const staffId = c.get('staff').id;
   const k = await kotStatements(db, bid, o.id, sent.map((l) => ({ ...l, qty: -l.sent_qty, sent_qty: 0 })), staffId, now(), true, shiftDay);
@@ -899,7 +899,10 @@ orderRoutes.post(`${B}/bills/:id/void`, requireAction('bills.void'), async (c) =
     'SELECT bill_no, order_id, total_paise, status, shift_day FROM bills WHERE id = ? AND business_id = ?', id, bid);
   if (!bill) fail(404, 'Bill not found.');
   if (bill.status !== 'printed') fail(409, bill.status === 'void' ? 'This bill is already void.' : 'This bill is paid. A paid bill is corrected with a credit note, not voided.');
-  const reason = await reasonLabel(c.env.DB, bid, 'void', (await body(c)).reasonId, 'A reason for the void');
+  const vdata = await body(c);
+  const reason = await reasonLabel(c.env.DB, bid, 'void', vdata.reasonId, 'A reason for the void');
+  // Voiding needs the manager's or owner's own PIN (1 Dec 2026).
+  await approval(c, vdata, 'Voiding a bill');
   const staffId = c.get('staff').id;
   const t = now();
   const { shiftDay } = clock(bizOf(c), t);
