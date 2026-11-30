@@ -28,6 +28,7 @@ import { whatsappRoutes } from './routes/whatsapp';
 import { serveRoutes } from './routes/serve';
 import { countAppRoutes } from './routes/count-app';
 import { staffProofRoutes } from './routes/staff-proof';
+import { staffReportRoutes } from './routes/staff-reports';
 
 export const app = new Hono<AppEnv>().basePath('/api');
 
@@ -117,6 +118,7 @@ app.route('/', offlineRoutes);
 app.route('/', serveRoutes);
 app.route('/', countAppRoutes);
 app.route('/', staffProofRoutes);
+app.route('/', staffReportRoutes);
 app.route('/', adminRoutes);
 
 app.notFound((c) => c.json({ error: 'Not found.' }, 404));

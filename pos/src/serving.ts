@@ -68,16 +68,21 @@ export async function timedLines(db: DB, bid: string, opts: { running: true; now
     all<{ id: string; sent_qty: number }>(db, 'SELECT id, sent_qty FROM order_lines WHERE id IN (SELECT value FROM json_each(?))', lineIds),
   ]);
   const sentQty = new Map(sent.map((s) => [s.id, s.sent_qty]));
+  const left = cancelledLeft(kots, timed);
   const out: TimedLine[] = [];
   for (const { k, lines } of timed) {
     lines.forEach((l, lineNo) => {
       if (typeof l.mins !== 'number' || l.cancelled) return;
       // The dish was taken off the order after it was sent (cancel KOT): not timed.
       if (typeof l.lineId === 'string' && !(sentQty.get(l.lineId) ?? 0)) return;
+      // Cancelled after this KOT went, though the dish was ordered again later (owner, 1 Dec 2026): what was cancelled is
+      // not waiting and is never late; what is left of it stays.
+      const qty = left.get(`${k.id}:${lineNo}`) ?? Number(l.qty);
+      if (qty <= 0) return;
       const s = served.find((r) => r.kot_id === k.id && r.line_no === lineNo);
       out.push({
         kotId: k.id, kotNo: k.kot_no, orderId: k.order_id, place: k.place, station: k.station, lineNo,
-        name: String(l.name), qty: Number(l.qty), options: Array.isArray(l.options) ? (l.options as string[]) : [], remark: typeof l.remark === 'string' ? l.remark : null,
+        name: String(l.name), qty, options: Array.isArray(l.options) ? (l.options as string[]) : [], remark: typeof l.remark === 'string' ? l.remark : null,
         mins: l.mins, sentAt: k.printed_at, dueAt: k.printed_at + l.mins * MIN, shiftDay: k.shift_day, orderOpen: !!k.running,
         servedId: s?.id ?? null, firstAt: s?.first_at ?? null, servedAt: s?.served_at ?? null, batch: s?.batch ?? null,
         by: s ? (s.staff_id ? s.staff_name ?? 'Manager' : s.server_name ?? 'Server') : null, byManager: !!s?.staff_id, photo: !!s?.photo_at,
@@ -86,6 +91,33 @@ export async function timedLines(db: DB, bid: string, opts: { running: true; now
     });
   }
   return out;
+}
+
+/**
+ * What is left of each timed KOT line once later cancels are taken off (1 Dec 2026). A cancel KOT carries the order line it
+ * cancels (lineId) and a negative quantity; it comes off the KOTs of that line printed before it, the newest first (what the
+ * kitchen had least time to make). Keyed by `kotId:lineNo`; lines no cancel touches are not in the map.
+ */
+function cancelledLeft(kots: KotRow[], timed: { k: KotRow; lines: Record<string, unknown>[] }[]) {
+  const left = new Map<string, number>();
+  const sentBy = new Map<string, { key: string; at: number; qty: number }[]>();
+  for (const { k, lines } of timed) lines.forEach((l, i) => {
+    if (typeof l.lineId !== 'string' || l.cancelled || typeof l.mins !== 'number') return;
+    const xs = sentBy.get(l.lineId) ?? []; xs.push({ key: `${k.id}:${i}`, at: k.printed_at, qty: Number(l.qty) }); sentBy.set(l.lineId, xs);
+  });
+  const cancels: { lineId: string; at: number; qty: number }[] = [];
+  for (const k of kots) for (const l of JSON.parse(k.lines) as Record<string, unknown>[])
+    if (l.cancelled && typeof l.lineId === 'string' && sentBy.has(l.lineId)) cancels.push({ lineId: l.lineId, at: k.printed_at, qty: Math.abs(Number(l.qty)) });
+  for (const c of cancels.sort((a, z) => a.at - z.at)) {
+    let qty = c.qty;
+    for (const x of [...(sentBy.get(c.lineId) ?? [])].filter((y) => y.at <= c.at).sort((a, z) => z.at - a.at)) {
+      if (qty <= 0) break;
+      const have = left.get(x.key) ?? x.qty;
+      const take = Math.min(have, qty);
+      if (take > 0) { left.set(x.key, have - take); qty -= take; }
+    }
+  }
+  return left;
 }
 
 /** Waiting: not marked served now. */

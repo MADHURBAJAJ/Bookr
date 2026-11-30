@@ -25,11 +25,14 @@ reportRoutes.use(`${B}/*`, requireStaff);
 
 // Sales of shifts from..to (bills by the shift they were printed in; payments by the shift they were taken in).
 reportRoutes.get(`${B}/reports/sales`, requireAction('reports.view'), async (c) => {
-  const bid = c.get('businessId');
-  const db = c.env.DB;
   const from = date({ d: c.req.query('from') ?? '' }, 'd', 'From');
   const to = date({ d: c.req.query('to') ?? '' }, 'd', 'To');
   if (from > to) fail(400, 'From must be on or before To.');
+  return c.json(await salesData(c.env.DB, c.get('businessId'), from, to));
+});
+
+/** Reports › Sales for shifts from..to; also the Staff app's Restaurant sales (1 Dec 2026). */
+export async function salesData(db: DB, bid: string, from: string, to: string) {
   // Sales leave out NC and complimentary bills (the same rule as every other report); the table by name on the bill keeps
   // every bill, as GST records need.
   const days = await all(db, `SELECT b.shift_day AS day, count(*) AS bills, sum(b.taxable_paise + b.nongst_paise) AS netPaise, sum(b.total_paise) AS totalPaise FROM bills b
@@ -68,21 +71,31 @@ reportRoutes.get(`${B}/reports/sales`, requireAction('reports.view'), async (c) 
     FROM credit_notes n JOIN billing_entities e ON e.id = n.entity_id WHERE n.business_id = ? AND n.shift_day BETWEEN ? AND ? GROUP BY e.id ORDER BY e.is_default DESC, e.name`, bid, from, to);
   const creditNoteList = await all(db, `SELECT n.cn_no AS cnNo, b.bill_no AS billNo, n.total_paise AS totalPaise, n.reason, n.refund_mode AS refundMode, n.shift_day AS day
     FROM credit_notes n JOIN bills b ON b.id = n.bill_id WHERE n.business_id = ? AND n.shift_day BETWEEN ? AND ? ORDER BY n.at`, bid, from, to);
-  return c.json({ from, to, days, paid, nc, prev: { from: pFrom, to: pTo, ...prev }, byEntity, byMode, items, discounts, comps, voids, creditNotes, creditNoteList, tips, paymentDiscounts });
-});
+  // Net sales after credit notes (owner, 1 Dec 2026): money given back on a bill comes off the sales of the shift it was
+  // given back in, for these shifts and the ones compared with.
+  const cnNet = async (a: string, z: string) => (await one<{ p: number }>(db, `SELECT coalesce(sum(taxable_paise + nongst_paise), 0) AS p FROM credit_notes
+    WHERE business_id = ? AND shift_day BETWEEN ? AND ?`, bid, a, z))!.p;
+  const [cnNow, cnPrev] = await Promise.all([cnNet(from, to), cnNet(pFrom, pTo)]);
+  return { from, to, days, paid: { ...paid!, creditNotePaise: cnNow, netAfterCreditNotesPaise: paid!.netPaise - cnNow }, nc,
+    prev: { from: pFrom, to: pTo, ...prev!, creditNotePaise: cnPrev, netAfterCreditNotesPaise: prev!.netPaise - cnPrev },
+    byEntity, byMode, items, discounts, comps, voids, creditNotes, creditNoteList, tips, paymentDiscounts };
+}
 
 // When, where and by whom the money came in, and what sold: for shifts from..to, void bills left out.
 // Money is net sales (after bill discounts, before GST; liquor, which has no GST, included); item and category values are before bill discounts.
 // Hours are India time, from when each KOT was printed: what the kitchen and bar were sent, and when.
 reportRoutes.get(`${B}/reports/insights`, requireAction('reports.view'), async (c) => {
-  const bid = c.get('businessId');
-  const db = c.env.DB;
   const from = date({ d: c.req.query('from') ?? '' }, 'd', 'From');
   const to = date({ d: c.req.query('to') ?? '' }, 'd', 'To');
   if (from > to) fail(400, 'From must be on or before To.');
+  return c.json(await insightsData(c.env.DB, bizOf(c), c.get('businessId'), from, to));
+});
+
+/** Reports › Insights for shifts from..to; the Staff app's Restaurant sales uses its items (1 Dec 2026). */
+export async function insightsData(db: DB, b: Business, bid: string, from: string, to: string) {
   const live = `b.business_id = ? AND b.shift_day BETWEEN ? AND ? AND b.status <> 'void' AND NOT ${COMP}`;
   // The shifts from..to as times: from the shift start hour (India time) on From, to the same hour the day after To.
-  const startOf = (d: string) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10), bizOf(c).shift_start_hour) - 19_800_000;
+  const startOf = (d: string) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10), b.shift_start_hour) - 19_800_000;
   const fromMs = startOf(from);
   const toMs = startOf(to) + 86_400_000;
   const [byHour, coversByHour, byService, byStaff, mix, items, notSold] = await Promise.all([
@@ -115,8 +128,8 @@ reportRoutes.get(`${B}/reports/insights`, requireAction('reports.view'), async (
     all(db, `SELECT name, category, station FROM menu_items m WHERE m.business_id = ? AND m.active = 1 AND m.id NOT IN (
         SELECT l.item_id FROM bill_lines l JOIN bills b ON b.id = l.bill_id WHERE ${live} AND l.item_id IS NOT NULL) ORDER BY category, name`, bid, bid, from, to),
   ]);
-  return c.json({ from, to, byHour, coversByHour, byService, byStaff, mix, items, notSold });
-});
+  return { from, to, byHour, coversByHour, byService, byStaff, mix, items, notSold };
+}
 
 // The owner's morning check for one shift: the day's money, every exception, food sent to the kitchen that is not paid for,
 // orders left open, whether every bill-number series is unbroken, and whether the shift was closed.
