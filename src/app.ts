@@ -24,6 +24,7 @@ import { feeRoutes } from './routes/fees';
 import { directorRoutes } from './routes/directors';
 import { waInboxRoutes, waRoutes } from './routes/wa';
 import { posRoutes } from './routes/pos';
+import { proofRoutes } from './routes/proof';
 
 export const app = new Hono<AppEnv>().basePath('/api');
 
@@ -37,7 +38,9 @@ app.use('*', async (c, next) => {
     const type = (c.req.header('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
     // Bill photos on cash book expenses (28 Nov 2026) are the same kind of raw upload.
     const upload = c.req.method === 'POST' && (/^\/api\/businesses\/[^/]+\/uploads$/.test(c.req.path)
-      || /^\/api\/businesses\/[^/]+\/cashbooks\/[^/]+\/entries\/[^/]+\/bills$/.test(c.req.path));
+      || /^\/api\/businesses\/[^/]+\/cashbooks\/[^/]+\/entries\/[^/]+\/bills$/.test(c.req.path)
+      // Payment proof screenshots (30 Nov 2026).
+      || /^\/api\/businesses\/[^/]+\/proof\/uploads$/.test(c.req.path));
     // The WhatsApp listener sends its file as a multipart form; it is a program, never a browser, and needs the secret header.
     const waFile = c.req.method === 'POST' && c.req.path === '/api/wa/ingest' && type === 'multipart/form-data';
     if (type !== 'application/json' && !waFile && !(upload && ['image/jpeg', 'image/png', 'application/pdf'].includes(type))) {
@@ -104,6 +107,7 @@ app.route('/', feeRoutes);
 app.route('/', directorRoutes);
 app.route('/', waInboxRoutes);
 app.route('/', posRoutes);
+app.route('/', proofRoutes);
 
 app.notFound((c) => c.json({ error: 'Not found.' }, 404));
 

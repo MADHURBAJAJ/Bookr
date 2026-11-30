@@ -19,7 +19,7 @@ export const memberRoutes = new Hono<AppEnv>();
 memberRoutes.get('/businesses/:businessId/members', requireRole('members.manage'), async (c) => {
   const bid = c.get('businessId');
   const members = await all(c.env.DB, `
-    SELECT u.id, u.name, ${signInSql('u')} AS email, u.phone, m.role, u.last_active_at AS lastActiveAt,
+    SELECT u.id, u.name, ${signInSql('u')} AS email, u.phone, m.role, m.pos_name AS posName, u.last_active_at AS lastActiveAt,
       EXISTS (SELECT 1 FROM memberships x WHERE x.user_id = u.id AND x.role = 'owner') AS ownerAnywhere
     FROM memberships m JOIN users u ON u.id = m.user_id
     WHERE m.business_id = ?
@@ -147,6 +147,28 @@ memberRoutes.post('/businesses/:businessId/members/:userId/reset', requireRole('
   ]);
   const who = await one<{ phone: string | null }>(db, 'SELECT phone FROM users WHERE id = ?', userId);
   return c.json({ expiresAt, phone: who?.phone ?? null, link: `${new URL(c.req.url).origin}/#/reset/${token}` }, 201);
+});
+
+// A login's name in the POS (30 Nov 2026, payment proof app): receipts the POS issues for a Djubo advance taken by that
+// name (e.g. "Varun") are that person's own proof list. Empty clears it.
+memberRoutes.patch('/businesses/:businessId/members/:userId/pos-name', requireRole('members.manage'), async (c) => {
+  const userId = c.req.param('userId');
+  if (!isUuid(userId)) fail(404, 'Person not found.');
+  const db = c.env.DB;
+  const bid = c.get('businessId');
+  const data = await body(c);
+  const posName = (text(data, 'posName', 'POS name', { optional: true, max: 60 }) ?? '').trim() || null;
+  const m = await one<{ pos_name: string | null }>(db, 'SELECT pos_name FROM memberships WHERE business_id = ? AND user_id = ?', bid, userId);
+  if (!m) fail(404, 'Person not found.');
+  if (posName && await one(db, 'SELECT 1 AS x FROM memberships WHERE business_id = ? AND user_id <> ? AND lower(trim(pos_name)) = lower(?)', bid, userId, posName)) {
+    fail(409, 'Another login already has this POS name.');
+  }
+  await db.batch([
+    stmt(db, 'UPDATE memberships SET pos_name = ? WHERE business_id = ? AND user_id = ?', posName, bid, userId),
+    stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, 'member.pos_name', 'memberships', ?, ?, ?, ?)`,
+      bid, c.get('user').id, userId, JSON.stringify({ posName: m.pos_name }), JSON.stringify({ posName }), now()),
+  ]);
+  return c.json({ ok: true, posName });
 });
 
 // Fix a person's name or change their mobile number (21 Nov 2026). Someone who joined by phone signs in with the new

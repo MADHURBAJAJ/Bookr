@@ -23,6 +23,8 @@ describe('role matrix (matches the Users and roles design)', () => {
     ['business.view', true, true, true, true],
     ['wa.review', true, true, false, false],
     ['pos.link', true, false, false, false],
+    ['proof.add', true, true, true, false],
+    ['proof.review', true, true, false, false],
   ];
   it.each(table)('%s', (action, ...expected) => {
     expect(ROLES.map((r) => can(r, action))).toEqual(expected);

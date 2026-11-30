@@ -960,3 +960,13 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 .cb-rej { text-decoration: line-through; color: var(--muted); }
 .cb-mark { display: block; font-size: 12px; color: var(--muted); }
 .cb-mark.warn { color: #854F0B; }
+/* Payment proof (30 Nov 2026): tick rows, grey credit/room lines, the total and add buttons kept at the foot. */
+.pf-i { display: block; cursor: pointer; }
+.pf-i.on { border-color: var(--teal); box-shadow: 0 0 0 1px var(--teal) inset; }
+.pf-i input { width: 20px; height: 20px; }
+.pf-owe { color: var(--muted); opacity: .75; }
+.pf-bar { position: sticky; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 10px 12px; margin: 8px -4px 0; background: var(--card);
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 -4px 14px rgba(0,0,0,.08); }
+.pf-bar > div { margin-right: auto; }
+.pf-top .seg { display: flex; }
+.pf-top .seg button { flex: 1; padding: 8px 10px; font-size: 13px; }

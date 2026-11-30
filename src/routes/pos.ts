@@ -103,10 +103,10 @@ async function file(db: DB, bid: string, id: string, kind: string, body: Obj): P
         int(bill, 'cgstPaise'), int(bill, 'sgstPaise'), int(bill, 'roundOffPaise'), total, JSON.stringify(together), settleDiscount,
         str(body, 'discountAtPaymentReason', true), tips.reduce((a, b) => a + b, 0)),
       ...lines.map(({ p, mode, amount, account }) => stmt(db, `INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise,
-          payment_total_paise, account_id, pay_account, card_approval, card_last4, debtor_name, comp_guest, comp_reason, paid_at, shift_day)
-        VALUES (?, ?, ?, ?, ?, 'bill', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          payment_total_paise, account_id, pay_account, card_approval, card_last4, debtor_name, debtor_phone, comp_guest, comp_reason, paid_at, shift_day)
+        VALUES (?, ?, ?, ?, ?, 'bill', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         newId(), bid, id, billId, str(p, 'paymentId'), mode, amount, int(p, 'paymentTotalPaise', true) ?? amount, account, str(p, 'payAccountName', true),
-        str(p, 'cardApproval', true), str(p, 'cardLast4', true), str(p, 'debtorName', true), str(p, 'compGuest', true), str(p, 'compReason', true), settledAt, day)),
+        str(p, 'cardApproval', true), str(p, 'cardLast4', true), str(p, 'debtorName', true), phoneOf(str(p, 'debtorPhone', true)), str(p, 'compGuest', true), str(p, 'compReason', true), settledAt, day)),
     ];
   }
   if (kind === 'receipt') {
@@ -129,10 +129,13 @@ async function file(db: DB, bid: string, id: string, kind: string, body: Obj): P
       if (!['cash', 'upi', 'card'].includes(mode)) throw new Bad('A receipt is paid by cash, UPI or card.');
       const amount = int(p, 'amountPaise')!;
       if (amount <= 0) throw new Bad('A payment amount is not above zero.');
+      // 30 Nov 2026: the guest's phone (on the payment or the account), and a receipt the POS issued by itself for a
+      // Djubo advance (source "djubo", takenBy the booking person) for the proof app.
       out.push(stmt(db, `INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise, payment_total_paise, account_id,
-          pay_account, card_approval, card_last4, debtor_name, paid_at, shift_day) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          pay_account, card_approval, card_last4, debtor_name, debtor_phone, source, taken_by, paid_at, shift_day) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         newId(), bid, id, str(p, 'paymentId'), k, mode, amount, amount, await bookrAccount(db, bid, str(p, 'bookrAccountId', true)), str(p, 'payAccountName', true),
-        str(p, 'cardApproval', true), str(p, 'cardLast4', true), str(acc, 'name'), at, shiftDayOf(at)));
+        str(p, 'cardApproval', true), str(p, 'cardLast4', true), str(acc, 'name'), phoneOf(str(p, 'debtorPhone', true) ?? str(acc, 'phone', true)),
+        str(body, 'source', true), str(body, 'takenBy', true), at, shiftDayOf(at)));
     }
     return out;
   }
@@ -197,6 +200,12 @@ async function file(db: DB, bid: string, id: string, kind: string, body: Obj): P
 
 // POST /api/pos/messages  Authorization: Bearer <key>  { businessId, messages: [{ id, kind, body }] } (up to 50)
 // Answers each message: stored, duplicate (already here) or rejected (with why). The POS stops resending all three.
+/** A phone number as digits only (the last 10 for an Indian mobile with +91 or 0 in front), or null. */
+export const phoneOf = (v: string | null | undefined) => {
+  const d = (v ?? '').replace(/\D/g, '');
+  return d.length >= 10 ? d.slice(-10) : d.length >= 6 ? d : null;
+};
+
 posRoutes.post('/pos/messages', async (c) => {
   const auth = c.req.header('Authorization') ?? '';
   const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';

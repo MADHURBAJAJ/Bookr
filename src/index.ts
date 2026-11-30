@@ -2,6 +2,7 @@ import { app } from './app';
 import { receiveMail } from './mail';
 import { runReadQueue } from './routes/ocr';
 import { runWaQueue } from './waRead';
+import { runProofQueue } from './proof';
 import { runChecks } from './waChecks';
 import type { Env } from './types';
 
@@ -21,5 +22,7 @@ export default {
     ctx.waitUntil(runWaQueue(env).catch((e) => console.error('wa queue', e)));
     // WhatsApp payment checks (29 Nov 2026): tick and ask in groups switched on.
     ctx.waitUntil(runChecks(env).catch((e) => console.error('wa checks', e)));
+    // Payment proof screenshots (30 Nov 2026) waiting to be read.
+    ctx.waitUntil(runProofQueue(env).catch((e) => console.error('proof queue', e)));
   },
 };

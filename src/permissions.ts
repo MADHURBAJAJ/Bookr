@@ -48,6 +48,10 @@ export const PERMISSIONS = {
   'wa.post': OWNER,
   // The restaurant POS (approved 14 Nov 2026): connecting one is Owner work; its bills are seen with sales.view.
   'pos.link': OWNER,
+  // Payment proof app (approved 30 Nov 2026): staff add screenshots against the bills and receipts they tick; the
+  // Owner or Accountant closes what needs a person.
+  'proof.add': PREPARERS,
+  'proof.review': BOOKS,
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Action = keyof typeof PERMISSIONS;

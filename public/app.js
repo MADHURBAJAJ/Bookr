@@ -254,6 +254,8 @@ const NAV = [
   { key: 'whatsapp', label: 'WhatsApp', needs: 'wa.review', group: 'Daily work', when: (b) => !b.cashBooks },
   // Payment checks (approved 29 Nov 2026): what Bookr ticked and asked in the Guest payment group, for the accountant.
   { key: 'paychecks', label: 'Payment checks', needs: 'wa.review', group: 'Daily work', when: (b) => !b.cashBooks },
+  // Payment proof (approved 30 Nov 2026): staff tick the UPI bills and receipts one payment covers and add its screenshot.
+  { key: 'proof', label: 'Payment proof', needs: 'proof.add', group: 'Daily work', when: (b) => !b.cashBooks },
   // Restaurant POS (approved 14 Nov 2026): its bills, receipts and shift closes, and Connect POS.
   { key: 'pos', label: 'POS', needs: 'sales.view', group: 'Daily work', when: (b) => !b.cashBooks },
   { key: 'reports', label: 'Reports', needs: 'reports.view', group: 'Books', screens: ['reports', 'funds', 'pending', 'statement', 'bills'] },
@@ -10793,6 +10795,121 @@ async function whatsappView(biz, query) {
  * small differences already ticked, and bills paid together. Done closes a check; nothing is booked from this page.
  */
 const pcOpen = new Set();
+// ---- Payment proof (approved 30 Nov 2026, mock "Payment proof: every case"). Staff see this shift's UPI bills and UPI
+// receipts still without proof, latest first; search (name, phone, room, bill or receipt no.) turns the list guest-wise
+// and also finds the last 7 days. Tick what one payment covers, the total shows, then Camera or Upload. Bookr reads it in
+// the background: the same or within ₹50 is done; more asks why. Credit and room bills are shown grey, never ticked.
+const proofState = { tab: 'waiting', q: '', ticks: new Map(), timer: null };
+const PROOF_REASONS = {
+  more: [['tip', 'Tip'], ['other_receipt', 'Also pays something else'], ['wrong', 'Wrong screenshot']],
+  less: [['discount', 'Discount'], ['part_cash', 'Part paid in cash'], ['wrong', 'Wrong screenshot']],
+  none: [['wrong', 'Wrong screenshot']],
+};
+const PROOF_REASON_LABEL = { tip: 'Tip', other_receipt: 'Also pays something else (receipt in POS)', discount: 'Discount', part_cash: 'Part paid in cash', wrong: 'Wrong screenshot' };
+async function proofView(biz) {
+  const st = proofState;
+  clearTimeout(st.timer);
+  const base = `/businesses/${biz.id}/proof`;
+  const [d, found] = await Promise.all([api('GET', base), st.q.trim().length >= 2 ? api('GET', `${base}/search?q=${encodeURIComponent(st.q.trim())}`) : null]);
+  const R = (p) => `₹${rs(p)}`;
+  const tkey = (i) => `${i.kind === 'bill' ? 'b' : 'r'}:${i.key}`;
+  // Ticks stay only for what is still in the list.
+  const listed = new Map([...d.waiting, ...(found?.groups ?? []).flatMap((g) => g.items)].map((i) => [tkey(i), i]));
+  for (const k of [...st.ticks.keys()]) if (!listed.has(k)) st.ticks.delete(k);
+  const total = [...st.ticks.values()].reduce((a, i) => a + i.amountPaise, 0);
+  const shiftTag = (i) => (i.shiftDay !== d.shiftDay ? html`<span class="chip wait">${dayLabel(i.shiftDay)} shift</span>` : '');
+  const itemRow = (i) => html`<label class="pc-t pf-i${st.ticks.has(tkey(i)) ? ' on' : ''}">
+    <div class="r1"><input type="checkbox" data-pftick="${tkey(i)}" ${st.ticks.has(tkey(i)) ? 'checked' : ''}>
+      <span class="mono">${i.no ?? 'Receipt'}</span>${shiftTag(i)}<span class="sp"><strong>${R(i.amountPaise)}</strong></span></div>
+    <div class="r2">${[i.kind === 'receipt' ? 'Receipt' : 'UPI', i.label, i.phone, timeOf(i.at)].filter(Boolean).join(' · ')}</div></label>`;
+  const items = (u) => u.items.map((i) => `${i.no ?? 'Receipt'}${i.label ? ` ${i.label}` : ''} ${R(i.amountPaise)}`).join(' + ');
+  const photo = (u) => html`<a class="btn plain wa-b" href="/api${base}/uploads/${u.id}/file" target="_blank" rel="noopener">See screenshot</a>`;
+  const upTile = (u, body) => html`<div class="pc-t" data-pfu="${u.id}"><div class="r1">${body.chips}<span class="sp">${photo(u)}</span></div>
+    <div class="r2">${items(u)} · ticked ${R(u.tickedPaise)}${u.amountPaise != null ? ` · read ${R(u.amountPaise)}` : ''} · ${u.by ?? ''} ${timeOf(u.at)}</div>
+    ${u.note ? html`<div class="r2">${u.note}</div>` : ''}${body.more ?? ''}<div class="form-msg"></div></div>`;
+  const needTile = (u) => {
+    const dir = u.diffPaise == null ? 'none' : u.diffPaise > 0 ? 'more' : 'less';
+    const chip = u.status === 'explained' ? html`<span class="chip info">${PROOF_REASON_LABEL[u.reason] ?? u.reason}</span>`
+      : dir === 'none' ? html`<span class="chip bad">Check</span>` : html`<span class="chip ${dir === 'more' ? 'wait' : 'bad'}">Paid ${R(Math.abs(u.diffPaise))} ${dir}</span>`;
+    const btns = u.status === 'needs' ? PROOF_REASONS[dir].map(([k, t]) => html`<button type="button" class="btn plain wa-b" data-pfwhy="${u.id}" data-why="${k}">${t}</button>`) : [];
+    const close = d.me.reviewer ? html`<button type="button" class="btn wa-b" data-pfclose="${u.id}">Close</button>` : '';
+    return upTile(u, { chips: chip, more: html`<div class="more">${btns}${close}</div>` });
+  };
+  const doneChip = (u) => (u.status === 'matched' ? html`<span class="chip ok">Matched</span>`
+    : u.status === 'roundoff' ? html`<span class="chip ok">Round-off ${u.diffPaise > 0 ? '+' : '−'}${R(Math.abs(u.diffPaise))}</span>`
+      : u.status === 'closed' ? html`<span class="chip ok">Closed${u.closedBy ? ` · ${u.closedBy}` : ''}</span>`
+        : html`<span class="chip info">${PROOF_REASON_LABEL[u.reason] ?? 'Explained'}</span>`);
+  const tabs = [['waiting', 'Waiting', d.waiting.length + d.reading.length], ['needs', 'Needs you', d.needs.length], ['done', 'Done', d.done.length]];
+  let body;
+  if (found) {
+    body = found.groups.length ? found.groups.map((g) => html`<div class="pc-h">${g.name}${g.phone ? html` <span class="tiny">${g.phone}</span>` : ''}</div>
+      ${g.items.length ? g.items.map(itemRow) : html`<div class="tiny">Nothing to add proof for.</div>`}
+      ${g.owe.map((o) => html`<div class="pc-ln pf-owe"><span class="mono">${o.billNo}</span><span>${o.mode === 'room' ? 'Room' : 'Credit'} · ${dayLabel(o.shiftDay)}</span><span class="a">${R(o.amountPaise)}</span></div>`)}
+      ${g.owe.length ? html`<div class="tiny">Grey: on credit or room, no proof. Its payment comes on a POS receipt.</div>` : ''}`)
+      : html`<div class="tiny" style="padding:12px 0">Nothing found in the last 7 days. Money that is not in the list needs a receipt in the POS first.</div>`;
+  } else if (st.tab === 'waiting') {
+    body = html`${d.waiting.length ? d.waiting.map(itemRow) : html`<div class="tiny" style="padding:12px 0">Nothing waiting this shift.</div>`}
+      ${d.reading.length ? html`<div class="pc-h">Reading <span class="chip">${d.reading.length}</span></div>${d.reading.map((u) => upTile(u, { chips: html`<span class="chip mute">Reading…</span>` }))}` : ''}`;
+  } else if (st.tab === 'needs') {
+    body = d.needs.length ? d.needs.map(needTile) : html`<div class="tiny" style="padding:12px 0">Nothing needs you.</div>`;
+  } else {
+    body = d.done.length ? d.done.map((u) => upTile(u, { chips: doneChip(u) })) : html`<div class="tiny" style="padding:12px 0">Nothing done yet this shift.</div>`;
+  }
+  render(shell(biz, 'proof', 'Payment proof', d.me.posName ? `Your receipts from the POS (${d.me.posName}).` : `${dayLabel(d.shiftDay)} shift. Tick what one payment is for, then add its screenshot. Cash needs no proof.`, html`
+    <section class="card pf-top" style="gap:8px">
+      <input type="search" id="pfq" placeholder="Name, phone, room, bill or receipt no." value="${st.q}" autocomplete="off">
+      ${found ? '' : html`<div class="seg" role="tablist">${tabs.map(([k, t, n]) => html`<button type="button" role="tab" class="${st.tab === k ? 'on' : ''}" data-pftab="${k}">${t}${n ? ` ${n}` : ''}</button>`)}</div>`}
+    </section>
+    <div id="pfmsg"></div>
+    ${body}
+    ${st.ticks.size ? html`<div class="pf-bar"><div><strong>${R(total)}</strong> <span class="tiny">${st.ticks.size} ticked</span></div>
+      <button type="button" class="btn" data-pfadd="camera">📷 Camera</button><button type="button" class="btn plain" data-pfadd="upload">⬆ Upload</button></div>` : ''}
+  `));
+  const again = () => { if (location.hash.endsWith('/proof')) proofView(biz).catch((e) => showError(document.getElementById('pfmsg'), e)); };
+  const q = document.getElementById('pfq');
+  let typing;
+  q.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(() => { st.q = q.value; again(); }, 350); });
+  if (st.q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+  app.querySelectorAll('[data-pftab]').forEach((b) => b.addEventListener('click', () => { st.tab = b.dataset.pftab; again(); }));
+  app.querySelectorAll('[data-pftick]').forEach((b) => b.addEventListener('change', () => {
+    const k = b.dataset.pftick;
+    if (b.checked) st.ticks.set(k, listed.get(k)); else st.ticks.delete(k);
+    again();
+  }));
+  app.querySelectorAll('[data-pfadd]').forEach((b) => b.addEventListener('click', () => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = b.dataset.pfadd === 'camera' ? 'image/*' : 'image/*,application/pdf';
+    if (b.dataset.pfadd === 'camera') inp.capture = 'environment';
+    inp.addEventListener('change', async () => {
+      const f = inp.files?.[0];
+      if (!f) return;
+      const msg = document.getElementById('pfmsg');
+      app.querySelectorAll('[data-pfadd]').forEach((x) => { x.disabled = true; });
+      try {
+        await apiUpload(`${base}/uploads?items=${encodeURIComponent([...st.ticks.keys()].join(','))}&how=${b.dataset.pfadd}`, await shrinkPhoto(f));
+        st.ticks.clear(); st.q = '';
+        again();
+      } catch (err) { showError(msg, err); app.querySelectorAll('[data-pfadd]').forEach((x) => { x.disabled = false; }); }
+    });
+    inp.click();
+  }));
+  app.querySelectorAll('[data-pfwhy]').forEach((b) => b.addEventListener('click', async () => {
+    const why = b.dataset.why;
+    if (why === 'other_receipt' && !confirm('Take a receipt in the POS for the rest of the money. Done?')) return;
+    if (why === 'wrong' && !confirm('Remove this screenshot? What it was ticked for goes back to Waiting.')) return;
+    try { await api('POST', `${base}/uploads/${b.dataset.pfwhy}/reason`, { reason: why }); again(); }
+    catch (err) { showError(b.closest('.pc-t').querySelector('.form-msg'), err); }
+  }));
+  app.querySelectorAll('[data-pfclose]').forEach((b) => b.addEventListener('click', async () => {
+    const note = prompt('Note (optional)') ?? null;
+    try { await api('POST', `${base}/uploads/${b.dataset.pfclose}/close`, note ? { note } : {}); again(); }
+    catch (err) { showError(b.closest('.pc-t').querySelector('.form-msg'), err); }
+  }));
+  // While a screenshot is being read, look again in a few seconds (only while this page is open and not being typed in).
+  if (d.reading.length && !st.ticks.size) st.timer = setTimeout(() => { if (document.activeElement !== q) again(); }, 6000);
+}
+
 async function payChecksView(biz, dayArg) {
   const nowShift = new Date(Date.now() + IST_MS - 8 * 3600e3).toISOString().slice(0, 10);
   const day = dayArg ?? nowShift;
@@ -13205,6 +13322,7 @@ async function routeInner() {
       if (screen === 'paychecks') return biz.actions.includes('wa.review') && !biz.cashBooks ? payChecksView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'wagroups') return biz.actions.includes('wa.review') ? waGroupsView(biz) : go(home(biz));
       if (screen === 'pos') return posView(biz, query);
+      if (screen === 'proof') return biz.actions.includes('proof.add') && !biz.cashBooks ? proofView(biz) : go(home(biz));
       if (item?.phase) return laterView(biz, screen);
       if (!biz.actions.includes('reports.view')) return go(home(biz));
       return dashboardView(biz);
