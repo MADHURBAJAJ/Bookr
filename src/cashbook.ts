@@ -329,10 +329,10 @@ export async function bookReport(db: DB, businessId: string, book: Book, from: s
   const [opening, days, lines, out, inc] = await Promise.all([
     start <= book.openingDate ? Promise.resolve(book.openingBalancePaise) : inHandThrough(db, book, addDay(start, -1)),
     bookDays(db, book, start, through),
-    all<{ id: string; day: string; kind: EntryKind; amountPaise: number; narration: string | null; headName: string | null; partyName: string | null;
+    all<{ id: string; day: string; kind: EntryKind; amountPaise: number; narration: string | null; headId: string | null; headName: string | null; partyName: string | null;
       reviewStatus: 'approved' | 'rejected' | null; feeReceipts: number | null; feeFirst: string | null; feeLast: string | null; enteredByName: string | null;
       forBranchName: string | null; forCommon: number | null; bills: number; cashDiff: 'short' | 'extra' | null; headChange: string | null; lastEdit: string | null }>(db,
-      `SELECT e.id, e.day, e.kind, e.amount_paise AS amountPaise, e.narration, h.name AS headName, p.name AS partyName, e.review_status AS reviewStatus,
+      `SELECT e.id, e.day, e.kind, e.amount_paise AS amountPaise, e.narration, e.head_id AS headId, h.name AS headName, p.name AS partyName, e.review_status AS reviewStatus,
         e.fee_receipts AS feeReceipts, e.fee_first AS feeFirst, e.fee_last AS feeLast, u.name AS enteredByName,
         CASE WHEN e.kind = 'expense' THEN coalesce(fb.name, ?) END AS forBranchName,
         CASE WHEN e.kind = 'expense' THEN coalesce(fb.is_common, 0) END AS forCommon,
@@ -354,7 +354,7 @@ export async function bookReport(db: DB, businessId: string, book: Book, from: s
   let headsChanged = 0;
   const out2 = days.map((d) => {
     const ls = lines.filter((l) => l.day === d.day).map((l) => ({
-      kind: l.kind, amountPaise: l.amountPaise, narration: l.narration, headName: l.headName, reviewStatus: l.reviewStatus,
+      id: l.id, kind: l.kind, amountPaise: l.amountPaise, narration: l.narration, headId: l.headId, headName: l.headName, reviewStatus: l.reviewStatus,
       feeReceipts: l.feeReceipts, feeFirst: l.feeFirst, feeLast: l.feeLast, enteredByName: l.enteredByName, forBranchName: l.forBranchName, forCommon: !!l.forCommon, bills: l.bills,
       other: l.kind === 'handover_out' ? toName.get(l.id) ?? l.partyName : l.kind === 'handover_in' ? fromName.get(l.id) ?? null : null,
       cashDiff: l.cashDiff, headChange: fromJson<{ from: string | null; to: string | null; byName: string | null; at: number }>(l.headChange),

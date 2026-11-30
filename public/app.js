@@ -12535,6 +12535,7 @@ async function cbReportView(biz, query) {
     : l.kind === 'handover_out' ? `Handed over to ${l.other ?? '—'}${l.narration ? ` · ${l.narration}` : ''}`
       : l.kind === 'handover_in' ? `Received from ${l.other ?? '—'}` : l.narration || l.headName || '—');
   const IN = ['fee', 'other_in', 'handover_in'];
+  const canHead = !cashier && biz.actions.includes('rows.approve');
   const bookPage = (x) => html`<section class="rp-page">
       ${x.headsChanged ? html`<div class="cb-mark warn" style="margin-bottom:6px">${x.headsChanged} head${x.headsChanged === 1 ? '' : 's'} changed after approval in these days</div>` : ''}
       <div class="rp-top"><div><div class="rp-h">${who(x)}</div><div class="rp-mute">${r.business} · ${period}${x.book.openingDate > r.from ? ` · book starts ${shortDay(x.book.openingDate)}` : ''}</div></div>
@@ -12544,7 +12545,10 @@ async function cbReportView(biz, query) {
         ${x.days.map((d) => html`<tr class="rp-day"><th>${cbDayName(d.day)}</th><th>Head</th><th>In</th><th>Out</th></tr>
           <tr><td class="rp-mute">Opening</td><td></td><td colspan="2" class="${neg(d.openingPaise)}">${rs(d.openingPaise)}</td></tr>
           ${d.lines.map((l) => { const rej = l.reviewStatus === 'rejected'; const amt = (v) => (rej ? html`<s class="rp-mute">${rs(v)}</s>` : rs(v));
-            return html`<tr><td>${what(l)}${cashChip(l)}${forChip(l, x)}${chip(l)}${marks(l)}</td><td class="${l.headName ? '' : 'rp-mute'}">${l.kind === 'fee' || l.kind.startsWith('handover') || rej ? '' : l.headName ?? 'no head'}</td>
+            const head = l.kind === 'fee' || l.kind.startsWith('handover') || rej ? '' : l.headName ?? 'no head';
+            // The head chip (30 Nov 2026): the Owner or Accountant changes a head set already, here as on the day page.
+            return html`<tr><td>${what(l)}${cashChip(l)}${forChip(l, x)}${chip(l)}${marks(l)}</td><td class="${l.headName ? '' : 'rp-mute'}">${canHead && head && l.headId
+              ? html`<button type="button" class="chip info cb-chipbtn" data-rphead="${l.id}" data-head="${l.headId}" data-type="${l.kind === 'expense' ? 'expense' : 'income'}" title="Change the head">${head} ▾</button>` : head}</td>
             <td>${IN.includes(l.kind) ? amt(l.amountPaise) : ''}</td><td>${IN.includes(l.kind) ? '' : amt(l.amountPaise)}</td></tr>`; })}
           ${d.feeAdjPaise ? html`<tr><td>Fee sheet difference</td><td></td><td>${d.feeAdjPaise > 0 ? rs(d.feeAdjPaise) : ''}</td><td>${d.feeAdjPaise < 0 ? rs(-d.feeAdjPaise) : ''}</td></tr>` : ''}
           ${!d.lines.length && !d.feeAdjPaise ? html`<tr><td class="rp-mute" colspan="4">Nothing written</td></tr>` : ''}
@@ -12596,6 +12600,23 @@ async function cbReportView(biz, query) {
     if (f.to.value < f.from.value) { document.getElementById('rp-msg').textContent = 'The last day must be on or after the first day.'; return; }
     go(href({ p: 'pick', from: f.from.value, to: f.to.value }));
   });
+  let heads = null;
+  app.querySelectorAll('[data-rphead]').forEach((x) => x.addEventListener('click', async () => {
+    if (x.nextElementSibling?.matches('select')) return;
+    try { heads ??= (await api('GET', `/businesses/${biz.id}/heads`)).heads; } catch (err) { alert(err.message); return; }
+    const sel = document.createElement('select');
+    sel.className = 'compact';
+    sel.setAttribute('aria-label', 'Head');
+    sel.innerHTML = html`<option value="">Pick a head…</option>${heads.filter((h) => h.type === x.dataset.type).map((h) => html`<option value="${h.id}" ${h.id === x.dataset.head ? 'selected' : ''}>${h.name}</option>`)}`.__html;
+    x.after(sel);
+    sel.focus();
+    sel.addEventListener('change', async () => {
+      if (!sel.value || sel.value === x.dataset.head) return;
+      sel.disabled = true;
+      try { await api('PUT', `/businesses/${biz.id}/cashbook-lines/${x.dataset.rphead}/head`, { headId: sel.value }); await cbReportView(biz, query); }
+      catch (err) { alert(err.message); sel.disabled = false; }
+    });
+  }));
   pdfWire(() => cbReportDoc(r, period), () => pdfName(`Cash book ${r.all ? 'all cashiers' : r.reports[0]?.book.name ?? ''} ${from}${from === to ? '' : ` to ${to}`}`));
 }
 

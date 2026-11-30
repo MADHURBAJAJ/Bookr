@@ -38,7 +38,7 @@ describe('cash book report', () => {
     expect(r.days.map((d: { day: string }) => d.day)).toEqual(['2026-11-11', '2026-11-12', '2026-11-13']);
     expect(r.days[0]).toMatchObject({ openingPaise: 1000000, shouldPaise: 1000000 + 500000 - 30000 + 70000 });
     expect(r.days[0].lines.find((l: { kind: string }) => l.kind === 'expense')).toMatchObject({ reviewStatus: 'approved', narration: 'Chalk',
-      headChange: { from: ex[0].name, to: ex[1].name, byName: expect.any(String) } });
+      id: e1, headId: ex[1].id, headChange: { from: ex[0].name, to: ex[1].name, byName: expect.any(String) } });
     expect(r.days[0].lines.find((l: { kind: string }) => l.kind === 'fee')).toMatchObject({ amountPaise: 500000, feeReceipts: 4 });
     expect(r.days[1].lines[0]).toMatchObject({ kind: 'handover_out', other: 'Cashier South' });
     expect(r.days[1].lines[1]).toMatchObject({ narration: 'Snacks', reviewStatus: 'rejected', headChange: null });
