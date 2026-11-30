@@ -549,7 +549,7 @@ function advanceTakeForm() {
       <label class="f">People<input class="in" inputmode="numeric" data-model="advPeople" value="${ui.advPeople ?? ''}"></label></div>`}
     <div class="grid2"><label class="f">Amount (₹)<input class="in" inputmode="decimal" data-model="advAmt" value="${ui.advAmt ?? ''}"></label>
       <div class="f">Paid by<div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.advMode ?? 'cash') === k}" data-act="pick" data-k="advMode" data-id="${k}">${t}</button>`)}</div></div></div>
-    ${ui.advMode === 'upi' ? html`<div class="f">QR paid into<div class="chips">${accs.map((a) => html`<button type="button" class="chip" aria-pressed="${ui.advAcc === a.id}" data-act="pick" data-k="advAcc" data-id="${a.id}">${a.name}</button>`)}</div></div>` : ''}
+    ${ui.advMode === 'upi' ? html`${upiSet('advAcc', null)}<div class="f">QR paid into<div class="chips">${accs.map((a) => html`<button type="button" class="chip" aria-pressed="${ui.advAcc === a.id}" data-act="pick" data-k="advAcc" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('advAcc', null)}</div>` : ''}
     <div class="row"><button class="btn pri" type="submit" data-act="advTakeGo" data-submit>Take advance and print receipt</button><button class="btn" type="button" data-act="advFormNo">Cancel</button></div></form>`;
 }
 actions.partyAdv = () => { ui.advForm = {}; ui.advMode = 'cash'; Object.assign(ui, { advGName: undefined, advGPhone: undefined, advDay: undefined, advTime: undefined, advPeople: undefined, advAmt: undefined, advAcc: undefined }); ui.error = null; rerender(); };
@@ -1597,7 +1597,7 @@ async function settleScreen(billId) {
         ${errorBox()}
         ${!ui.pays.length && !ui.shares ? html`<div><p class="label">Paid in full · one tap settles</p><div class="quick">
           <button class="btn go" type="button" data-act="quick" data-m="cash"><span>Cash</span><span class="s">${rs(due)} exact</span></button>
-          ${cache.payAccounts.filter((a) => a.active).map((a) => html`<button class="btn pri" type="button" data-act="quick" data-m="upi" data-id="${a.id}"><span>UPI</span><span class="s">${a.name}</span></button>`)}</div></div>
+          ${cache.payAccounts.filter((a) => a.active).sort((a, b) => Number(b.id === upiFor(ui.bill.entityId)) - Number(a.id === upiFor(ui.bill.entityId))).map((a) => html`<button class="btn pri" type="button" data-act="quick" data-m="upi" data-id="${a.id}"><span>UPI</span><span class="s">${a.name}</span></button>`)}</div></div>
           <p class="divider">Or a different amount, card, room, credit, complimentary, part payments</p>` : ''}
         <div><p class="label">${ui.pays.length ? 'Next payment' : 'Payment by'}</p>
           <div class="chips">${modes.map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${m === k}" data-act="mode" data-m="${k}">${t}</button>`)}</div></div>
@@ -1605,7 +1605,7 @@ async function settleScreen(billId) {
           ${ui.shares ? html`<span class="badge open">Share ${Math.min(ui.pays.length + 1, ui.shares)} of ${ui.shares}</span>` : ''}</div>
         <form class="grid2">
           ${amountField ? html`<label class="f">${m === 'advance' ? 'Amount (₹)' : 'Amount the guest paid (₹)'}<input class="in" inputmode="decimal" data-model="amount" data-live value="${ui.amount ?? (left > 0 ? rupees(shareOf(due, left)) : '')}"></label>` : ''}
-          ${m === 'upi' ? html`<div class="f" style="grid-column:1/-1">QR paid into<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === a.id}" data-act="pick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div></div>` : ''}
+          ${m === 'upi' ? html`${upiSet('payAccountId', ui.bill.entityId)}<div class="f" style="grid-column:1/-1">QR paid into<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === a.id}" data-act="pick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', ui.bill.entityId)}</div>` : ''}
           ${m === 'card' ? html`<label class="f">Approval code (optional)<input class="in" data-model="cardApproval" value="${ui.cardApproval ?? ''}" maxlength="12" autocomplete="off"></label>
             <label class="f">Card last 4 (optional)<input class="in" inputmode="numeric" data-model="cardLast4" value="${ui.cardLast4 ?? ''}" maxlength="4" autocomplete="off"></label>` : ''}
           ${m === 'room' ? html`<div style="grid-column:1/-1">${stayPicker('pick', ui.debtorAccountId, (s) => s.accountId)}</div>` : ''}
@@ -1773,7 +1773,7 @@ async function doneScreen(billId) {
           ${can('bills.settle') && ['cash', 'upi', 'card'].includes(p.mode) && !ui.pc ? html` <button class="btn ghost" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}">Change</button>` : ''}</span><span>${rs(p.amountPaise)}</span></div>`)}</div>
         ${ui.pc ? html`<form class="msg warn" style="display:flex;flex-direction:column;gap:10px"><strong>Change how ${rs(bill.payments.find((p) => p.id === ui.pc.id).amountPaise)} was paid</strong>
           <div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.pc.mode === k}" data-act="pcMode" data-m="${k}">${t}</button>`)}</div>
-          ${ui.pc.mode === 'upi' ? html`<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.pc.payAccountId === a.id}" data-act="pcAcc" data-id="${a.id}">${a.name}</button>`)}</div>` : ''}
+          ${ui.pc.mode === 'upi' ? html`${upiSet('payAccountId', ui.done?.entityId, ui.pc)}<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.pc.payAccountId === a.id}" data-act="pcAcc" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', ui.done?.entityId, ui.pc)}` : ''}
           ${ui.pc.mode === 'card' ? html`<div class="grid2"><label class="f">Approval code (from the slip)<input class="in" data-model="pcAppr" maxlength="6" autocomplete="off"></label><label class="f">Card last 4<input class="in" inputmode="numeric" data-model="pcLast4" maxlength="4" autocomplete="off"></label></div>` : ''}
           <label class="f">Reason (required)<input class="in" data-model="pcWhy" value="${ui.pcWhy ?? ''}" placeholder="e.g. Guest paid by UPI, entered as cash"></label>
           <p class="small quiet">Only while this shift is open. A cashier needs a manager's PIN. It shows on the Daily check.</p>
@@ -1792,7 +1792,7 @@ async function doneScreen(billId) {
         <div class="f">Money goes back by<div class="chips">${onAcc.map((a) => html`<button type="button" class="chip" aria-pressed="${cn.mode === 'account' && cn.debtorAccountId === a.accountId}" data-act="cnAcc" data-id="${a.accountId}">Take off ${a.name} bill</button>`)}
           ${[...(allOnAcc ? [] : [['cash', 'Cash from the drawer'], ['upi', 'UPI'], ['card', 'Card machine reversal']]), ['none', 'Nothing (not paid in money)']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${cn.mode === k}" data-act="cnMode" data-m="${k}">${t}</button>`)}</div>
           ${onAcc.length ? html`<span class="small quiet">Goes back only to the ${onAcc.length > 1 ? 'rooms or accounts' : onAcc[0].kind === 'room' ? 'room' : 'account'} this bill was put on${allOnAcc ? '. Cash, UPI and card are hidden: it was not paid in money.' : '.'}</span>` : ''}</div>
-        ${cn.mode === 'upi' ? html`<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${cn.payAccountId === a.id}" data-act="cnPick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div>` : ''}
+        ${cn.mode === 'upi' ? html`${upiSet('payAccountId', ui.done?.entityId, cn)}<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${cn.payAccountId === a.id}" data-act="cnPick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', ui.done?.entityId, cn)}` : ''}
         <div class="row"><button class="btn danger" type="submit" data-act="cnGo" data-submit>Make credit note</button><button class="btn" type="button" data-act="cnNo">Cancel</button></div></form>` : ''}
     </section>
     <section class="panel" style="align-items:center"><p class="label" style="align-self:flex-start">Receipt</p>${receipt(bill, true)}</section></div>`));
@@ -1945,7 +1945,7 @@ function moneyForms() {
 /** Cash, UPI or card, and the amount. */
 const payFields = (amountKey = 'recvAmount') => html`<div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.recvMode ?? 'cash') === k}" data-act="pick" data-k="recvMode" data-id="${k}">${t}</button>`)}</div>
   <div class="grid2"><label class="f">Amount (₹)<input class="in" inputmode="decimal" data-model="${amountKey}" ${amountKey === 'nrAdv' ? 'data-live' : ''} value="${ui[amountKey] ?? ''}"></label>
-    ${ui.recvMode === 'upi' ? html`<div class="f">QR paid into<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === a.id}" data-act="pick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div></div>` : ''}
+    ${ui.recvMode === 'upi' ? html`${upiSet('payAccountId', null)}<div class="f">QR paid into<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === a.id}" data-act="pick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', null)}</div>` : ''}
     ${ui.recvMode === 'card' ? html`<label class="f">Approval code (optional)<input class="in" data-model="cardApproval" maxlength="12"></label><label class="f">Card last 4 (optional)<input class="in" inputmode="numeric" data-model="cardLast4" maxlength="4"></label>` : ''}</div>`;
 const payOf = (amountKey = 'recvAmount') => ({ mode: ui.recvMode ?? 'cash', amount: ui[amountKey] ?? '', payAccountId: ui.payAccountId, cardApproval: ui.cardApproval, cardLast4: ui.cardLast4 });
 
@@ -3390,7 +3390,7 @@ function advanceForm() {
       <label class="f">Check-in<input class="in" type="date" data-model="advIn" value="${ui.advIn ?? ''}"></label></div>`}
     <div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.recvMode ?? 'cash') === k}" data-act="pick" data-k="recvMode" data-id="${k}">${t}</button>`)}</div>
     <div class="grid2"><label class="f">Amount (₹)<input class="in" inputmode="decimal" data-model="recvAmount" value="${ui.recvAmount ?? ''}"></label>
-      ${ui.recvMode === 'upi' ? html`<div class="f">QR paid into<div class="chips">${cache.payAccounts.filter((x) => x.active).map((x) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === x.id}" data-act="pick" data-k="payAccountId" data-id="${x.id}">${x.name}</button>`)}</div></div>` : ''}
+      ${ui.recvMode === 'upi' ? html`${upiSet('payAccountId', null)}<div class="f">QR paid into<div class="chips">${cache.payAccounts.filter((x) => x.active).map((x) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === x.id}" data-act="pick" data-k="payAccountId" data-id="${x.id}">${x.name}</button>`)}</div>${upiPick('payAccountId', null)}</div>` : ''}
       ${ui.recvMode === 'card' ? html`<label class="f">Approval code (optional)<input class="in" data-model="cardApproval" maxlength="12"></label><label class="f">Card last 4 (optional)<input class="in" inputmode="numeric" data-model="cardLast4" maxlength="4"></label>` : ''}</div>
     <div class="row"><button class="btn pri" type="submit" data-act="advGo" data-submit>Take advance and print receipt</button><button class="btn" type="button" data-act="advNo">Cancel</button></div></form>`;
 }
@@ -3429,6 +3429,26 @@ actions.bkDeskSave = async () => {
   flash = { kind: 'ok', text: users.length ? `No receipt needed for: ${users.join(', ')} and OTA bookings. Everyone else's money in Djubo needs a POS receipt.` : 'Everyone\'s money in Djubo needs a POS receipt (OTA bookings excepted).' }; route();
 };
 /** The stay's tax invoice for room rent, with what was paid and the food bills paid on their own. */
+/**
+ * The UPI account picked by itself (owner, 30 Nov 2026): of a billing name, its only active account, else its default
+ * from Settings. Money with no bill (room receipts, advances) is in the main billing name, as the room invoice is.
+ */
+const mainEntityId = () => (cache.entities ?? []).find((e) => e.active)?.id ?? (cache.payAccounts ?? []).find((a) => a.entityMain)?.entityId ?? null;
+function upiFor(entityId) {
+  const accs = (cache.payAccounts ?? []).filter((a) => a.active);
+  if (accs.length === 1) return accs[0].id;
+  const ent = entityId ?? mainEntityId();
+  const mine = accs.filter((a) => a.entityId === ent);
+  return mine.length === 1 ? mine[0].id : mine.find((a) => a.isDefault)?.id ?? null;
+}
+/** The pick made before the chips are drawn (so the chip shows pressed). */
+const upiSet = (key, entityId, obj = ui) => { upiPick(key, entityId, obj); return ''; };
+/** Sets ui[key] to the picked account when nothing is picked yet; returns the hint shown under the chips. */
+function upiPick(key, entityId, obj = ui) {
+  if (!obj[key]) { const id = upiFor(entityId); if (id) { obj[key] = id; obj[key + 'Auto'] = id; } }
+  const a = (cache.payAccounts ?? []).find((x) => x.id === obj[key]);
+  return obj[key] && obj[key + 'Auto'] === obj[key] && a ? html`<span class="small quiet" style="font-weight:500">Picked: ${a.name}, the UPI account of ${a.entityName}. Tap another if the guest scanned a different QR.</span>` : '';
+}
 /** The top bar's search (30 Nov 2026): any part of a bill, receipt, room invoice or credit note number; Enter finds it. */
 const findBox = () => html`<form class="hfind" role="search"><input type="search" class="hfind-in" data-model="findQ" value="${ui.findQ ?? ''}" placeholder="Bill or receipt no."
   aria-label="Find a bill, receipt, invoice or credit note number" autocomplete="off" enterkeyhint="search"><button type="button" data-act="findGo" data-submit hidden>Find</button></form>`;
@@ -6232,9 +6252,13 @@ async function settingsScreen(tab = 'menu') {
         <div class="row"><button class="btn pri" type="submit" data-act="addEntity" data-submit>Save billing name</button>${ui.editEntity ? html`<button class="btn" type="button" data-act="editCancel">Cancel</button>` : ''}</div></form></section>
       ${catTaxSection()}`;
     if (tab === 'accounts') body = html`<section class="panel"><h2>UPI accounts</h2><p class="quiet small">Each QR's bank account belongs to one billing name. A bill paid into another name's account is asked about at the counter.</p>${errorBox()}
-      <div class="scroll"><table class="t"><thead><tr><th>Account</th><th>Belongs to</th><th>Bookr account id</th></tr></thead><tbody>
-        ${cache.payAccounts.map((a) => html`<tr><td>${a.name}${a.active ? '' : ' (not used)'}</td><td>${a.entityName}</td><td class="small">${a.bookrAccountId ?? ''}</td>
-          <td class="act">${iconBtn('acctEdit', a.id, 'edit', `Edit ${a.name}`)}</td></tr>`)}</tbody></table></div>
+      <p class="quiet small">The default of each billing name is picked by itself on its bills, receipts and advances; a name with one account in use needs none set.</p>
+      <div class="scroll"><table class="t"><thead><tr><th>Account</th><th>Belongs to</th><th>Default for this name</th><th>Bookr account id</th></tr></thead><tbody>
+        ${cache.payAccounts.map((a) => { const same = cache.payAccounts.filter((x) => x.active && x.entityId === a.entityId).length;
+          return html`<tr><td>${a.name}${a.active ? '' : ' (not used)'}</td><td>${a.entityName}</td>
+          <td>${!a.active ? '' : same === 1 ? html`<span class="small quiet">Only account: used by itself</span>` : a.isDefault ? html`<span class="status ok">Default</span>`
+            : html`<button class="btn sm" type="button" data-act="acctDefault" data-id="${a.id}">Make default</button>`}</td><td class="small">${a.bookrAccountId ?? ''}</td>
+          <td class="act">${iconBtn('acctEdit', a.id, 'edit', `Edit ${a.name}`)}</td></tr>`; })}</tbody></table></div>
       <form class="grid3"><h2 style="grid-column:1/-1">${ui.editAcct ? 'Edit account' : 'Add account'}</h2><label class="f">Account name<input class="in" data-model="aName" value="${ui.aName ?? ''}" ${ui.editAcct ? 'autofocus' : ''}></label>
         <label class="f">Belongs to<select class="in" data-model="aEntity"><option value="">Choose</option>${cache.entities.map((e) => html`<option value="${e.id}" ${ui.aEntity === e.id ? 'selected' : ''}>${e.name}</option>`)}</select></label>
         <label class="f">Bookr account id (optional)<input class="in" data-model="aBookr" value="${ui.aBookr ?? ''}"></label>
@@ -7239,6 +7263,7 @@ actions.addAccount = async () => {
   else await api('POST', B() + '/pay-accounts', body);
   route();
 };
+actions.acctDefault = async (d) => { await api('POST', `${B()}/pay-accounts/${d.id}/default`, {}); flash = { kind: 'ok', text: 'Default UPI account saved.' }; delete cache.payAccounts; route(); };
 actions.acctEdit = (d) => { const a = cache.payAccounts.find((x) => x.id === d.id); Object.assign(ui, { editAcct: a.id, aName: a.name, aEntity: a.entityId, aBookr: a.bookrAccountId ?? '', aActive: a.active ? 'yes' : 'no' }); rerender(); };
 actions.addStaff = async () => {
   const body = { name: ui.sName, role: ui.sRole ?? 'cashier', pin: ui.sPin, email: ui.sEmail, password: ui.sPassword };

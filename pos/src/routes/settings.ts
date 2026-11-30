@@ -335,8 +335,24 @@ settingsRoutes.put(`${B}/entities/:id`, requireAction('entities.edit'), async (c
 // ---------- UPI accounts (each belongs to a billing name)
 
 settingsRoutes.get(`${B}/pay-accounts`, requireAction('pos.view'), async (c) => {
-  return c.json({ accounts: await all(c.env.DB, `SELECT a.id, a.name, a.entity_id AS entityId, e.name AS entityName, a.bookr_account_id AS bookrAccountId, a.active
+  return c.json({ accounts: await all(c.env.DB, `SELECT a.id, a.name, a.entity_id AS entityId, e.name AS entityName, a.bookr_account_id AS bookrAccountId, a.active,
+      (e.default_pay_account_id = a.id) AS isDefault, e.is_default AS entityMain
     FROM pay_accounts a JOIN billing_entities e ON e.id = a.entity_id WHERE a.business_id = ? ORDER BY a.active DESC, a.name`, c.get('businessId')) });
+});
+
+// The billing name's default UPI account (30 Nov 2026): picked by itself on its bills, receipts and advances.
+settingsRoutes.post(`${B}/pay-accounts/:id/default`, requireAction('entities.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const id = c.req.param('id');
+  const a = await one<{ entity_id: string; active: number; name: string }>(c.env.DB, 'SELECT entity_id, active, name FROM pay_accounts WHERE id = ? AND business_id = ?', id, bid);
+  if (!a) fail(404, 'Account not found.');
+  if (!a.active) fail(400, 'Make the account active first.');
+  const before = await one(c.env.DB, 'SELECT default_pay_account_id FROM billing_entities WHERE id = ?', a.entity_id);
+  await c.env.DB.batch([
+    stmt(c.env.DB, 'UPDATE billing_entities SET default_pay_account_id = ? WHERE id = ? AND business_id = ?', id, a.entity_id, bid),
+    audit(c.env.DB, bid, c.get('staff').id, 'pay_account.default', 'billing_entities', a.entity_id, before, { default_pay_account_id: id }),
+  ]);
+  return c.json({ ok: true });
 });
 
 settingsRoutes.post(`${B}/pay-accounts`, requireAction('entities.edit'), async (c) => {
