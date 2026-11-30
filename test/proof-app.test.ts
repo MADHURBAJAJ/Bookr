@@ -172,8 +172,10 @@ describe('desk screenshots', () => {
     expect((await view()).json.waiting.map((i: any) => i.no)).toEqual(['C2', 'C1']);
 
     const b = await add(['b:pb-C1']);
-    const c = await add(['b:pb-C2']);
-    mocked.mockResolvedValueOnce({ data: reads('500', '555'), model: 'test' }).mockResolvedValueOnce({ data: reads('700', '555'), model: 'test' });
+    const c = await add(['b:pb-C2'], 'upload', png(9));
+    await sql`UPDATE proof_uploads SET created_at = created_at + 1 WHERE id = ${c.json.id}`;   // c is the later one, even within one millisecond
+    const byFile = async (_e: unknown, f: { bytes: Uint8Array }) => ({ data: f.bytes.at(-1) === 9 ? reads('700', '555') : reads('500', '555'), model: 'test' });
+    mocked.mockImplementationOnce(byFile as any).mockImplementationOnce(byFile as any);
     await runProofQueue(env2);
     const st = Object.fromEntries((await sql`SELECT id, status, read_note FROM proof_uploads`).map((x: any) => [x.id, x]));
     expect(st[b.json.id].status).toBe('matched');
