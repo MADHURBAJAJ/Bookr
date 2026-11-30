@@ -1101,12 +1101,16 @@ async function orderScreen(id) {
         <div class="row" style="margin-top:6px"><button class="btn pri" type="submit" data-act="remSave" data-submit>Done</button><button class="btn ghost" type="button" data-act="remNo">Cancel</button>
           ${l.remark ? html`<button class="btn ghost" type="button" data-act="remClear">Remove remark</button>` : ''}</div></form>` : ''}
       ${ui.asking === lineKey(l) ? (ui.approve?.key === lineKey(l)
-        ? html`<form class="msg warn approve" role="alert"><p style="margin-bottom:8px"><strong>A manager or owner approves</strong> cancelling one ${l.name} (${reasonsOf('kot_cancel').find((r) => r.id === ui.approve.reasonId)?.label ?? ''}).</p>
+        ? html`<form class="msg warn approve" role="alert"><p style="margin-bottom:8px"><strong>A manager or owner approves</strong> cancelling ${(ui.lessN ?? 1) > 1 ? `${ui.lessN} ×` : 'one'} ${l.name} (${reasonsOf('kot_cancel').find((r) => r.id === ui.approve.reasonId)?.label ?? ''}).</p>
           ${ui.approvers?.length ? html`<div class="row"><select class="in" data-model="apId" aria-label="Approved by">${ui.approvers.map((a) => html`<option value="${a.id}" ${ui.apId === a.id ? 'selected' : ''}>${a.name}</option>`)}</select>
             <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="Their PIN" aria-label="Their PIN" autofocus>
             <button class="btn pri" type="submit" data-act="lessApprove" data-submit>Approve</button><button class="btn ghost" type="button" data-act="lessNo">Keep it</button></div>`
           : html`<p>No manager or owner has a PIN yet. The Owner sets one in Settings, Staff and PINs.</p><button class="btn ghost" type="button" data-act="lessNo">Keep it</button>`}</form>`
-        : html`<div class="msg warn" role="alert"><p style="margin-bottom:8px"><strong>Already sent to the kitchen.</strong> Why cancel one?${isMgr() ? '' : ' A manager or owner approves next.'}</p>
+        : html`<div class="msg warn" role="alert"><p style="margin-bottom:8px"><strong>Already sent to the kitchen.</strong> ${l.qty > 1 ? 'How many to cancel, and why?' : 'Why cancel one?'}${isMgr() ? '' : ' A manager or owner approves next, once for all of them.'}</p>
+        ${l.qty > 1 ? html`<div class="row" style="align-items:center;gap:8px;margin-bottom:8px"><button class="sq" type="button" data-act="lessN" data-d="-1" aria-label="One fewer to cancel">−</button>
+          <strong style="min-width:28px;text-align:center;font-size:18px">${ui.lessN ?? 1}</strong><button class="sq" type="button" data-act="lessN" data-d="1" data-max="${l.qty}" aria-label="One more to cancel">+</button>
+          <button type="button" class="chip" aria-pressed="${(ui.lessN ?? 1) === l.qty}" data-act="lessN" data-all="${l.qty}">All ${l.qty}</button>
+          <span class="small">· ${rs((ui.lessN ?? 1) * l.pricePaise)}</span></div>` : ''}
         <div class="chips">${reasonsOf('kot_cancel').map((r) => html`<button type="button" class="chip" data-act="lessWhy" data-id="${lineKey(l)}" data-r="${r.id}">${r.label}</button>`)}
         <button type="button" class="chip" data-act="lessNo">Keep it</button></div></div>`) : ''}</div>`;
     const fresh = o.lines.filter((l) => l.qty > l.sentQty);
@@ -1338,12 +1342,13 @@ const saved = () => saving;
 actions.more = (d) => change({ key: d.id }, 1);
 actions.less = (d) => {
   const l = ui.order.lines.find((x) => lineKey(x) === d.id);
-  if (l.qty <= l.sentQty) { ui.asking = d.id; rerender(); return; }
+  // Already with the kitchen (2 Dec 2026): ask how many (1 to all of them), then one reason and one approval for all.
+  if (l.qty <= l.sentQty) { ui.asking = d.id; ui.lessN = 1; rerender(); return; }
   change({ key: d.id }, -1);
 };
 // Cancelling what the kitchen already has: a manager or owner does it themselves, or approves it with their PIN (21 Nov 2026).
 actions.lessWhy = async (d) => {
-  if (isMgr()) { ui.asking = null; change({ key: d.id }, -1, d.r); return; }
+  if (isMgr()) { ui.asking = null; change({ key: d.id }, -(ui.lessN ?? 1), d.r); ui.lessN = 1; return; }
   ui.approvers = (await api('GET', `${B()}/approvers`)).approvers;
   ui.approve = { key: d.id, reasonId: d.r }; ui.apId = ui.approvers[0]?.id; ui.apPin = '';
   rerender();
@@ -1352,8 +1357,8 @@ actions.lessApprove = () => {
   const a = ui.approve;
   if (!/^\d{4,6}$/.test(ui.apPin ?? '')) throw new Error('Type the 4 to 6 digit PIN.');
   ui.asking = null; ui.approve = null;
-  change({ key: a.key }, -1, a.reasonId, { approverId: ui.apId, approverPin: ui.apPin });
-  ui.apPin = '';
+  change({ key: a.key }, -(ui.lessN ?? 1), a.reasonId, { approverId: ui.apId, approverPin: ui.apPin });
+  ui.apPin = ''; ui.lessN = 1;
 };
 actions.toBill = async () => { await saved(); if (!ui.error) go(`#/bill/${ui.order.id}`); };
 actions.fullMenu = () => { ui.fullMenu = !ui.fullMenu; ui.cat = 'All'; rerender(); };
@@ -1382,7 +1387,9 @@ actions.wholeGo = async () => {
   flash = { kind: 'ok', text: `${ui.order.place}: order cancelled. ${r.kots.length ? kotSummary(r.kots) : ''}` };
   go('#/');
 };
-actions.lessNo = () => { ui.asking = null; ui.approve = null; ui.apPin = ''; rerender(); };
+actions.lessNo = () => { ui.asking = null; ui.approve = null; ui.apPin = ''; ui.lessN = 1; rerender(); };
+actions.lessN = (d) => { const l = ui.order.lines.find((x) => lineKey(x) === ui.asking); if (!l) return;
+  ui.lessN = d.all ? Number(d.all) : Math.min(l.qty, Math.max(1, (ui.lessN ?? 1) + Number(d.d))); rerender(); };
 actions.kot = async () => {
   await saved();
   const { kots, order } = await api('POST', `${B()}/orders/${ui.order.id}/kot`);
