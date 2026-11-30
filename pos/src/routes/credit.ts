@@ -93,7 +93,10 @@ creditRoutes.post(`${B}/bills/:id/credit-note`, requireAction('bills.refund'), a
   let payAccount: string | null = null;
   let debtor: { id: string; name: string } | null = null;
   if (mode === 'upi') {
-    payAccount = (await one<{ id: string }>(db, 'SELECT id FROM pay_accounts WHERE id = ? AND business_id = ?', data.payAccountId, bid))?.id ?? null;
+    // Not chosen on the screen: the account the bill's UPI came into, when there is just one (30 Nov 2026).
+    const chosenAcc = typeof data.payAccountId === 'string' && data.payAccountId ? data.payAccountId
+      : (await all<{ id: string }>(db, "SELECT DISTINCT p.pay_account_id AS id FROM allocations a JOIN payments p ON p.id = a.payment_id WHERE a.bill_id = ? AND p.mode = 'upi' AND p.pay_account_id IS NOT NULL", billId)).map((x) => x.id).find((_, i, xs) => xs.length === 1) ?? null;
+    payAccount = chosenAcc ? (await one<{ id: string }>(db, 'SELECT id FROM pay_accounts WHERE id = ? AND business_id = ?', chosenAcc, bid))?.id ?? null : null;
     if (!payAccount) fail(400, 'Choose the account the UPI refund was sent from.');
   }
   // Money put on a room or credit account goes back only to that same one, while it is open (27 Nov 2026): credit on
