@@ -252,6 +252,50 @@ describe('ticks and questions', () => {
     expect((await checks()).filter((c) => c.scenario === 3)).toEqual([]);
   });
 
+  it('one UPI for three bills, two of them on room folios (30 Nov 2026): ticked, one question, closed by the folio receipts', async () => {
+    // As on 29 Nov: UPI ₹2,399 captioned with three bills. 080 (XXII ₹891) settled UPI; 035 (XXII ₹672, the shift
+    // before) and 061 (XX ₹836) settled to the room folios. Bookr asked "₹1,508 zyada" and "room vs UPI" before.
+    const bill = async (no: string, day: string, paidAt: number, place: string, rupees: number, mode: string, folio: string | null) => {
+      const msg = crypto.randomUUID();
+      await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at) VALUES (${msg}, ${bid}, 'bill_settled', '{}', 'stored', ${Date.now()})`;
+      await sql`INSERT INTO pos_bills (id, business_id, message_id, bill_no, entity_name, gst_registered, place, printed_at, settled_at, shift_day, gross_paise, discount_paise,
+          cgst_paise, sgst_paise, round_off_paise, total_paise) VALUES (${'pb-' + no}, ${bid}, ${msg}, ${no}, 'Exospark', 1, ${place}, ${paidAt}, ${paidAt}, ${day}, ${rupees * 100}, 0, 0, 0, 0, ${rupees * 100})`;
+      await sql`INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise, payment_total_paise, debtor_name, paid_at, shift_day)
+        VALUES (${'l-' + no}, ${bid}, ${msg}, ${'pb-' + no}, ${'pay-' + no}, 'bill', ${mode}, ${rupees * 100}, ${rupees * 100}, ${folio}, ${paidAt}, ${day})`;
+    };
+    await bill('C261128035', '2026-11-27', at(7, 53), 'XXII', 672, 'room', 'XXII · A. Guest (test)');
+    await bill('C261128061', DAY, at(16, 5), 'XX', 836, 'room', 'XX · B. Guest (test)');
+    await bill('C261128080', DAY, at(21, 52), 'XXII', 891, 'upi', null);
+    const upi = await add({ kind: 'upi', amount: 2399, sent: at(21, 59), caption: 'C261128080  C261128035 C261128061' });
+    await add({ kind: 'bill', amount: 836, sent: at(22, 0), replyTo: upi.msg });
+    await checkShift(env.DB, bid, DAY, at(22, 15));
+    await checkShift(env.DB, bid, '2026-11-27', at(22, 15));
+    const o = await outbox();
+    expect(o.filter((x) => x.kind === 'message').map((x) => [x.text, x.quote_id])).toEqual([[
+      '{poster} UPI ₹2,399 = bill 080 ₹891 + 035 ₹672 + 061 ₹836 ✓. 035 aur 061 POS mein room pe hai. Room XXII pe ₹672 aur room XX pe ₹836 ki UPI receipt banao.', upi.msg]]);
+    expect(o.filter((x) => x.kind === 'react').map((x) => x.react_to_id)).toEqual([upi.msg]);
+    expect((await checks()).filter((c) => c.state === 'open').map((c) => [c.scenario, c.bill_no, c.note])).toEqual([[32, 'C261128080 + C261128035 + C261128061',
+      'UPI ₹2,399 paid together: ✓ ₹891 + ₹672 + ₹836 = ₹2,399 · ✗ XXII ₹672 on room folio, no receipt · ✗ XX ₹836 on room folio, no receipt']]);
+
+    // No reminder; one folio receipt is not enough.
+    const receipt = async (folio: string, rupees: number, paidAt: number) => {
+      const msg = crypto.randomUUID();
+      await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at) VALUES (${msg}, ${bid}, 'receipt', '{}', 'stored', ${Date.now()})`;
+      await sql`INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise, payment_total_paise, debtor_name, paid_at, shift_day)
+        VALUES (${'l-' + msg}, ${bid}, ${msg}, NULL, ${'pay-' + msg}, 'receipt', 'upi', ${rupees * 100}, ${rupees * 100}, ${folio}, ${paidAt}, ${'2026-11-29'})`;
+    };
+    await receipt('XX · B. Guest (test)', 836, istToMs(2026, 11, 29, 10, 0));
+    await checkShift(env.DB, bid, DAY, istToMs(2026, 11, 29, 10, 5));
+    expect((await outbox()).filter((x) => x.kind === 'message')).toHaveLength(1);
+    expect((await checks()).find((c) => c.scenario === 32)!.state).toBe('open');
+    // At check-out two days later: the shift is looked at again and the check closes.
+    await receipt('XXII · A. Guest (test)', 672, istToMs(2026, 11, 30, 11, 0));
+    await runChecks(env as any, istToMs(2026, 11, 30, 11, 5));
+    expect((await checks()).find((c) => c.scenario === 32)).toMatchObject({ state: 'closed',
+      note: 'UPI ₹2,399 paid together: ✓ ₹891 + ₹672 + ₹836 = ₹2,399 · ✓ XXII ₹672 folio receipt · ✓ XX ₹836 folio receipt' });
+    expect((await outbox()).filter((x) => x.kind === 'message')).toHaveLength(1);
+  });
+
   it('mode differs, failed payment, same UTR posted again, unreadable photo', async () => {
     await settled('C261128014', 860, at(22, 0), [['cash', 860]]);
     const upi = await add({ kind: 'upi', amount: 860, sent: at(22, 2), caption: 'C261128014', utr: '612345678212' });

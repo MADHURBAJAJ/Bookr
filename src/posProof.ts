@@ -17,6 +17,7 @@ export interface ProofTender {
   cardApproval?: string | null;
   cardLast4?: string | null;
   paidAt: number;
+  debtorName?: string | null; // the folio or account a room or credit payment went to, or a receipt was taken on
 }
 export interface ProofBill {
   key: string;                // the POS bill id, or the payment id of a receipt
@@ -78,6 +79,8 @@ export interface ProofRow {
 export interface Extra { itemIds: string[]; kind: 'upi' | 'bill' | 'card'; amountPaise: number | null; sentAt: number; caption: string | null; sender: string | null; what: string }
 export interface EarlierRow extends ProofRow { shiftDay: string | null }
 export interface ProofList { rows: ProofRow[]; extras: Extra[]; earlier: EarlierRow[];
+  /** Every bill of another shift the proof names, whether or not its proof was posted in this shift (the checks need them). */
+  others: ProofRow[];
   /** The shift's round-offs: what came in short and over, each payment once; flagged when the shorts pass ₹100. */
   roundOff: { shortPaise: number; overPaise: number; count: number; flag: boolean } }
 
@@ -333,7 +336,8 @@ export function matchProof(bills: ProofBill[], items: ProofItem[], pairs: [strin
   for (const r of rows) for (const x of r.roundOff) seen.set(x.key, x.diffPaise);
   const diffs = [...seen.values()];
   const shortPaise = diffs.filter((d) => d < 0).reduce((t, d) => t - d, 0);
-  return { rows, extras, earlier, roundOff: { shortPaise, overPaise: diffs.filter((d) => d > 0).reduce((t, d) => t + d, 0), count: diffs.length,
+  const others = bills.filter((b) => b.context).map(rowOf);
+  return { rows, extras, earlier, others, roundOff: { shortPaise, overPaise: diffs.filter((d) => d > 0).reduce((t, d) => t + d, 0), count: diffs.length,
     flag: shortPaise > ROUND_OFF_SHIFT_FLAG_PAISE } };
 }
 
@@ -356,7 +360,7 @@ export async function loadShiftBills(db: DB, bid: string, day: string): Promise<
        CASE WHEN l.bill_id IS NULL THEN (SELECT json_extract(m.body, '$.receiptNo') FROM pos_messages m WHERE m.id = l.message_id) END AS receipt_no
      FROM pos_payment_lines l WHERE l.business_id = ? AND l.shift_day = ? ORDER BY l.paid_at`, bid, day);
   const tender = (l: (typeof lines)[number]) => ({ paymentId: l.payment_id, mode: l.mode, amountPaise: l.amount_paise, totalPaise: l.payment_total_paise,
-    cardApproval: l.card_approval, cardLast4: l.card_last4, paidAt: l.paid_at });
+    cardApproval: l.card_approval, cardLast4: l.card_last4, paidAt: l.paid_at, debtorName: l.debtor_name });
   const bills: ProofBill[] = rows.map((b) => ({ key: b.id, billNo: b.bill_no, kind: 'bill', state: 'settled', totalPaise: b.total_paise,
     discountPaise: b.discount_paise, at: b.printed_at, label: b.place ?? b.guest_name, tenders: lines.filter((l) => l.bill_id === b.id).map(tender) }));
   const receipts = new Map<string, ProofBill>();
@@ -378,16 +382,16 @@ async function sentBills(db: DB, bid: string, where: string, ...args: unknown[])
      FROM pos_bills WHERE business_id = ? AND ${where} ORDER BY settled_at LIMIT 600`, bid, ...args);
   if (!rows.length) return [];
   const lines: { bill_id: string; payment_id: string; mode: PosMode; amount_paise: number; payment_total_paise: number; card_approval: string | null;
-    card_last4: string | null; paid_at: number }[] = [];
+    card_last4: string | null; paid_at: number; debtor_name: string | null }[] = [];
   for (let k = 0; k < rows.length; k += 80) {
     const part = rows.slice(k, k + 80).map((b) => b.id);
-    lines.push(...await all<(typeof lines)[number]>(db, `SELECT bill_id, payment_id, mode, amount_paise, payment_total_paise, card_approval, card_last4, paid_at
+    lines.push(...await all<(typeof lines)[number]>(db, `SELECT bill_id, payment_id, mode, amount_paise, payment_total_paise, card_approval, card_last4, paid_at, debtor_name
       FROM pos_payment_lines WHERE business_id = ? AND bill_id IN (${part.map(() => '?').join(',')}) ORDER BY paid_at`, bid, ...part));
   }
   return rows.map((b) => ({ key: b.id, billNo: b.bill_no, kind: 'bill', state: 'settled', totalPaise: b.total_paise, discountPaise: b.discount_paise,
     at: b.printed_at, label: b.place ?? b.guest_name, shiftDay: b.shift_day,
     tenders: lines.filter((l) => l.bill_id === b.id).map((l) => ({ paymentId: l.payment_id, mode: l.mode, amountPaise: l.amount_paise,
-      totalPaise: l.payment_total_paise, cardApproval: l.card_approval, cardLast4: l.card_last4, paidAt: l.paid_at })) }));
+      totalPaise: l.payment_total_paise, cardApproval: l.card_approval, cardLast4: l.card_last4, paidAt: l.paid_at, debtorName: l.debtor_name })) }));
 }
 
 /** Bills of another shift or day named by this proof (28 Nov 2026): a bill number says the day it was printed, so it is

@@ -67,6 +67,10 @@ export const MSG = {
     : `${POSTER}${no ? `Bill ${no}` : 'Ye bill'}${p ? ` · ${rs(p)}` : ''}: POS mein nahi mila. Reply: POS ka bill number.`,
   mode: (bill: string, pos: string, photo: string, p: number | null, options: string) =>
     `${POSTER}${doc(bill)}: POS mein ${pos} hai, par ${photo === 'cash' ? `photo pe cash${p ? ` ${rs(p)}` : ''} likha hai` : `ye photo${p ? ` ${rs(p)} ka` : ''} ${photo === 'upi' ? 'UPI' : 'card slip'} hai`}. Sahi kya hai? Reply: ${options}.`,
+  /** One UPI for several bills, some settled to a room folio (owner, 30 Nov 2026): take a UPI receipt on each folio. */
+  roomUpi: (upi: number, bills: { no: string; paise: number }[], onRoom: string[], rooms: { room: string; paise: number }[]) =>
+    `${POSTER}UPI ${rs(upi)} = ${bills.map((b) => `bill ${b.no} ${rs(b.paise)}`).join(' + ').replace(/ \+ bill /g, ' + ')} ✓. ${onRoom.join(' aur ')} POS mein room pe hai. `
+    + `${rooms.map((r, k) => `${k ? 'room' : 'Room'} ${r.room} pe ${rs(r.paise)}`).join(' aur ')} ki UPI receipt banao.`,
   cancelled: (bill: string, p: number, at: number) => `${doc(bill)} · ${rs(p)} ${clock(at)} pe cancel hua. Reply: reason.`,
   altered: (bill: string, before: number, after: number) => `${doc(bill)} print ke baad badla gaya: ${rs(before)} → ${rs(after)}. Reply: reason.`,
 };
@@ -136,6 +140,8 @@ export interface PlanCheck {
 }
 export interface Plan { reacts: { messageId: string; groupId: string }[]; checks: PlanCheck[]; /** Topics now fine (the proof came): open checks on them close. */ fine: string[] }
 export interface Prior { topic: string; state: string; answer: Answer | null }
+/** A UPI receipt the POS took on a folio or account (any shift), to close a room bill paid by UPI. */
+export interface FolioReceipt { debtorName: string; amountPaise: number; paidAt: number }
 export interface BillEvent { kind: 'void' | 'rebill' | 'reprint' | 'open'; billNo: string; beforePaise: number | null; afterPaise: number | null; at: number; reason: string | null }
 
 const settledAt = (b: ProofBill) => Math.max(b.at, ...b.tenders.map((t) => t.paidAt));
@@ -144,7 +150,8 @@ const settledAt = (b: ProofBill) => Math.max(b.at, ...b.tenders.map((t) => t.pai
  * What to tick, ask and list for one shift at time `t`. `items` are the shift's photos (all of them, read), `prior` the
  * checks already made (with any staff answer), `events` the POS's voids and changed bills.
  */
-export function planShift(day: string, t: number, bills: ProofBill[], items: CheckItem[], pairs: [string, string][], prior: Prior[], events: BillEvent[]): Plan {
+export function planShift(day: string, t: number, bills: ProofBill[], items: CheckItem[], pairs: [string, string][], prior: Prior[], events: BillEvent[],
+  folioReceipts: FolioReceipt[] = []): Plan {
   const [from, to] = shiftWindow(day, START_HOUR);
   const byId = new Map(items.map((i) => [i.id, i]));
   const answers = new Map(prior.filter((p) => p.answer).map((p) => [p.topic, p.answer!]));
@@ -248,11 +255,58 @@ export function planShift(day: string, t: number, bills: ProofBill[], items: Che
       ask: { text: MSG.whichBill(x.amountPaise, item.docAt ?? x.sentAt, many), quote: item.messageId, groupId: item.groupId } });
   }
 
-  // Each settled bill.
-  let smallShort = 0;
   // A receipt by its number and who it is for (30 Nov 2026), so messages and the 8 am summary name it.
   const bill = (r: ProofRow) => r.billNo
     ?? (r.receiptNo ? `${r.receiptNo}${r.label ? ` (${r.label})` : ''}` : `receipt ${r.label ?? ''}`.trim());
+
+  // One UPI for several bills named on it, some of them settled to a room folio (owner, 30 Nov 2026): when the bills'
+  // whole totals, in any mode, come to the UPI (within ₹50) it is one payment for all of them. The screenshot is ticked
+  // at once; the only thing left is the money that still sits on the room folios, so one question (no reminder) asks
+  // for a UPI receipt on each, and the check closes when the POS sends receipts on those folios, taken after the
+  // screenshot, that cover it. Bills of the other shift count too, so neither shift asks about its own part.
+  const allRows = [...list.rows, ...(list.others ?? [])];
+  const billOfRow = (r: ProofRow) => bills.find((y) => y.key === r.key)!;
+  const short = (no: string) => (/^[A-Z]*\d{9,}$/.test(no) ? no.slice(-3) : no);
+  const seenUpi = new Set<string>();
+  for (const id of allRows.flatMap((r) => r.proof.filter((e) => e.kind === 'upi').map((e) => e.itemId))) {
+    if (seenUpi.has(id) || bad.has(id)) continue;
+    const group = allRows.filter((r) => r.state === 'settled' && r.proof.some((e) => e.itemId === id));
+    const upiIds = [...new Set(group.flatMap((r) => r.proof.filter((e) => e.kind === 'upi').map((e) => e.itemId)))];
+    for (const u of upiIds) seenUpi.add(u);
+    const onRoom = group.filter((r) => billOfRow(r).tenders.some((x) => x.mode === 'room'));
+    if (group.length < 2 || !onRoom.length) continue;
+    const ups = upiIds.map((u) => byId.get(u)).filter((i): i is CheckItem => !!i && !!i.amountPaise);
+    const posted = ups.reduce((s, i) => s + i.amountPaise!, 0);
+    const total = group.reduce((s, r) => s + r.totalPaise, 0);
+    if (!ups.length || Math.abs(posted - total) > TOLERANCE_PAISE) continue;
+    for (const r of group) coveredBy.set(r.key, id);
+    for (const i of ups) react(i.id);
+    const first = ups.reduce((a, i) => (i.sentAt < a.sentAt ? i : a));
+    // The order the caption names them in, else as settled.
+    const pos = (r: ProofRow) => { const k = (first.caption ?? '').toUpperCase().indexOf((r.billNo ?? '#').toUpperCase()); return k < 0 ? 1e9 : k; };
+    const named = [...group].sort((a, b) => pos(a) - pos(b));
+    const folios = new Map<string, { room: string; paise: number }>();
+    for (const r of named) for (const x of billOfRow(r).tenders.filter((y) => y.mode === 'room')) {
+      const f = folios.get(x.debtorName ?? r.label ?? '') ?? { room: r.label ?? x.debtorName ?? '', paise: 0 };
+      f.paise += x.amountPaise;
+      folios.set(x.debtorName ?? r.label ?? '', f);
+    }
+    const after = Math.min(...ups.map((i) => i.sentAt)) - 10 * MIN;
+    const taken = (name: string) => folioReceipts.filter((x) => x.debtorName === name && x.paidAt >= after).reduce((s, x) => s + x.amountPaise, 0);
+    const need = [...folios.values()].reduce((s, f) => s + f.paise, 0);
+    const got = [...folios.keys()].reduce((s, k) => s + taken(k), 0);
+    const open = got < need - TOLERANCE_PAISE;
+    const sum = `${named.map((r) => rs(r.totalPaise)).join(' + ')} = ${rs(total)}`;
+    const note = `UPI ${rs(posted)} paid together: ✓ ${sum} · ${[...folios].map(([k, f]) => `${taken(k) >= f.paise - TOLERANCE_PAISE ? '✓' : '✗'} ${f.room} ${rs(f.paise)} ${taken(k) >= f.paise - TOLERANCE_PAISE ? 'folio receipt' : 'on room folio, no receipt'}`).join(' · ')}`;
+    // Asked once, by the shift the screenshot was posted in, from 15 minutes on (an old one is only listed).
+    if (first.sentAt < from || first.sentAt >= to || (open && recent(first.sentAt) && t - first.sentAt < ASK_AFTER)) continue;
+    checks.push({ topic: `roomupi:${first.id}`, scenario: 32, billNo: named.map(bill).join(' + '), itemId: first.id, diffPaise: null, note, flag: false,
+      ...(!open ? { done: true } : recent(first.sentAt) ? { ask: { quote: first.messageId, groupId: first.groupId,
+        text: MSG.roomUpi(posted, named.map((r) => ({ no: short(bill(r)), paise: r.totalPaise })), named.filter((r) => onRoom.includes(r)).map((r) => short(bill(r))), [...folios.values()]) } } : {}) });
+  }
+
+  // Each settled bill.
+  let smallShort = 0;
   for (const r of list.rows) {
     if (r.state !== 'settled') continue;
     const b = bills.find((y) => y.key === r.key)!;
@@ -376,9 +430,11 @@ export function summaryText(day: string, open: { scenario: number; billNo: strin
   const noProof = open.filter((c) => [4, 5, 19, 23].includes(c.scenario));
   const diffs = open.filter((c) => [3, 15, 20].includes(c.scenario));
   const other = open.filter((c) => [6, 7, 10, 11, 24, 30, 31].includes(c.scenario));
+  const folio = open.filter((c) => c.scenario === 32);
   const lines: string[] = [];
   if (noProof.length) lines.push(`· ${noProof.length} bill${noProof.length > 1 ? 's' : ''} bina proof: ${noProof.map((c) => c.billNo ?? 'receipt').join(', ')}`);
   if (diffs.length) lines.push(`· ${diffs.length} amount/mode difference: ${diffs.map((c) => `${c.billNo ?? 'receipt'}${c.diffPaise ? ` (${rs(Math.abs(c.diffPaise))} ${c.diffPaise < 0 ? 'kam' : 'zyada'})` : ''}`).join(', ')}`);
+  if (folio.length) lines.push(`· ${folio.length} UPI se paid, room folio pe receipt baaki: ${folio.map((c) => c.billNo ?? 'bills').join(', ')}`);
   if (other.length) lines.push(`· ${other.length} sawaal ka jawab nahi aaya`);
   if (unpaid.length) lines.push(`· ${unpaid.length} bill close pe unpaid: ${unpaid.map((u) => `${u.billNo} ${rs(u.paise)}`).join(', ')}`);
   return lines.length ? `Shift ${dayName(day)}, abhi bhi pending:\n${lines.join('\n')}` : null;
@@ -470,7 +526,14 @@ export async function checkShift(db: DB, bid: string, day: string, t = now()) {
   const bills = [...own, ...await contextBills(db, bid, own, items)];
   const prior = await all<{ id: string; topic: string; state: string; answer_json: string | null; asked_at: number | null; reminded_at: number | null }>(db,
     'SELECT id, topic, state, answer_json, asked_at, reminded_at FROM wa_checks WHERE business_id = ? AND shift_day = ?', bid, day);
-  const plan = planShift(day, t, bills, items, pairs, prior.map((p) => ({ topic: p.topic, state: p.state, answer: p.answer_json ? JSON.parse(p.answer_json) as Answer : null })), await shiftEvents(db, bid, day));
+  // UPI receipts on the folios this shift's room bills went to, taken from the shift's start on, in any shift.
+  const folioNames = [...new Set(bills.flatMap((b) => b.tenders.filter((x) => x.mode === 'room' && x.debtorName).map((x) => x.debtorName!)))].slice(0, 80);
+  const folioReceipts = folioNames.length ? await all<FolioReceipt>(db,
+    `SELECT debtor_name AS debtorName, amount_paise AS amountPaise, paid_at AS paidAt FROM pos_payment_lines
+     WHERE business_id = ? AND bill_id IS NULL AND mode = 'upi' AND paid_at >= ? AND debtor_name IN (${folioNames.map(() => '?').join(',')})`,
+    bid, from, ...folioNames) : [];
+  const plan = planShift(day, t, bills, items, pairs, prior.map((p) => ({ topic: p.topic, state: p.state, answer: p.answer_json ? JSON.parse(p.answer_json) as Answer : null })),
+    await shiftEvents(db, bid, day), folioReceipts);
   const fallback = await postGroup(db, bid);
   const ss: D1PreparedStatement[] = [];
   for (const r of plan.reacts) ss.push(queueReact(db, bid, r.groupId, r.messageId, t));
@@ -478,7 +541,7 @@ export async function checkShift(db: DB, bid: string, day: string, t = now()) {
   for (const c of plan.checks) {
     const p = have.get(c.topic);
     if (c.done) {
-      if (p && p.state !== 'closed') ss.push(stmt(db, `UPDATE wa_checks SET state = 'closed', closed_at = ?, updated_at = ? WHERE id = ?`, t, t, p.id));
+      if (p && p.state !== 'closed') ss.push(stmt(db, `UPDATE wa_checks SET state = 'closed', note = CASE WHEN ? = '' THEN note ELSE ? END, closed_at = ?, updated_at = ? WHERE id = ?`, c.note, c.note, t, t, p.id));
       else if (!p && c.note) ss.push(stmt(db, `INSERT INTO wa_checks (id, business_id, group_id, shift_day, scenario, topic, bill_no, item_id, diff_paise, note, flag, state, created_at, updated_at, closed_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'closed', ?, ?, ?) ON CONFLICT DO NOTHING`, newId(), bid, fallback, day, c.scenario, c.topic, c.billNo, c.itemId, c.diffPaise, c.note, c.flag ? 1 : 0, t, t, t));
       continue;
@@ -541,6 +604,11 @@ export async function runChecks(env: Env, t = now()) {
       const [y, m, d] = day.split('-').map(Number);
       const eight = istToMs(y, m, d, START_HOUR);
       if (t >= eight && t < eight + 2 * 60 * MIN) await summarise(db, bid, prev, t);
+      // Room bills paid by UPI wait for a receipt on the folio, often taken at check-out days later: their shifts are
+      // looked at again, up to a week back, so the check closes when it comes (nothing old is posted).
+      const waiting = await all<{ shift_day: string }>(db, `SELECT DISTINCT shift_day FROM wa_checks WHERE business_id = ? AND topic LIKE 'roomupi:%'
+        AND state IN ('open', 'answered') AND shift_day >= ? AND shift_day < ?`, bid, addDays(day, -7), prev);
+      for (const w of waiting) await checkShift(db, bid, w.shift_day, t);
     } catch (e) { console.error('wa checks', bid, e); }
   }
   // Nothing old is posted: a message waiting over 3 hours, or a tick over 6 (the listener was off), is dropped.

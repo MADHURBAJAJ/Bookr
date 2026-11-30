@@ -330,7 +330,8 @@ async function proofAnswer(db: DB, bid: string, day: string, startHour: number, 
   const { items, pairs, reading } = await loadProof(db, bid, from, to, bills.map((b) => b.billNo));
   const context = await contextBills(db, bid, bills, items);
   const listener = await one<{ last_heartbeat_at: number | null; state: string | null }>(db, 'SELECT last_heartbeat_at, state FROM wa_listener_status WHERE id = 1');
-  return { day, ...matchProof([...bills, ...context], items, pairs, from, to), reading, listener: { lastSeenAt: listener?.last_heartbeat_at ?? null, state: listener?.state ?? null }, at: now() };
+  const { others: _others, ...list } = matchProof([...bills, ...context], items, pairs, from, to);
+  return { day, ...list, reading, listener: { lastSeenAt: listener?.last_heartbeat_at ?? null, state: listener?.state ?? null }, at: now() };
 }
 
 // POST /api/pos/proof  Authorization: Bearer <key>  { businessId, shiftDay, startHour, bills: [...] } (up to 600)

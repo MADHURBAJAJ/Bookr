@@ -10722,7 +10722,7 @@ async function payChecksView(biz, dayArg) {
     if (k === 'photo') return html`<span class="chip info">Bill photo found</span>`;
     const w = { mode: ['wait', 'Mode?'], old: ['wait', 'Old screenshot'], which: ['wait', 'Which bill?'], failed: ['bad', 'Failed payment'], sameutr: ['bad', 'Same UTR'],
       unreadable: ['wait', "Can't read"], void: ['bad', 'Cancelled'], altered: ['bad', 'Changed after print'], reprint: ['mute', 'Reprint'], shiftshort: ['bad', 'Shift short'],
-      together: ['ok', 'Together'], small: ['ok', 'Within ₹50'] }[k] ?? ['mute', 'Check'];
+      together: ['ok', 'Together'], small: ['ok', 'Within ₹50'], roomupi: ['wait', 'On room folio'] }[k] ?? ['mute', 'Check'];
     return html`<span class="chip ${w[0]}">${w[1]}</span>`;
   };
   const when2 = (c) => [c.sender && c.sentAt ? `${c.sender} ${timeOf(c.sentAt)}` : '', c.askedAt ? `asked ${timeOf(c.askedAt)}` : '', c.remindedAt ? `reminded ${timeOf(c.remindedAt)}` : '']
