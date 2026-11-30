@@ -115,11 +115,12 @@ export async function approverOf(c: Context<AppEnv>, approverId: unknown, pin: u
 }
 export const isManager = (c: Context<AppEnv>) => ['owner', 'manager'].includes(c.get('staff').role);
 /**
- * A step a cashier may not take alone (21 Nov 2026): a manager or owner approves it themselves, or with their PIN on this
- * device. With no PIN sent, the answer is a 403 with code 'approval', and the screen asks for one and tries again.
+ * A step a cashier may not take alone (21 Nov 2026): a manager or owner approves it with their PIN on this device. A
+ * manager or owner signed in types their own PIN too (1 Dec 2026, the owner's choice), so a session left open cannot do
+ * it. With no PIN sent, the answer is a 403 with code 'approval', and the screen asks for one and tries again.
  */
 export async function approval(c: Context<AppEnv>, data: Record<string, unknown>, what: string): Promise<{ id: string; name: string }> {
-  if (isManager(c)) return { id: c.get('staff').id, name: c.get('staff').name };
-  if (data.approverId === undefined && data.approverPin === undefined) throw new HTTPException(403, { message: `${what} needs a manager's or owner's PIN.`, cause: { code: 'approval' } });
-  return approverOf(c, data.approverId, data.approverPin);
+  const self = isManager(c);
+  if (data.approverPin === undefined) throw new HTTPException(403, { message: self ? `${what} needs your PIN.` : `${what} needs a manager's or owner's PIN.`, cause: { code: 'approval' } });
+  return approverOf(c, self ? c.get('staff').id : data.approverId, data.approverPin);
 }

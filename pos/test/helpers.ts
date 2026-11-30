@@ -62,7 +62,10 @@ export async function q(sql: string, ...params: unknown[]): Promise<any[]> {
 
 export class Client {
   cookies = new Map<string, string>();
+  /** A manager's or owner's own PIN, sent with every change (1 Dec 2026: steps needing approval ask them for it too). */
+  pin: string | null = null;
   async call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+    if (this.pin && method !== 'GET' && body && typeof body === 'object' && !Array.isArray(body) && !('approverPin' in body)) body = { ...body, approverPin: this.pin };
     const cookie = [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; ');
     const res = await app.request(`/api${path}`, {
       method,
@@ -96,6 +99,10 @@ export async function setupBusiness(opts: { huf?: boolean; businessId?: string; 
   if (r.status !== 200) throw new Error(JSON.stringify(r.json));
   const B = `/businesses/${businessId}`;
   const ok = async (p: Promise<{ status: number; json: any }>) => { const x = await p; if (x.status >= 300) throw new Error(JSON.stringify(x.json)); return x.json; };
+  // The Owner's own PIN, for steps that need one (1 Dec 2026).
+  const ownerId = (await ok(owner.get('/me'))).staff.id;
+  await ok(owner.put(`${B}/staff/${ownerId}`, { name: 'Owner', role: 'owner', email, pin: '8642' }));
+  owner.pin = '8642';
 
   const company = (await ok(owner.post(`${B}/entities`, { name: 'Sample Hotels Pvt Ltd', kind: 'company', gstRegistered: true, gstin: '29ABCDE1234F1Z5', gstRateBp: 500, seriesPrefix: 'C' }))).id;
   const huf = opts.huf ? (await ok(owner.post(`${B}/entities`, { name: 'Sample HUF 1', kind: 'huf', gstRegistered: false, seriesPrefix: 'H1', yearlyLimit: '2000000', warn1: '1500000', warn2: '1800000', stopAt: '1950000' }))).id : null;
