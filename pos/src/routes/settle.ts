@@ -21,6 +21,10 @@ import { cashGuard } from './drawers';
 import { offlineStep } from '../offline';
 
 export const settleRoutes = new Hono<AppEnv>();
+/** Worked out by itself, with nothing asked (owner, 30 Nov 2026): a tip up to ₹100, a discount up to ₹50. */
+export const TIP_FREE_PAISE = 10000;
+export const DISCOUNT_FREE_PAISE = 5000;
+export const SMALL_DISCOUNT = 'Small difference (₹50 or less)';
 const B = '/businesses/:businessId';
 settleRoutes.use(`${B}/*`, requireStaff);
 
@@ -179,14 +183,21 @@ settleRoutes.post(`${B}/settlements`, requireAction('bills.settle'), async (c) =
   const pays: Pay[] = [];
   for (const [i, raw] of data.payments.entries()) pays.push(await readPayment(db, bid, raw, i + 1, ['cash', 'upi', 'card', 'room', 'credit', 'comp', 'advance']));
   const paid = pays.reduce((s, p) => s + p.amountPaise, 0);
-  // Paid less: the rest is a discount at payment (with a reason). Paid more: the extra is a tip. Asked for, never assumed.
+  // Paid less: the rest is a discount at payment. Paid more: the extra is a tip (owner, 30 Nov 2026): worked out by
+  // itself; a discount over ₹50 needs a reason, a tip over ₹100 a remark.
   const diff = (data.difference ?? null) as Record<string, unknown> | null;
   let discountReason: string | null = null;
+  let tipRemark: string | null = null;
   if (paid < due) {
-    if (diff?.kind !== 'discount') fail(400, `Payments come to ${rs(paid)}; ${rs(due - paid)} is still to pay, or mark it as a discount.`);
-    discountReason = await reasonLabel(db, bid, 'discount', diff.reasonId, 'A reason for the discount');
+    if (due - paid <= DISCOUNT_FREE_PAISE && !diff?.reasonId) discountReason = SMALL_DISCOUNT;
+    else {
+      if (diff?.kind !== 'discount') fail(400, `Payments come to ${rs(paid)}; ${rs(due - paid)} is still to pay, or pick why it is a discount.`);
+      discountReason = await reasonLabel(db, bid, 'discount', diff.reasonId, 'A reason for the discount');
+    }
   } else if (paid > due) {
-    if (diff?.kind !== 'tip') fail(400, `Payments come to ${rs(paid)}, ${rs(paid - due)} more than the bill. Mark it as a tip, or enter cash given so change is worked out.`);
+    const note = typeof diff?.note === 'string' ? diff.note.trim().slice(0, 200) : '';
+    if (paid - due > TIP_FREE_PAISE && !note) fail(400, `${rs(paid - due)} more than the bill: a tip over ${rs(TIP_FREE_PAISE)} needs a remark.`);
+    tipRemark = note || null;
   }
 
   // Steps a cashier may not take alone (21 Nov 2026): a complimentary bill (NC tables are closed by a manager already),
@@ -195,7 +206,8 @@ settleRoutes.post(`${B}/settlements`, requireAction('bills.settle'), async (c) =
   const needs = [
     pays.some((p) => p.mode === 'comp') && data.nc !== true ? 'A complimentary bill' : null,
     pays.some((p) => p.newCredit) ? 'A new credit account' : null,
-    paid < due && (due - paid) * 10000 > due * b0.disc_limit_bp ? `Taking ${rs(due - paid)} less than the bill` : null,
+    // ₹50 or less is worked out by itself, with no reason and no PIN (owner, 30 Nov 2026).
+    paid < due && due - paid > DISCOUNT_FREE_PAISE && (due - paid) * 10000 > due * b0.disc_limit_bp ? `Taking ${rs(due - paid)} less than the bill` : null,
   ].filter(Boolean) as string[];
   const approver = needs.length && data.nc !== true ? await approval(c, data, needs.join(' and ')) : null;
   const approved = approver && !isManager(c) ? ` · Approved by ${approver.name}` : '';
@@ -241,8 +253,8 @@ settleRoutes.post(`${B}/settlements`, requireAction('bills.settle'), async (c) =
         newId(), bid, settlementId, x.billId, x.amountPaise, discountReason, shiftDay, staff.id, t),
       event(db, bid, 'discount', ordered.find((o) => o.id === x.billId)!.bill_no, x.amountPaise, discountReason, `At payment (paid less than the bill)${approved}`, staff.id, shiftDay),
     ]),
-    ...over.map((x) => stmt(db, "INSERT INTO settle_differences (id, business_id, settlement_id, kind, payment_id, amount_paise, shift_day, by_staff, at) VALUES (?, ?, ?, 'tip', ?, ?, ?, ?, ?)",
-      newId(), bid, settlementId, x.paymentId, x.amountPaise, shiftDay, staff.id, t)),
+    ...over.map((x) => stmt(db, "INSERT INTO settle_differences (id, business_id, settlement_id, kind, payment_id, amount_paise, reason, shift_day, by_staff, at) VALUES (?, ?, ?, 'tip', ?, ?, ?, ?, ?, ?)",
+      newId(), bid, settlementId, x.paymentId, x.amountPaise, tipRemark, shiftDay, staff.id, t)),
   ];
   // Stock the bills used (recipes), in the same batch.
   statements.push(...(await saleMoves(db, bid, ordered.map((x) => x.id), staff.id, shiftDay, t)));

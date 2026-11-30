@@ -97,7 +97,7 @@
           <div class="row"><span class="q">Not marked served</span><span>${d.serving.notMarked}</span></div>
           ${d.serving.worst.map((w) => `<div class="row"><span>${esc(w.place)} · ${esc(w.name)}</span><span>${w.lateMins} min late</span></div>`).join('')}
           ${[['Undone by manager', d.serving.undoneByManager], ['Undone by server (2 min)', d.serving.undoneByServer], ['Undone, not served again', d.serving.undoneNotServed.length],
-            ['Served by manager, no photo', d.serving.managerMarks], ['Wrong server PINs', d.serving.wrongPins]].filter(([, n]) => n).map(([k, n]) => `<div class="row" style="color:var(--warn)"><span>${esc(k)}</span><strong>${n}</strong></div>`).join('')}
+            ['Marked at the PC, no photo', d.serving.managerMarks], ['Wrong server PINs', d.serving.wrongPins]].filter(([, n]) => n).map(([k, n]) => `<div class="row" style="color:var(--warn)"><span>${esc(k)}</span><strong>${n}</strong></div>`).join('')}
         </section>` : ''}
         <section><h2>Bill numbers · FY ${esc(d.fy)}</h2>
           ${broken.length ? broken.map((x) => `<div class="row" style="color:var(--bad)"><span>${esc(x.name)}</span><span>${esc(x.missing.join(', '))} missing</span></div>`).join('') : '<div class="q">Every series is unbroken: no number missing.</div>'}

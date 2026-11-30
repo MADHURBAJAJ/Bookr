@@ -265,6 +265,57 @@ serveRoutes.post(`${B}/serving/mark`, requireAction('serve.manage'), async (c) =
   return c.json({ ok: true });
 });
 
+// Late KOTs on the billing PC (owner, 30 Nov 2026): a KOT still waiting 30 minutes after the KOT time shows on the Tables
+// and Counter screens with Served. Anyone signed in at the counter may press it: saved with their name, no photo, counted
+// apart on the Daily check. Only for such a KOT: before 30 minutes, food is marked on the servers' phones.
+export const LATE_KOT_MS = 30 * 60_000;
+serveRoutes.post(`${B}/serving/counter`, requireAction('orders.edit'), async (c) => {
+  const data = await body(c);
+  const want = data.lines;
+  if (typeof data.kotId !== 'string' || !Array.isArray(want) || !want.length || want.length > 50 || !want.every((n) => Number.isInteger(n) && n >= 0)) fail(400, 'Choose what went out.');
+  const bid = c.get('businessId');
+  const staff = c.get('staff');
+  const t = now();
+  const lines = (await timedLines(c.env.DB, bid, { running: true, now: t })).filter((l) => l.kotId === data.kotId);
+  if (!lines.length) fail(404, 'This KOT is not waiting any more.');
+  if (t - lines[0].sentAt < LATE_KOT_MS) fail(409, 'Served is pressed here only for a KOT waiting more than 30 minutes. Servers mark the rest on their phones.');
+  const chosen = [...new Set(want as number[])].map((n) => lines.find((l) => l.lineNo === n));
+  if (chosen.some((l) => !l)) fail(400, 'An item is not on this KOT.');
+  const fresh = (chosen as typeof lines).filter(isWaiting);
+  if (!fresh.length) fail(409, 'These items are already marked served.');
+  const batch = newId();
+  const day = clock(bizOf(c), t).shiftDay;
+  await c.env.DB.batch([
+    ...fresh.map((l) => (l.servedId
+      ? stmt(c.env.DB, 'UPDATE kot_served SET served_at = ?, batch = ?, server_id = NULL, staff_id = ?, photo_at = NULL WHERE id = ?', t, batch, staff.id, l.servedId)
+      : stmt(c.env.DB, 'INSERT INTO kot_served (id, business_id, kot_id, line_no, batch, first_at, served_at, staff_id, shift_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        newId(), bid, l.kotId, l.lineNo, batch, t, t, staff.id, day))),
+    event(c.env.DB, bid, 'serve_manager', `${fresh[0].place} · ${fresh.map((l) => `${l.qty} × ${l.name}`).join(', ')}`, null, null, 'Served at the counter, no photo', staff.id, day),
+  ]);
+  return c.json({ batch, at: t, items: fresh.length, undoUntil: t + SERVER_UNDO_MS }, 201);
+});
+
+// The same person may undo their counter tap for 2 minutes (as servers on their phones); after that a manager, with a reason.
+serveRoutes.post(`${B}/serving/counter/undo/:batch`, requireAction('orders.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const staff = c.get('staff');
+  const batch = c.req.param('batch');
+  const t = now();
+  const rows = await all<{ served_at: number; place: string; name: string }>(c.env.DB, `
+    SELECT ks.served_at, o.place, json_extract(k.lines, '$[' || ks.line_no || '].name') AS name
+    FROM kot_served ks JOIN kots k ON k.id = ks.kot_id JOIN orders o ON o.id = k.order_id
+    WHERE ks.batch = ? AND ks.business_id = ? AND ks.staff_id = ? AND ks.served_at IS NOT NULL`, batch, bid, staff.id);
+  if (!rows.length) fail(404, 'Nothing to undo.');
+  if (rows.some((r) => t - r.served_at > SERVER_UNDO_MS)) fail(409, 'More than 2 minutes have passed. Ask a manager to undo it on Tables › Serving.');
+  const day = clock(bizOf(c), t).shiftDay;
+  await c.env.DB.batch([
+    stmt(c.env.DB, 'UPDATE kot_served SET served_at = NULL WHERE batch = ? AND business_id = ? AND first_at < served_at', batch, bid),
+    stmt(c.env.DB, 'DELETE FROM kot_served WHERE batch = ? AND business_id = ? AND first_at = served_at', batch, bid),
+    event(c.env.DB, bid, 'serve_undo', `${rows[0].place} · ${rows.map((r) => r.name).join(', ')}`, null, null, `server:${staff.name} (counter)`, staff.id, day),
+  ]);
+  return c.json({ ok: true });
+});
+
 // Undo a mark, with a reason: back on the servers' list. The first served time is kept, so late stays late.
 serveRoutes.post(`${B}/serving/undo`, requireAction('serve.manage'), async (c) => {
   const data = await body(c);

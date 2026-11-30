@@ -91,7 +91,7 @@ tab age limit, menu and reason lists are settings per business.
   minutes; 30 from a connection servers use), a manager unlocks it. Removing a server ends their sign-in at once; sign-ins
   end at day close. A server can undo their own tap for 2 minutes; after that a manager undoes it on **Tables › Serving**
   with a reason, or marks a forgotten item served (no photo). Late is worked out from the first time an item was marked,
-  so an undo never makes a late item look on time. The tables screen counts down (amber at 80% of the time, red when
+  so an undo never makes a late item look on time. A KOT still waiting 30 minutes after the KOT time also shows in a **Late KOTs** box on the Tables screen and the Counter's Restaurant panel, where anyone signed in at the counter can press Served (their name, no photo; they can undo it for 2 minutes). The tables screen counts down (amber at 80% of the time, red when
   late); the Daily check has a Serving time card (late, not marked, undos, manager marks, wrong PINs) and Reports has a
   Serving time tab (by item, hour, day and server). Photos are kept in the BILLS bucket (`pos/<business>/served/`) and
   shown only to managers and the Owner.

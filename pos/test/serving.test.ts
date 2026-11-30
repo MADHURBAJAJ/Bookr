@@ -181,6 +181,35 @@ describe('serving time', () => {
     expect((await p.get('/serve/kots')).json.kots).toEqual([]);
   });
 
+  it('lets anyone at the counter mark a KOT served once it has waited 30 minutes, with a 2-minute undo', async () => {
+    const s = await business();
+    const { B, counter, owner, ok } = s;
+    const o = (await ok(counter.post(`${B}/orders`, { kind: 'table', place: 'T12' }))).id;
+    await ok(counter.post(`${B}/orders/${o}/items`, { itemId: s.items['Masala Dosa'], delta: 1 }));
+    await ok(counter.post(`${B}/orders/${o}/items`, { itemId: s.items['Butter Naan'], delta: 2 }));
+    await ok(counter.post(`${B}/orders/${o}/kot`));
+    const kotId = (await q('SELECT id FROM kots WHERE order_id = ?', o))[0].id;
+    // 20 minutes: late, but not yet a Late KOT; the counter cannot mark it.
+    later(20);
+    expect((await counter.post(`${B}/serving/counter`, { kotId, lines: [0, 1] })).status).toBe(409);
+    // 31 minutes: the cashier marks the naan only; undoes it within 2 minutes; marks both.
+    later(11);
+    const a = await ok(counter.post(`${B}/serving/counter`, { kotId, lines: [1] }));
+    expect(a.items).toBe(1);
+    later(1);
+    await ok(counter.post(`${B}/serving/counter/undo/${a.batch}`));
+    expect((await ok(counter.get(`${B}/serving/live`))).lines.every((l: any) => l.servedAt === null)).toBe(true);
+    const b = await ok(counter.post(`${B}/serving/counter`, { kotId, lines: [0, 1] }));
+    const live = (await ok(counter.get(`${B}/serving/live`))).lines;
+    expect(live.map((l: any) => [l.name, l.by, l.byManager, l.photo])).toEqual([['Masala Dosa', 'Ravi', true, false], ['Butter Naan', 'Ravi', true, false]]);
+    // Someone else cannot undo it; after 2 minutes the cashier cannot either.
+    expect((await owner.post(`${B}/serving/counter/undo/${b.batch}`)).status).toBe(404);
+    later(3);
+    expect((await counter.post(`${B}/serving/counter/undo/${b.batch}`)).status).toBe(409);
+    const day = (await ok(owner.get(`${B}/serving`))).shiftDay;
+    expect((await ok(owner.get(`${B}/reports/daily-check?day=${day}`))).serving).toMatchObject({ managerMarks: 2, undoneByServer: 1, serverUndos: [{ name: 'Ravi (counter)', n: 1 }] });
+  });
+
   it('keeps servers to the Serve page: PIN rules, wrong-PIN blocks per connection, removal and day close', async () => {
     const s = await business();
     const { B, owner, counter, ok, businessId } = s;

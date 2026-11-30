@@ -618,6 +618,9 @@ async function counterScreen() {
     load('stays'),
   ]);
   ui.orders = orders; ui.tables = tables ?? []; ui.tablesFixed = !!tablesFixed; ui.sections = sections ?? []; ui.fd = fd; ui.cchart = chart;
+  // Serving timers and Late KOTs on the Restaurant panel (owner, 30 Nov 2026): again every 30 seconds.
+  ui.svLive = (await api('GET', B() + '/serving/live').catch(() => ({ lines: [] }))).lines;
+  startLive(async () => { const [o, l] = await Promise.all([api('GET', B() + '/orders'), api('GET', B() + '/serving/live')]); ui.orders = o.orders; ui.svLive = l.lines; });
   ui.arrivals = (fd?.arrivals ?? []).filter((a) => a.kind === 'booking');
   ui.radv = can('pos.view') ? (await api('GET', B() + '/restaurant-advances').catch(() => ({ advances: [] }))).advances : [];
   if (can('debtors.receive')) await load('payAccounts').catch(() => null);
@@ -658,6 +661,7 @@ async function counterScreen() {
           ${ui.advForm ? advanceTakeForm() : ''}
           <div class="kpis">${kpi('Running', String(ui.orders.length))}${kpi('To pay', rs(toPay), plural(orderN('billed'), 'bill'))}${kpi('With kitchen', String(orderN('open')))}
             ${kpi('Not sent', String(orderN('new')), '', orderN('new') ? 'warn' : '')}${kpi('Carried over', String(carried.length), overdue.length ? `${overdue.length} overdue` : '', overdue.length ? 'bad' : '')}</div>
+          ${lateKotsBox()}
           ${can('orders.edit') && ui.tables.length ? tableGrid() : ''}
           ${(ui.radv ?? []).length ? advancesHeldList() : ''}
           <div class="sect"><h3 style="margin:0">Room service, takeaway and tabs</h3><span class="small quiet">${rest.length}</span></div>
@@ -755,6 +759,7 @@ async function tablesScreen() {
           ${can('serve.manage') ? html`<a class="btn" href="#/serving">Serving</a>` : ''}</div>` : can('serve.manage') ? html`<a class="btn" href="#/serving">Serving</a>` : ''}
       </div>
       ${errorBox()}
+      ${lateKotsBox()}
       ${ui.event ? eventStrip(ui.event) : ''}
       ${ui.picking ? newOrderForm() : ''}
       ${ui.advForm ? advanceTakeForm() : ''}
@@ -814,7 +819,7 @@ function tableGrid() {
     }
     const s = orderState(o);
     const who = guest?.guestName ?? o.guestName;
-    return html`<a class="tcell ${s} ${nc ? 'nc' : ''}" href="${orderHref(o)}" aria-label="${t}, ${STATE_TEXT[s]}${o.notSent ? ', not sent yet' : ''}">${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}<span class="tn">${label}</span>${who ? html`<span class="tg">${who}</span>` : ''}
+    return html`<a class="tcell ${s} ${nc ? 'nc' : ''} ${svWorst(o.id)?.state === 'late' ? 'svlate' : ''}" href="${orderHref(o)}" aria-label="${t}, ${STATE_TEXT[s]}${o.notSent ? ', not sent yet' : ''}">${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}<span class="tn">${label}</span>${who ? html`<span class="tg">${who}</span>` : ''}
       <span class="ta">${rs(s === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span><span class="ts">${nc ? html`<span class="ncbadge">NC</span> ` : ''}${STATE_SHORT[s]} · ${since(o.openedAt)}</span>${svTile(o)}</a>`;
   };
   const used = (t) => busy.has(t.toLowerCase()) || !!stayAt(t);
@@ -1566,10 +1571,6 @@ async function settleScreen(billId) {
     const advanceAccts = [...cache.stays.map((s) => ({ id: s.accountId, name: `Room ${s.room} · ${s.guestName}`, bal: s.balancePaise })), ...cache.credit.map((c) => ({ id: c.id, name: c.name, bal: c.balancePaise }))].filter((a) => a.bal < 0);
     const modes = [['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card'], ['room', 'Post to room'], ['credit', 'Credit account'], ['comp', 'Complimentary'], ['advance', 'Use advance']];
     const done = left === 0 || diffOk(left);
-    // Cash: the note handed over, and the change, worked out as it is typed or tapped.
-    const thisAmt = left > 0 ? (ui.amount !== undefined ? toPaise(ui.amount) : shareOf(due, left)) : null;
-    const given = ui.tendered ? toPaise(ui.tendered) : null;
-    const notes = thisAmt ? [...new Set([Math.ceil(thisAmt / 10000) * 10000, Math.ceil(thisAmt / 50000) * 50000, Math.ceil(thisAmt / 100000) * 100000, Math.ceil(thisAmt / 200000) * 200000])].filter((n) => n > thisAmt).slice(0, 4) : [];
     paint(shell('#/', html`
       ${pageHead(html`Take payment · ${ui.bill.place}`, `Bill ${ui.bill.billNo} · ${ui.bill.entityName}${ui.bill.gstRegistered ? '' : ' · no GST'}`, html`<a class="btn" href="#/">Tables</a>`)}
       ${ui.folio && !ui.together.length && !ui.pays.length ? html`<div class="msg ok ncclose"><span><strong>${/^\d/.test(ui.folio.room) ? 'Room ' : ''}${ui.folio.room} · ${ui.folio.guestName}</strong> is staying: this bill goes on their folio, paid at check-out.</span>
@@ -1592,21 +1593,18 @@ async function settleScreen(billId) {
       </section>
       <section class="panel">
         <div class="due"><div><span class="k">${ui.together.length ? `To pay · ${ui.together.length + 1} bills` : 'To pay'}</span><div class="v">${rs(due)}</div></div>
-          ${ui.pays.length ? html`<div style="text-align:right"><span class="k">${left > 0 ? 'Still to pay' : left < 0 ? 'Paid over' : 'Paid'}</span><div class="v" style="font-size:24px;color:${left > 0 ? 'var(--warn)' : 'var(--go-dark)'}">${rs(Math.abs(left) || paid)}</div></div>` : ''}</div>
+          ${ui.pays.length ? html`<div style="text-align:right"><span class="k">${left > 0 ? (diffOk(left) ? 'Discount' : 'Still to pay') : left < 0 ? 'Tip' : 'Paid'}</span><div class="v" style="font-size:24px;color:${left > 0 ? 'var(--warn)' : 'var(--go-dark)'}">${rs(Math.abs(left) || paid)}</div></div>` : ''}</div>
         ${errorBox()}
         ${!ui.pays.length && !ui.shares ? html`<div><p class="label">Paid in full · one tap settles</p><div class="quick">
           <button class="btn go" type="button" data-act="quick" data-m="cash"><span>Cash</span><span class="s">${rs(due)} exact</span></button>
           ${cache.payAccounts.filter((a) => a.active).map((a) => html`<button class="btn pri" type="button" data-act="quick" data-m="upi" data-id="${a.id}"><span>UPI</span><span class="s">${a.name}</span></button>`)}</div></div>
-          <p class="divider">Or card, room, credit, complimentary, change, part payments</p>` : ''}
+          <p class="divider">Or a different amount, card, room, credit, complimentary, part payments</p>` : ''}
         <div><p class="label">${ui.pays.length ? 'Next payment' : 'Payment by'}</p>
           <div class="chips">${modes.map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${m === k}" data-act="mode" data-m="${k}">${t}</button>`)}</div></div>
         <div class="row small"><span class="quiet" style="font-weight:650">Split equally between</span>${[2, 3, 4, 5, 6].map((n) => html`<button type="button" class="chip" aria-pressed="${ui.shares === n}" data-act="shares" data-n="${n}" aria-label="Split equally between ${n}">${n}</button>`)}
           ${ui.shares ? html`<span class="badge open">Share ${Math.min(ui.pays.length + 1, ui.shares)} of ${ui.shares}</span>` : ''}</div>
         <form class="grid2">
-          ${amountField ? html`<label class="f">${m === 'cash' ? 'Amount for this bill (₹)' : 'Amount (₹)'}<input class="in" inputmode="decimal" data-model="amount" data-live value="${ui.amount ?? (left > 0 ? rupees(shareOf(due, left)) : '')}"></label>` : ''}
-          ${m === 'cash' ? html`<label class="f">Cash given (₹, optional)<input class="in" inputmode="decimal" data-model="tendered" data-live value="${ui.tendered ?? ''}"></label>
-            ${notes.length ? html`<div class="f" style="grid-column:1/-1">Note handed over<div class="chips">${notes.map((n) => html`<button type="button" class="chip" aria-pressed="${given === n}" data-act="tender" data-p="${n}">${rs(n)}</button>`)}</div></div>` : ''}
-            ${given && thisAmt && given > thisAmt ? html`<p class="change" role="status" style="grid-column:1/-1">Give change: ${rs(given - thisAmt)}</p>` : ''}` : ''}
+          ${amountField ? html`<label class="f">${m === 'advance' ? 'Amount (₹)' : 'Amount the guest paid (₹)'}<input class="in" inputmode="decimal" data-model="amount" data-live value="${ui.amount ?? (left > 0 ? rupees(shareOf(due, left)) : '')}"></label>` : ''}
           ${m === 'upi' ? html`<div class="f" style="grid-column:1/-1">QR paid into<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.payAccountId === a.id}" data-act="pick" data-k="payAccountId" data-id="${a.id}">${a.name}</button>`)}</div></div>` : ''}
           ${m === 'card' ? html`<label class="f">Approval code (optional)<input class="in" data-model="cardApproval" value="${ui.cardApproval ?? ''}" maxlength="12" autocomplete="off"></label>
             <label class="f">Card last 4 (optional)<input class="in" inputmode="numeric" data-model="cardLast4" value="${ui.cardLast4 ?? ''}" maxlength="4" autocomplete="off"></label>` : ''}
@@ -1617,21 +1615,22 @@ async function settleScreen(billId) {
           ${m === 'advance' ? html`<div class="f" style="grid-column:1/-1">Whose advance${advanceAccts.length ? html`<div class="chips">${advanceAccts.map((a) => html`<button type="button" class="chip" aria-pressed="${ui.debtorAccountId === a.id}" data-act="pick" data-k="debtorAccountId" data-id="${a.id}">${a.name} · ${rs(-a.bal)} left</button>`)}</div>` : html`<span>Nobody has an advance.</span>`}</div>` : ''}
         </form>
         <div><button class="btn ${left > 0 ? 'pri' : ''}" type="button" data-act="addPay" ${left > 0 ? '' : 'disabled'}>Add this payment</button></div>
-        ${ui.pays.length && left > 0 ? html`<div class="msg warn"><p style="margin-bottom:8px"><strong>${rs(left)} still to pay.</strong> Take another payment, or mark it as a discount (the printed bill stays as it is):</p>
+        ${ui.pays.length && left > 0 && left <= DISCOUNT_FREE ? html`<div class="msg ok"><span><strong>${rs(left)} discount</strong>, counted on its own (${rs(DISCOUNT_FREE)} or less). Or take another payment.</span></div>` : ''}
+        ${ui.pays.length && left > DISCOUNT_FREE ? html`<div class="msg warn"><p style="margin-bottom:8px"><strong>${rs(left)} still to pay.</strong> Take another payment, or pick why it is a discount (the printed bill stays as it is):</p>
           <div class="chips">${reasonsOf('discount').map((r) => html`<button type="button" class="chip" aria-pressed="${ui.diff?.kind === 'discount' && ui.diff.reasonId === r.id}" data-act="diffDisc" data-id="${r.id}">${r.label}</button>`)}</div></div>` : ''}
-        ${left < 0 ? html`<div class="msg warn"><p style="margin-bottom:8px"><strong>Paid ${rs(-left)} more than the bill.</strong> Mark it as a tip for staff, or remove the payment and enter cash given so change is worked out.</p>
-          <button type="button" class="chip" aria-pressed="${ui.diff?.kind === 'tip'}" data-act="diffTip">Mark ${rs(-left)} as a tip</button></div>` : ''}
+        ${left < 0 && -left <= TIP_FREE ? html`<div class="msg ok"><span><strong>${rs(-left)} tip</strong> for staff, counted on its own (${rs(TIP_FREE)} or less).</span></div>` : ''}
+        ${left < 0 && -left > TIP_FREE ? html`<div class="msg warn"><p style="margin-bottom:8px"><strong>${rs(-left)} more than the bill.</strong> A tip over ${rs(TIP_FREE)} needs a remark (or fix the amount if it was typed wrong):</p>
+          <input class="in" data-model="tipNote" data-live maxlength="200" value="${ui.tipNote ?? ''}" placeholder="e.g. Guest said keep it for the staff" aria-label="Remark for the tip"></div>` : ''}
         ${ui.mismatch ? html`<div class="msg warn" role="alert"><p style="margin-bottom:8px">${ui.mismatch}</p><button class="btn" type="button" data-act="settle" data-confirm="1">Settle anyway</button></div>` : ''}
         <div class="paylist"><p class="label">Payments taken</p>
           ${ui.pays.length ? ui.pays.map((p, i) => html`<div class="line"><strong style="min-width:96px">${p.label}</strong><span class="grow quiet small">${p.detail}</span><span class="num" style="font-weight:700">${rs(p.amountPaise)}</span>
             <button class="ibtn danger" type="button" data-act="dropPay" data-i="${i}" title="Remove this payment" aria-label="Remove ${p.label} ${rs(p.amountPaise)}">${ICON.trash}</button></div>`) : html`<p class="quiet small">None yet. The bill closes only when payments add up to the total.</p>`}</div>
-        <div class="paybar"><span class="st ${done ? 'ok' : ''}" role="status">${left === 0 ? 'Paid in full' : diffOk(left) ? (left > 0 ? `Paid, with ${rs(left)} discount` : `Paid, with ${rs(-left)} tip`) : left > 0 ? 'Left to pay ' + rs(left) : 'Over by ' + rs(-left)}</span>
+        <div class="paybar"><span class="st ${done ? 'ok' : ''}" role="status">${left === 0 ? 'Paid in full' : diffOk(left) ? (left > 0 ? `Paid, with ${rs(left)} discount` : `Paid, with ${rs(-left)} tip`) : left > 0 ? 'Left to pay ' + rs(left) : `Write a remark for the ${rs(-left)} tip`}</span>
           <button class="btn go" type="button" data-act="settle" ${done && ui.pays.length ? '' : 'disabled'}>Settle bill</button></div>
       </section></div>`));
   };
   rerender();
 }
-actions.tender = (d) => { ui.tendered = rupees(Number(d.p)); rerender(); };
 /** With "split equally", each payment is an equal share; the last share takes what is left (the odd paise). */
 function shareOf(due, left) {
   if (!ui.shares) return left;
@@ -1667,9 +1666,13 @@ function creditPicker() {
 actions.otherPhone = () => { ui.useGuestPhone = false; ui.newPhone = ''; rerender(); };
 actions.pick = (d) => { ui[d.k] = d.id; rerender(); };
 /** A difference marked to match: a discount (with a reason) when paid less, a tip when paid more. */
-const diffOk = (left) => (left > 0 && ui.diff?.kind === 'discount' && !!ui.diff.reasonId) || (left < 0 && ui.diff?.kind === 'tip');
+/** Tip and discount worked out by themselves (owner, 30 Nov 2026): a tip up to ₹100 and a discount up to ₹50 ask nothing;
+ *  a bigger discount needs a reason, a bigger tip a remark. Cash works like UPI: staff give change themselves. */
+const TIP_FREE = 10000, DISCOUNT_FREE = 5000;
+const diffOk = (left) => (left > 0 && (left <= DISCOUNT_FREE || (ui.diff?.kind === 'discount' && !!ui.diff.reasonId)))
+  || (left < 0 && (-left <= TIP_FREE || !!String(ui.tipNote ?? '').trim()));
+const diffOf = (left) => (left > 0 ? (ui.diff?.reasonId ? ui.diff : { kind: 'discount' }) : left < 0 ? { kind: 'tip', note: String(ui.tipNote ?? '').trim() || undefined } : undefined);
 actions.diffDisc = (d) => { ui.diff = { kind: 'discount', reasonId: d.id }; rerender(); };
-actions.diffTip = () => { ui.diff = ui.diff?.kind === 'tip' ? null : { kind: 'tip' }; rerender(); };
 actions.dropPay = (d) => { ui.pays.splice(Number(d.i), 1); ui.amount = undefined; ui.mismatch = null; ui.diff = null; rerender(); };
 actions.addPay = () => {
   ui.error = null;
@@ -1678,18 +1681,9 @@ actions.addPay = () => {
   const m = ui.mode;
   let amountPaise = ['room', 'credit', 'comp'].includes(m) ? shareOf(due, left) : toPaise(ui.amount ?? rupees(shareOf(due, left)));
   if (!amountPaise || amountPaise <= 0) throw new Error('Type the amount.');
-  // More than is left: on cash, UPI or card it may be a tip (asked on screen); other ways cannot carry one.
+  // More than is left: on cash, UPI or card it is a tip (worked out on screen); other ways cannot carry one.
   if (amountPaise > left && !['cash', 'upi', 'card'].includes(m)) throw new Error('More than what is left to pay.');
-  if (amountPaise > left && m === 'cash' && ui.tendered) throw new Error('Type the bill amount here, and the note handed over as "cash given".');
   const p = { mode: m, amount: rupees(amountPaise), amountPaise, label: { cash: 'Cash', upi: 'UPI', card: 'Card', room: 'Room', credit: 'Credit', comp: 'Complimentary', advance: 'Advance' }[m], detail: '' };
-  if (m === 'cash' && ui.tendered) {
-    const t = toPaise(ui.tendered);
-    if (t === null || t <= 0) throw new Error('Type the cash given in rupees.');
-    if (t < amountPaise) {
-      // Less cash than the bill: what was handed over is what was paid; the rest is still to pay (or a discount).
-      p.amountPaise = t; p.amount = rupees(t); p.detail = 'Cash given';
-    } else { p.tendered = rupees(t); p.detail = t > amountPaise ? `Given ${rs(t)} · change ${rs(t - amountPaise)}` : 'Exact'; }
-  }
   if (m === 'upi') { if (!ui.payAccountId) throw new Error("Choose which account's QR was paid."); p.payAccountId = ui.payAccountId; p.detail = cache.payAccounts.find((a) => a.id === ui.payAccountId).name; }
   if (m === 'card') {
     const code = (ui.cardApproval ?? '').trim().toUpperCase(); const last4 = (ui.cardLast4 ?? '').trim();
@@ -1741,11 +1735,11 @@ actions.settle = async (d) => {
   const dueNow = ui.bill.totalPaise + ui.together.reduce((s2, id) => s2 + ui.others.find((o) => o.bill.id === id).bill.totalPaise, 0);
   const leftNow = dueNow - ui.pays.reduce((s2, p) => s2 + p.amountPaise, 0);
   const body = { billIds: [ui.bill.id, ...ui.together], payments: ui.pays.map(({ label, detail, amountPaise, ...p }) => p), confirm: d.confirm ? ['entity_mismatch'] : [],
-    difference: leftNow !== 0 && diffOk(leftNow) ? ui.diff : undefined };
+    difference: leftNow !== 0 && diffOk(leftNow) ? diffOf(leftNow) : undefined };
   try {
     const r = await api('POST', B() + '/settlements', body);
     const paidBy = [...new Set(ui.pays.map((p) => p.label))].join(' + ');
-    flash = { kind: 'ok', text: `${ui.bill.place}: ${ui.bill.billNo} settled · ${paidBy}.${r.changePaise ? ` Give change: ${rs(r.changePaise)}.` : ''}`, link: [`#/done/${ui.bill.id}`, 'View receipt'] };
+    flash = { kind: 'ok', text: `${ui.bill.place}: ${ui.bill.billNo} settled · ${paidBy}${r.tipPaise ? ` · tip ${rs(r.tipPaise)}` : ''}${r.discountPaise ? ` · discount ${rs(r.discountPaise)}` : ''}.${r.changePaise ? ` Give change: ${rs(r.changePaise)}.` : ''}`, link: [`#/done/${ui.bill.id}`, 'View receipt'] };
     go('#/');
   } catch (e) {
     if (e.code === 'entity_mismatch') { ui.mismatch = e.message; rerender(); return; }
@@ -5827,7 +5821,7 @@ async function exceptionsScreen(day = me.business.shiftDay) {
   // Made with no internet (27 Nov 2026): kept with their printed numbers; anything that differs from its paper is listed.
   const off = await api('GET', `${B()}/offline/day?day=${encodeURIComponent(day)}`).catch(() => null);
   const kind = { void: 'Void', reprint: 'Reprint', kot_cancel: 'KOT line cancelled', discount: 'Discount', comp: 'Complimentary', limit_warning: 'Limit warning', credit_note: 'Credit note', stock_waste: 'Stock breakage or waste', stock_count: 'Stock count variance', pay_change: 'Payment type changed',
-    serve_undo: 'Served mark undone', serve_manager: 'Marked served by a manager' };
+    serve_undo: 'Served mark undone', serve_manager: 'Marked served by a manager or at the counter' };
   const modeName = { cash: 'Cash', upi: 'UPI', card: 'Card', room: 'Posted to rooms', credit: 'On credit', comp: 'Complimentary', advance: 'Advances used' };
   const ev = (k) => d.events[k] ?? { n: 0, paise: 0 };
   const df = (k) => d.differences[k] ?? { n: 0, paise: 0 };
@@ -7288,6 +7282,47 @@ function svWorst(orderId) {
   return w.sort((a, b) => SV_RANK[b.state] - SV_RANK[a.state] || a.leftMins - b.leftMins)[0];
 }
 const svTile = (o) => { const w = svWorst(o.id); return !w ? '' : w.state === 'all' ? html`<span class="svc done">All served</span>` : svChip(w); };
+// Late KOTs (owner, 30 Nov 2026): on the Tables screen and the Counter's Restaurant panel, every KOT still waiting 30
+// minutes after the KOT time, oldest first, with Served. Anyone signed in at the counter may press it: their name, no
+// photo. They can undo it for 2 minutes; after that a manager, on Tables › Serving.
+const LATE_KOT_MS = 30 * 60_000;
+function lateKots() {
+  const by = new Map();
+  for (const l of ui.svLive ?? []) if (l.servedAt === null && Date.now() - l.sentAt > LATE_KOT_MS) by.set(l.kotId, [...(by.get(l.kotId) ?? []), l]);
+  return [...by.values()].map((ls) => ({ kotId: ls[0].kotId, kotNo: ls[0].kotNo, place: ls[0].place, sentAt: ls[0].sentAt, items: ls }))
+    .sort((a, b) => a.sentAt - b.sentAt);
+}
+function lateKotsBox() {
+  const ks = lateKots();
+  const last = ui.lateLast && ui.lateLast.until > Date.now() ? ui.lateLast : null;
+  if (!ks.length && !last) return '';
+  return html`<section class="latekots" aria-label="Late KOTs"><div class="row between"><h2>Late KOTs · waiting over 30 min</h2>${ks.length ? html`<span class="lkcount">${ks.length}</span>` : ''}</div>
+    ${last ? html`<div class="msg ok"><div class="row between"><span>${last.place}: ${plural(last.items, 'item')} marked served at ${time(last.at)}</span><button class="btn sm" type="button" data-act="lateUndo">Undo</button></div></div>` : ''}
+    ${ks.map((k) => ui.lateOpen === k.kotId ? html`<div class="lkrow open"><strong>${k.place} · KOT ${k.kotNo} · ${Math.floor((Date.now() - k.sentAt) / 60000)} min waiting</strong>
+        <p class="small quiet" style="margin:0">Untick anything not going out now. Saved with your name, no photo.</p>
+        ${k.items.map((i) => html`<label class="lkcheck"><input type="checkbox" data-act-change="lateTick" data-n="${i.lineNo}" ${ui.lateTicks?.[i.lineNo] === false ? '' : 'checked'}><span class="grow">${i.qty} × ${i.name}</span>${svChip(i)}</label>`)}
+        <div class="row"><button class="btn bad" type="button" data-act="lateServed" data-id="${k.kotId}">Served</button><button class="btn ghost" type="button" data-act="lateClose">Cancel</button></div></div>`
+      : html`<div class="lkrow"><div class="grow"><strong>${k.place} · KOT ${k.kotNo} · ${Math.floor((Date.now() - k.sentAt) / 60000)} min waiting</strong>
+        <small>${k.items.map((i) => `${i.qty} × ${i.name}`).join(', ')} · sent ${time(k.sentAt)}</small></div>
+        <button class="btn bad" type="button" data-act="lateOpen" data-id="${k.kotId}">Served</button></div>`)}</section>`;
+}
+actions.lateOpen = (d) => { ui.lateOpen = d.id; ui.lateTicks = {}; rerender(); };
+actions.lateClose = () => { ui.lateOpen = null; rerender(); };
+actions.lateTick = (d, el) => { ui.lateTicks = { ...ui.lateTicks, [d.n]: el.checked }; };
+actions.lateServed = async (d) => {
+  const k = lateKots().find((x) => x.kotId === d.id);
+  const lines = (k?.items ?? []).filter((i) => ui.lateTicks?.[i.lineNo] !== false).map((i) => i.lineNo);
+  if (!lines.length) { ui.error = 'Tick at least one item.'; rerender(); return; }
+  const r = await api('POST', `${B()}/serving/counter`, { kotId: d.id, lines });
+  ui.lateLast = { batch: r.batch, at: r.at, items: r.items, until: r.undoUntil, place: k.place };
+  ui.lateOpen = null; ui.error = null;
+  ui.svLive = (await api('GET', `${B()}/serving/live`)).lines; rerender();
+  setTimeout(() => { if (ui.lateLast?.batch === r.batch) rerender(); }, r.undoUntil - Date.now() + 500);
+};
+actions.lateUndo = async () => {
+  await api('POST', `${B()}/serving/counter/undo/${ui.lateLast.batch}`);
+  ui.lateLast = null; ui.svLive = (await api('GET', `${B()}/serving/live`)).lines; rerender();
+};
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
 /** Every 30 seconds on the tables and serving screens: the timers move, unless someone is typing. */
@@ -8097,11 +8132,11 @@ function servingCard(sv, day) {
       <div class="dc-tile ${sv.undoneByManager ? 'warn' : 'none'}"><span class="k">Undone by manager</span><span class="v">${sv.undoneByManager}</span><span class="n">${sv.undoneByManager ? 'see below' : 'none'}</span></div>
       <div class="dc-tile ${sv.undoneByServer ? 'warn' : 'none'}"><span class="k">Undone by server (2 min)</span><span class="v">${sv.undoneByServer}</span><span class="n">${sv.serverUndos.map((x) => `${x.name} ${x.n}`).join(' · ') || 'none'}</span></div>
       <div class="dc-tile ${sv.undoneNotServed.length ? 'bad' : 'none'}"><span class="k">Undone, not served again</span><span class="v">${sv.undoneNotServed.length}</span><span class="n">${sv.undoneNotServed.length ? 'check' : 'none'}</span></div>
-      <div class="dc-tile ${sv.managerMarks ? 'warn' : 'none'}"><span class="k">Served by manager, no photo</span><span class="v">${sv.managerMarks}</span><span class="n">${sv.managerMarks ? 'see below' : 'none'}</span></div>
+      <div class="dc-tile ${sv.managerMarks ? 'warn' : 'none'}"><span class="k">Marked at the PC, no photo</span><span class="v">${sv.managerMarks}</span><span class="n">${sv.managerMarks ? 'see below' : 'none'}</span></div>
       <div class="dc-tile ${sv.wrongPins ? 'warn' : 'none'}"><span class="k">Wrong server PINs</span><span class="v">${sv.wrongPins}</span><span class="n">${sv.wrongPins ? 'someone may be guessing' : 'none'}</span></div></div>
     ${sv.worst.length ? html`<h3 style="margin:0">Most late</h3><ul class="dc-list">${sv.worst.map((w) => html`<li><span>${w.place} · ${w.qty} × ${w.name}</span><strong>${w.lateMins} min late · ${time(w.servedAt)} · ${w.by ?? ''}${photo(w)}</strong></li>`)}</ul>` : ''}
     ${sv.log.length ? html`<h3 style="margin:0">Undos and manager taps</h3><div class="scroll"><table class="t"><thead><tr><th>Time</th><th>Table · item</th><th>What</th><th>Who</th><th>Reason</th></tr></thead><tbody>
-      ${sv.log.map((e) => html`<tr><td>${time(e.at)}</td><td>${e.ref}</td><td>${e.kind === 'serve_manager' ? 'Served by manager, no photo' : e.server ? 'Undone by server within 2 min' : 'Undone by manager'}</td><td>${e.by ?? ''}</td><td>${e.reason ?? ''}</td></tr>`)}
+      ${sv.log.map((e) => html`<tr><td>${time(e.at)}</td><td>${e.ref}</td><td>${e.kind === 'serve_manager' ? 'Marked at the PC, no photo' : e.server ? 'Undone by server within 2 min' : 'Undone by manager'}</td><td>${e.by ?? ''}</td><td>${e.reason ?? ''}</td></tr>`)}
       ${sv.undoneNotServed.map((x) => html`<tr><td>${time(x.at)}</td><td>${x.place} · ${x.qty} × ${x.name}</td><td><span class="badge bad">Undone, not served again</span></td><td>${x.by ?? ''}</td><td>${x.reason ?? ''}</td></tr>`)}</tbody></table></div>` : ''}
     <p class="small quiet" style="margin:0">Late is worked out from the first time an item was marked served, so an undo never makes a late item look on time. Times can't be typed or changed.</p></section>`;
 }
