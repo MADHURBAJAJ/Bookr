@@ -22,11 +22,12 @@ interface ItemRow {
   sent_at: number; media_type: string; caption: string | null; kind: string | null; read_status: string; read_note: string | null;
   extracted_json: string | null; amount_paise: number | null; utr: string | null; bill_no: string | null; doc_at: number | null;
   status: string; duplicate_of: string | null; paid_as: string | null; tip_paise: number | null; reviewed_by: string | null; reviewed_at: number | null;
+  ask_mark: string | null; ask_mark_by: string | null; ask_mark_at: number | null; ask_mark_reason: string | null;
 }
 const ITEM_SQL = `SELECT i.id, i.group_id, g.name AS group_name, i.wa_message_id, i.sender_number, i.sender_name, i.sent_at, i.media_type, i.caption,
     i.kind, i.read_status, i.read_note, i.extracted_json, i.amount_paise, i.utr, i.bill_no, i.doc_at, i.status, i.duplicate_of,
-    i.paid_as, i.tip_paise, u.name AS reviewed_by, i.reviewed_at
-  FROM wa_items i JOIN wa_groups g ON g.id = i.group_id LEFT JOIN users u ON u.id = i.reviewed_by`;
+    i.paid_as, i.tip_paise, u.name AS reviewed_by, i.reviewed_at, i.ask_mark, mu.name AS ask_mark_by, i.ask_mark_at, i.ask_mark_reason
+  FROM wa_items i JOIN wa_groups g ON g.id = i.group_id LEFT JOIN users u ON u.id = i.reviewed_by LEFT JOIN users mu ON mu.id = i.ask_mark_by`;
 
 function itemOut(r: ItemRow) {
   let reading: Record<string, any> | null = null;
@@ -37,7 +38,10 @@ function itemOut(r: ItemRow) {
     amountPaise: r.amount_paise, utr: r.utr, billNo: r.bill_no, docAt: r.doc_at, status: r.status, duplicateOf: r.duplicate_of,
     legible: reading?.legible ?? null, app: reading?.upi?.app ?? null, payee: reading?.upi?.payee_vpa ?? reading?.upi?.payee_name ?? null,
     payer: reading?.upi?.payer_name ?? null, items: reading?.bill?.items ?? null,
-    paidAs: r.paid_as, tipPaise: r.tip_paise, reviewedBy: r.reviewed_by, reviewedAt: r.reviewed_at,
+    paidAs: r.paid_as, tipPaise: r.tip_paise, reviewedBy: r.reviewed_by, reviewedAt: r.reviewed_at, messageId: r.wa_message_id,
+    mark: r.ask_mark ? { mark: r.ask_mark as AskMark, by: r.ask_mark_by, at: r.ask_mark_at, reason: r.ask_mark_reason } : null,
+    pause: null as null | { id: string; mark: AskMark; fromAt: number; toAt: number; by: string | null },
+    bookr: null as null | { messages: { at: number; text: string; status: string; reply: { text: string; by: string | null; understood: boolean } | null }[]; tickedAt: number | null; unasked: string[] },
   };
 }
 type Item = ReturnType<typeof itemOut>;
@@ -63,6 +67,12 @@ export async function inbox(db: DB, bid: string, tab: Tab) {
   ]);
   const byId = new Map(rows.map((r) => [r.id, itemOut(r)]));
   const ids = [...byId.keys()];
+  const [pauses, lines] = await Promise.all([livePauses(db, bid), bookrLines(db, bid, [...byId.values()].map((i) => ({ id: i.id, messageId: i.messageId })))]);
+  for (const it of byId.values()) {
+    const p = pauseOver(pauses, it.sentAt);
+    it.pause = p ? { id: p.id, mark: p.mark, fromAt: p.fromAt, toAt: p.toAt, by: p.by } : null;
+    it.bookr = lines.get(it.id) ?? null;
+  }
   const pairs = ids.length ? await all<{ id: string; upi_item_id: string; bill_item_id: string; confidence: number; reasons: string; by_hand: number }>(db,
     `SELECT id, upi_item_id, bill_item_id, confidence, reasons, by_hand FROM wa_pairs WHERE business_id = ? AND upi_item_id IN (SELECT value FROM json_each(?))`,
     bid, JSON.stringify(ids)) : [];
@@ -308,4 +318,145 @@ export async function setPostChecks(db: DB, bid: string, user: string, id: strin
 /** The stored file of a photo, for the inbox (signed-in Owner or Accountant of its business only). */
 export async function itemFile(db: DB, bid: string, id: string) {
   return one<{ file_key: string; media_type: string }>(db, 'SELECT file_key, media_type FROM wa_items WHERE id = ? AND business_id = ?', id, bid);
+}
+
+// ----- Don't ask / Ignore (approved 30 Nov 2026, mock dont-ask v3)
+
+export const MARKS = ['no_ask', 'ignore'] as const;
+export type AskMark = (typeof MARKS)[number];
+/** A paused window is at most a day long, and starts no further back than this. */
+export const PAUSE_MAX_MS = 24 * 60 * 60_000;
+export const PAUSE_BACK_MS = 8 * 24 * 60 * 60_000;
+
+/** What a new mark does at once to what Bookr already has about those photos (`where` picks them from wa_items i). */
+function settleMarked(db: DB, bid: string, user: string, mark: AskMark, where: string, args: unknown[], t: number) {
+  const msgs = `SELECT i.wa_message_id FROM wa_items i WHERE i.business_id = ? AND ${where}`;
+  const ids = `SELECT i.id FROM wa_items i WHERE i.business_id = ? AND ${where}`;
+  // Questions about them: those already asked close (no reminder follows); Ignore closes every check on them.
+  const asked = mark === 'ignore' ? '' : ' AND c.asked_at IS NOT NULL';
+  return [
+    stmt(db, `UPDATE wa_outbox SET status = 'dropped', error = ? WHERE business_id = ? AND status = 'queued'
+      AND (${mark === 'ignore' ? `(kind = 'react' AND react_to_id IN (${msgs})) OR ` : ''}(kind = 'message' AND (quote_id IN (${msgs}) OR check_id IN (SELECT id FROM wa_checks WHERE item_id IN (${ids})))))`,
+      mark === 'ignore' ? 'marked Ignore' : "marked Don't ask", bid, ...(mark === 'ignore' ? [bid, ...args] : []), bid, ...args, bid, ...args),
+    stmt(db, `UPDATE wa_checks AS c SET state = 'closed', closed_by = ?, closed_at = ?, updated_at = ? WHERE c.business_id = ? AND c.state != 'closed'${asked}
+      AND (c.item_id IN (${ids}) OR c.id IN (SELECT o.check_id FROM wa_outbox o WHERE o.kind = 'message' AND o.quote_id IN (${msgs})))`,
+      user, t, t, bid, bid, ...args, bid, ...args),
+  ];
+}
+/** After a mark is taken off: checks on those photos that were never asked go, so the next run makes them again and asks
+ *  if the photo is still recent (within 6 hours). */
+const forgetUnasked = (db: DB, bid: string, where: string, args: unknown[]) =>
+  stmt(db, `DELETE FROM wa_checks WHERE business_id = ? AND state = 'open' AND asked_at IS NULL AND answered_at IS NULL
+    AND item_id IN (SELECT i.id FROM wa_items i WHERE i.business_id = ? AND ${where}) AND NOT EXISTS (SELECT 1 FROM wa_outbox o WHERE o.check_id = wa_checks.id)`,
+    bid, bid, ...args);
+
+export async function markItems(db: DB, bid: string, user: string, itemIds: string[], mark: AskMark, reason: string | null, t = now()) {
+  const found = await all<{ id: string; ask_mark: string | null }>(db,
+    'SELECT id, ask_mark FROM wa_items WHERE business_id = ? AND id IN (SELECT value FROM json_each(?))', bid, JSON.stringify(itemIds));
+  if (found.length !== new Set(itemIds).size) throw new InboxError(404, 'Photo not found.');
+  const ss: D1PreparedStatement[] = [];
+  for (const f of found) {
+    ss.push(stmt(db, 'UPDATE wa_items SET ask_mark = ?, ask_mark_by = ?, ask_mark_at = ?, ask_mark_reason = ? WHERE id = ?', mark, user, t, reason, f.id),
+      audit(db, bid, user, 'wa.ask_mark', 'wa_items', f.id, { mark: f.ask_mark }, { mark, reason }, t),
+      ...settleMarked(db, bid, user, mark, 'i.id = ?', [f.id], t));
+  }
+  for (let k = 0; k < ss.length; k += 50) await db.batch(ss.slice(k, k + 50));
+  return found.length;
+}
+
+export async function unmarkItem(db: DB, bid: string, user: string, id: string, t = now()) {
+  const f = await one<{ ask_mark: string | null; ask_mark_reason: string | null }>(db, 'SELECT ask_mark, ask_mark_reason FROM wa_items WHERE id = ? AND business_id = ?', id, bid);
+  if (!f) throw new InboxError(404, 'Photo not found.');
+  if (!f.ask_mark) return;
+  await db.batch([
+    stmt(db, 'UPDATE wa_items SET ask_mark = NULL, ask_mark_by = NULL, ask_mark_at = NULL, ask_mark_reason = NULL WHERE id = ?', id),
+    audit(db, bid, user, 'wa.ask_unmark', 'wa_items', id, { mark: f.ask_mark, reason: f.ask_mark_reason }, { mark: null }, t),
+    forgetUnasked(db, bid, 'i.id = ?', [id]),
+  ]);
+}
+
+const IN_PAUSE = 'i.sent_at >= ? AND i.sent_at < ? AND i.ask_mark IS NULL';
+
+export async function addPause(db: DB, bid: string, user: string, p: { fromAt: number; toAt: number; mark: AskMark; reason: string | null }, t = now()) {
+  if (!(p.toAt > p.fromAt)) throw new InboxError(400, 'The end must be after the start.');
+  if (p.toAt - p.fromAt > PAUSE_MAX_MS) throw new InboxError(400, 'Pause at most a day at a time.');
+  if (p.fromAt < t - PAUSE_BACK_MS || p.fromAt > t + PAUSE_MAX_MS) throw new InboxError(400, 'Pause a time in the last week.');
+  const id = newId();
+  await db.batch([
+    stmt(db, 'INSERT INTO wa_pauses (id, business_id, from_at, to_at, mark, reason, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, bid, p.fromAt, p.toAt, p.mark, p.reason, user, t),
+    audit(db, bid, user, 'wa.pause.add', 'wa_pauses', id, null, { fromAt: p.fromAt, toAt: p.toAt, mark: p.mark, reason: p.reason }, t),
+    ...settleMarked(db, bid, user, p.mark, IN_PAUSE, [p.fromAt, p.toAt], t),
+  ]);
+  return id;
+}
+
+export async function removePause(db: DB, bid: string, user: string, id: string, t = now()) {
+  const p = await one<{ from_at: number; to_at: number; mark: string; reason: string | null }>(db,
+    'SELECT from_at, to_at, mark, reason FROM wa_pauses WHERE id = ? AND business_id = ? AND removed_at IS NULL', id, bid);
+  if (!p) throw new InboxError(404, 'Pause not found.');
+  await db.batch([
+    stmt(db, 'UPDATE wa_pauses SET removed_by = ?, removed_at = ? WHERE id = ?', user, t, id),
+    audit(db, bid, user, 'wa.pause.remove', 'wa_pauses', id, { fromAt: p.from_at, toAt: p.to_at, mark: p.mark, reason: p.reason }, null, t),
+    forgetUnasked(db, bid, IN_PAUSE, [p.from_at, p.to_at]),
+  ]);
+}
+
+export interface Pause { id: string; fromAt: number; toAt: number; mark: AskMark; reason: string | null; by: string | null; at: number }
+async function livePauses(db: DB, bid: string): Promise<Pause[]> {
+  return (await all<{ id: string; from_at: number; to_at: number; mark: AskMark; reason: string | null; by: string | null; created_at: number }>(db,
+    `SELECT p.id, p.from_at, p.to_at, p.mark, p.reason, u.name AS by, p.created_at FROM wa_pauses p LEFT JOIN users u ON u.id = p.created_by
+     WHERE p.business_id = ? AND p.removed_at IS NULL ORDER BY p.from_at DESC LIMIT 100`, bid))
+    .map((r) => ({ id: r.id, fromAt: r.from_at, toAt: r.to_at, mark: r.mark, reason: r.reason, by: r.by, at: r.created_at }));
+}
+/** The pause covering a photo's sent time: Ignore first, then the newest. */
+const pauseOver = (ps: Pause[], at: number) => ps.filter((p) => at >= p.fromAt && at < p.toAt).sort((a, b) => (a.mark === b.mark ? b.at - a.at : a.mark === 'ignore' ? -1 : 1))[0] ?? null;
+
+/** The live pauses (with how many photos each covers) and the history of marks. */
+export async function pausesView(db: DB, bid: string) {
+  const ps = await livePauses(db, bid);
+  const counts = await Promise.all(ps.map((p) => one<{ n: number }>(db, 'SELECT count(*) AS n FROM wa_items WHERE business_id = ? AND sent_at >= ? AND sent_at < ?', bid, p.fromAt, p.toAt)));
+  const history = await all<{ action: string; row_id: string; before: string | null; after: string | null; created_at: number; by: string | null; caption: string | null; kind: string | null; amount_paise: number | null; sent_at: number | null }>(db,
+    `SELECT a.action, a.row_id, a.before, a.after, a.created_at, u.name AS by, i.caption, i.kind, i.amount_paise, i.sent_at
+     FROM audit_log a LEFT JOIN users u ON u.id = a.user_id LEFT JOIN wa_items i ON a.row_table = 'wa_items' AND i.id = a.row_id
+     WHERE a.business_id = ? AND a.action IN ('wa.ask_mark', 'wa.ask_unmark', 'wa.pause.add', 'wa.pause.remove') ORDER BY a.created_at DESC LIMIT 50`, bid);
+  return {
+    pauses: ps.map((p, k) => ({ ...p, photos: counts[k]?.n ?? 0 })),
+    history: history.map((h) => {
+      const v = JSON.parse(h.after ?? h.before ?? '{}');
+      return { action: h.action, at: h.created_at, by: h.by, mark: v.mark ?? JSON.parse(h.before ?? '{}').mark ?? null, reason: v.reason ?? null, fromAt: v.fromAt ?? null, toAt: v.toAt ?? null,
+        photo: h.sent_at != null ? { kind: h.kind, amountPaise: h.amount_paise, sentAt: h.sent_at, caption: h.caption } : null };
+    }),
+  };
+}
+
+/** What Bookr did in the group about each photo: its messages (with any staff reply), the ✅, and checks not asked. */
+async function bookrLines(db: DB, bid: string, items: { id: string; messageId: string }[]) {
+  const out = new Map<string, { messages: { at: number; text: string; status: string; reply: { text: string; by: string | null; understood: boolean } | null }[]; tickedAt: number | null; unasked: string[] }>();
+  if (!items.length) return out;
+  const byMsg = new Map(items.map((i) => [i.messageId, i.id]));
+  const get = (id: string) => { let v = out.get(id); if (!v) out.set(id, v = { messages: [], tickedAt: null, unasked: [] }); return v; };
+  const ids = JSON.stringify(items.map((i) => i.id)), msgs = JSON.stringify(items.map((i) => i.messageId));
+  const [sent, reacts, unasked] = await Promise.all([
+    all<{ quote_id: string | null; item_id: string | null; text: string; status: string; created_at: number; served_at: number | null; answer_text: string | null; answer_json: string | null; answer_by: string | null; check_id: string | null }>(db,
+      `SELECT o.quote_id, c.item_id, o.text, o.status, o.created_at, o.served_at, c.answer_text, c.answer_json, c.answer_by, o.check_id
+       FROM wa_outbox o LEFT JOIN wa_checks c ON c.id = o.check_id
+       WHERE o.business_id = ? AND o.kind = 'message' AND (o.quote_id IN (SELECT value FROM json_each(?)) OR c.item_id IN (SELECT value FROM json_each(?))) ORDER BY o.created_at`, bid, msgs, ids),
+    all<{ react_to_id: string; created_at: number }>(db,
+      `SELECT react_to_id, created_at FROM wa_outbox WHERE business_id = ? AND kind = 'react' AND status IN ('queued', 'sent') AND react_to_id IN (SELECT value FROM json_each(?))`, bid, msgs),
+    all<{ item_id: string; note: string }>(db,
+      `SELECT item_id, note FROM wa_checks WHERE business_id = ? AND state = 'open' AND asked_at IS NULL AND item_id IN (SELECT value FROM json_each(?))`, bid, ids),
+  ]);
+  const replied = new Set<string>();
+  for (const m of sent) {
+    const id = (m.quote_id && byMsg.get(m.quote_id)) || m.item_id;
+    if (!id) continue;
+    // A check's staff answer is shown once, under its first message.
+    const reply = m.answer_text && m.check_id && !replied.has(m.check_id)
+      ? { text: m.answer_text, by: m.answer_by, understood: !!m.answer_json && JSON.parse(m.answer_json).as !== 'unclear' } : null;
+    if (reply) replied.add(m.check_id!);
+    get(id).messages.push({ at: m.served_at ?? m.created_at, text: m.text.replace(/\{poster\} ?/g, ''), status: m.status, reply });
+  }
+  for (const r of reacts) { const id = byMsg.get(r.react_to_id); if (id) get(id).tickedAt = r.created_at; }
+  for (const u of unasked) get(u.item_id).unasked.push(u.note);
+  return out;
 }

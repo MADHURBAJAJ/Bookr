@@ -47,7 +47,16 @@ export interface ProofItem {
   messageId: string;
   replyTo: string | null;
   sender: string | null;
+  /** Marked Don't ask (by itself or by a paused window): no question about it in the group; still matched and ticked. */
+  noAsk?: boolean;
 }
+
+/**
+ * The Don't ask / Ignore mark of a photo (alias `i`): its own mark, else that of a live paused window its sent time falls
+ * in (Ignore first). Ignored photos are left out of matching altogether (30 Nov 2026).
+ */
+export const MARK_SQL = `coalesce(i.ask_mark, (SELECT p.mark FROM wa_pauses p WHERE p.business_id = i.business_id AND p.removed_at IS NULL
+    AND i.sent_at >= p.from_at AND i.sent_at < p.to_at ORDER BY p.mark = 'ignore' DESC, p.created_at DESC LIMIT 1))`;
 
 export interface Evidence { itemId: string; kind: 'upi' | 'bill' | 'card'; amountPaise: number | null; sentAt: number; docAt: number | null; caption: string | null; how: string }
 export type RowStatus = 'waiting' | 'matched' | 'difference' | 'missing' | 'not_needed';
@@ -424,14 +433,14 @@ export async function loadProof(db: DB, businessId: string, from: number, to: nu
   const late = dates.length ? ` OR (i.sent_at > ? AND i.sent_at <= ? AND (${dates.map(() => '(i.caption LIKE ? OR i.bill_no LIKE ?)').join(' OR ')}))` : '';
   const lateArgs = dates.length ? [hi, hi + 30 * 24 * 60 * MIN, ...dates.flatMap((d) => [`%${d}%`, `%${d}%`])] : [];
   const rows = await all<{ id: string; kind: ProofItem['kind']; amount_paise: number | null; bill_no: string | null; card_approval: string | null;
-    caption: string | null; sent_at: number; doc_at: number | null; wa_message_id: string; reply_to_id: string | null; sender: string | null; read_status: string; status: string }>(db,
+    caption: string | null; sent_at: number; doc_at: number | null; wa_message_id: string; reply_to_id: string | null; sender: string | null; read_status: string; status: string; mark: string | null }>(db,
     `SELECT i.id, i.kind, i.amount_paise, i.bill_no, i.card_approval, i.caption, i.sent_at, i.doc_at, i.wa_message_id, i.reply_to_id,
-       coalesce(i.sender_name, i.sender_number) AS sender, i.read_status, i.status
+       coalesce(i.sender_name, i.sender_number) AS sender, i.read_status, i.status, ${MARK_SQL} AS mark
      FROM wa_items i JOIN wa_groups g ON g.id = i.group_id
      WHERE i.business_id = ? AND g.pos_proof = 1 AND (i.kind IS NULL OR i.kind NOT IN ('bill_register', 'expense_list', 'cash_summary')) AND (i.sent_at BETWEEN ? AND ?${late}) ORDER BY i.sent_at`, businessId, lo, hi, ...lateArgs);
-  const items: ProofItem[] = rows.filter((r) => r.read_status === 'read' && r.status !== 'rejected' && r.status !== 'duplicate')
+  const items: ProofItem[] = rows.filter((r) => r.read_status === 'read' && r.status !== 'rejected' && r.status !== 'duplicate' && r.mark !== 'ignore')
     .map((r) => ({ id: r.id, kind: r.kind, amountPaise: r.amount_paise, billNo: r.bill_no, cardApproval: r.card_approval, caption: r.caption,
-      sentAt: r.sent_at, docAt: r.doc_at, messageId: r.wa_message_id, replyTo: r.reply_to_id, sender: r.sender }));
+      sentAt: r.sent_at, docAt: r.doc_at, messageId: r.wa_message_id, replyTo: r.reply_to_id, sender: r.sender, ...(r.mark === 'no_ask' ? { noAsk: true } : {}) }));
   const reading = rows.filter((r) => (r.read_status === 'waiting' || r.read_status === 'reading') && r.sent_at >= from && r.sent_at < to).length;
   const ids = items.map((i) => i.id);
   const pairs: [string, string][] = [];

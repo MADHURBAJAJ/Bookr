@@ -13,7 +13,7 @@ const DAY = '2026-11-28';
 const at = (h: number, m: number) => istToMs(2026, 11, 28, h, m);
 
 let bid: string;
-let owner: Client, accountant: Client;
+let owner: Client, accountant: Client, staff: Client;
 let groupId: string;
 let n = 0;
 
@@ -55,6 +55,7 @@ beforeEach(async () => {
   const h = await businessWithAllRoles('XOXO');
   bid = h.bid;
   ({ owner, accountant } = h.clients);
+  staff = h.clients.entry_staff;
   groupId = crypto.randomUUID();
   await sql`INSERT INTO wa_groups (id, business_id, wa_group_id, name, active, pos_proof, post_checks, created_at) VALUES (${groupId}, ${bid}, '120363000000000001@g.us', 'Guest payment', 1, 1, 1, ${Date.now()})`;
 });
@@ -332,6 +333,86 @@ describe('ticks and questions', () => {
       'Bill C261128012 · ₹1,450 10:20 pm pe cancel hua. Reply: reason.',
       'Bill C261128013 print ke baad badla gaya: ₹1,450 → ₹1,250. Reply: reason.']);
     expect((await checks()).map((c) => [c.scenario, c.note])).toEqual(expect.arrayContaining([[31, 'Printed again (Copy)']]));
+  });
+});
+
+describe("Don't ask and Ignore (30 Nov 2026)", () => {
+  const W = () => `/businesses/${bid}/wa`;
+  const cardOf = async (id: string) => {
+    const r = await accountant.get(`${W()}/inbox?tab=pending`);
+    for (const sh of r.json.shifts) for (const c of sh.cards) for (const it of [c.upi, c.bill, c.other]) if (it?.id === id) return it;
+    return null;
+  };
+
+  it("Don't ask: no question, the ✅ still goes, the check is listed; Ask again asks while the photo is recent", async () => {
+    const lone = await add({ kind: 'upi', amount: 980, sent: at(21, 12) });
+    await settled('C261128008', 1450, at(21, 30));
+    const paid = await add({ kind: 'upi', amount: 1450, sent: at(21, 31), caption: 'C261128008' });
+    expect((await staff.post(`${W()}/items/mark`, { itemIds: [lone.id], mark: 'no_ask' })).status).toBe(403);
+    expect((await accountant.post(`${W()}/items/mark`, { itemIds: [lone.id, paid.id], mark: 'no_ask', reason: 'staff testing' })).json).toEqual({ marked: 2 });
+    await checkShift(env.DB, bid, DAY, at(21, 40));
+    const o = await outbox();
+    expect(o.filter((x) => x.kind === 'message')).toEqual([]);
+    expect(o.filter((x) => x.kind === 'react').map((x) => x.react_to_id)).toEqual([paid.msg]);
+    const list = (await accountant.get(`${W()}/checks?day=${DAY}`)).json.checks;
+    expect(list.map((c: any) => [c.scenario, c.state, c.askedAt, c.mark?.mark])).toEqual([[11, 'open', null, 'no_ask']]);
+    const card = await cardOf(lone.id);
+    expect(card.mark).toEqual(expect.objectContaining({ mark: 'no_ask', reason: 'staff testing' }));
+    expect(card.bookr.unasked).toHaveLength(1);
+
+    expect((await accountant.post(`${W()}/items/${lone.id}/unmark`)).status).toBe(200);
+    await checkShift(env.DB, bid, DAY, at(21, 45));
+    expect((await outbox()).filter((x) => x.kind === 'message').map((x) => x.quote_id)).toEqual([lone.msg]);
+    const history = (await owner.get(`${W()}/pauses`)).json.history;
+    expect(history.map((h: any) => [h.action, h.mark])).toEqual([['wa.ask_unmark', 'no_ask'], ['wa.ask_mark', 'no_ask'], ['wa.ask_mark', 'no_ask']]);
+  });
+
+  it("Don't ask on a question already asked closes it, with no reminder", async () => {
+    await settled('C261128011', 1450, at(21, 0));
+    const photo = await add({ kind: 'bill', amount: 1450, billNo: 'C261128011', caption: 'upi', sent: at(21, 1) });
+    await checkShift(env.DB, bid, DAY, at(21, 16));
+    expect((await outbox()).length).toBe(1);
+    await owner.post(`${W()}/items/mark`, { itemIds: [photo.id], mark: 'no_ask' });
+    await checkShift(env.DB, bid, DAY, at(21, 35));
+    expect((await outbox()).length).toBe(1);
+    expect((await checks()).map((c) => [c.scenario, c.state])).toEqual([[4, 'closed']]);
+    const card = await cardOf(photo.id);
+    expect(card.bookr.messages.map((m: any) => m.text)).toEqual(['Bill C261128011 · ₹1,450 UPI: abhi tak UPI screenshot nahi aaya. Isi bill pe reply karke bhejo.']);
+  });
+
+  it('Ignore: no ✅, not used to match, a queued ✅ is dropped, and it stays in the inbox marked', async () => {
+    await settled('C261128012', 1450, at(21, 0));
+    const shot = await add({ kind: 'upi', amount: 1450, sent: at(21, 2), caption: 'C261128012' });
+    await checkShift(env.DB, bid, DAY, at(21, 3));
+    expect((await outbox()).map((x) => [x.kind, x.status])).toEqual([['react', 'queued']]);
+    await accountant.post(`${W()}/items/mark`, { itemIds: [shot.id], mark: 'ignore' });
+    expect((await outbox()).map((x) => [x.kind, x.status])).toEqual([['react', 'dropped']]);
+    await checkShift(env.DB, bid, DAY, at(21, 30));
+    // The bill now has no proof: Bookr asks about the bill, never about the ignored photo.
+    expect((await outbox()).filter((x) => x.kind === 'message').map((x) => [x.quote_id, x.text.startsWith('Bill C261128012')])).toEqual([[null, true]]);
+    expect((await cardOf(shot.id)).mark.mark).toBe('ignore');
+  });
+
+  it('a paused window: photos in it are not asked about; removing it lets Bookr ask', async () => {
+    const lone = await add({ kind: 'upi', amount: 980, sent: at(21, 12) });
+    const late = await add({ kind: 'upi', amount: 640, sent: at(21, 20) });
+    expect((await staff.post(`${W()}/pauses`, { from: '2026-11-28 21:00', to: '2026-11-28 21:30', mark: 'no_ask' })).status).toBe(403);
+    expect((await accountant.post(`${W()}/pauses`, { from: '2026-11-28 21:00', to: '2026-11-30 21:30', mark: 'no_ask' })).status).toBe(400);
+    vi.useFakeTimers({ now: at(21, 25), toFake: ['Date'] });
+    const r = await accountant.post(`${W()}/pauses`, { from: '2026-11-28 21:00', to: '2026-11-28 21:30', mark: 'no_ask', reason: 'staff testing the group' });
+    vi.useRealTimers();
+    expect(r.status).toBe(201);
+    await checkShift(env.DB, bid, DAY, at(21, 40));
+    expect((await outbox()).filter((x) => x.kind === 'message')).toEqual([]);
+    const v = (await owner.get(`${W()}/pauses`)).json;
+    expect(v.pauses.map((p: any) => [p.mark, p.photos, p.reason])).toEqual([['no_ask', 2, 'staff testing the group']]);
+    expect((await cardOf(late.id)).pause).toEqual(expect.objectContaining({ mark: 'no_ask', fromAt: at(21, 0), toAt: at(21, 30) }));
+    const list = (await accountant.get(`${W()}/checks?day=${DAY}`)).json.checks;
+    expect(list.map((c: any) => [c.mark?.mark, c.mark?.pausedFrom])).toEqual([['no_ask', at(21, 0)], ['no_ask', at(21, 0)]]);
+
+    expect((await accountant.del(`${W()}/pauses/${r.json.id}`)).status).toBe(200);
+    await checkShift(env.DB, bid, DAY, at(21, 45));
+    expect((await outbox()).filter((x) => x.kind === 'message').map((x) => x.quote_id).sort()).toEqual([lone.msg, late.msg].sort());
   });
 });
 
