@@ -47,13 +47,13 @@ const add = (items: string[], how = 'upload', raw = PNG) => sa('POST', `/pos/sta
 const png = (n: number) => new Uint8Array([...PNG.slice(0, -1), n]);
 const view = () => sa('GET', '/pos/staff-proof');
 
-const settled = async (no: string, tenders: [string, number, string?][], paidAt: number, day = DAY, place = 'T4') => {
+const settled = async (no: string, tenders: [string, number, string?][], paidAt: number, day = DAY, place: string | null = 'T4', guest: string | null = null) => {
   const msg = crypto.randomUUID();
   const id = 'pb-' + no;
   await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at) VALUES (${msg}, ${bid}, 'bill_settled', '{}', 'stored', ${T})`;
   const total = tenders.reduce((s, t) => s + t[1], 0);
   await sql`INSERT INTO pos_bills (id, business_id, message_id, bill_no, entity_name, gst_registered, place, printed_at, settled_at, shift_day, gross_paise, discount_paise,
-      cgst_paise, sgst_paise, round_off_paise, total_paise) VALUES (${id}, ${bid}, ${msg}, ${no}, 'Test Co', 1, ${place}, ${paidAt - 60_000}, ${paidAt}, ${day}, ${total * 100}, 0, 0, 0, 0, ${total * 100})`;
+      cgst_paise, sgst_paise, round_off_paise, total_paise, guest_name) VALUES (${id}, ${bid}, ${msg}, ${no}, 'Test Co', 1, ${place}, ${paidAt - 60_000}, ${paidAt}, ${day}, ${total * 100}, 0, 0, 0, 0, ${total * 100}, ${guest})`;
   let k = 0;
   for (const [mode, r, debtor] of tenders) {
     k++;
@@ -124,6 +124,28 @@ describe('the desk list (Staff app)', () => {
     }
     expect((await sa('GET', '/pos/staff-proof/search?q=C11')).json.groups[0].items[0]).toMatchObject({ no: 'C11', shiftDay: addDays(DAY, -2) });
     expect((await sa('GET', '/pos/staff-proof/search?q=C12')).json.groups).toEqual([]);
+  });
+
+  it('each item says its place and guest; search finds the amount typed as on the screenshot (1 Dec 2026)', async () => {
+    await settled('C20', [['upi', 1020]], T - 30_000, DAY, 'OH 7', 'Sample Guest A (test)');
+    await settled('C21', [['upi', 640]], T - 20_000, DAY, 'T2', null);
+    const room = await receipt({ no: 'RCPT/26-27/0031', rupees: 1020, name: '204 · Sample Guest B (test)', at: T - 10_000,
+      extra: { account: { kind: 'room', name: '204 · Sample Guest B (test)' } } });
+    const credit = await receipt({ no: 'RCPT/26-27/0032', rupees: 300, name: 'Test Traders (test)', at: T - 5_000, extra: { account: { kind: 'credit', name: 'Test Traders (test)' } } });
+    const w = (await view()).json.waiting;
+    const by = (id: string) => w.find((i: any) => i.id === id);
+    expect(by('pb-C20')).toMatchObject({ place: 'OH 7', guest: 'Sample Guest A (test)', label: 'OH 7' });
+    expect(by('pb-C21')).toMatchObject({ place: 'T2', guest: null, label: 'T2' });
+    expect(by(room)).toMatchObject({ place: '204', guest: 'Sample Guest B (test)', label: '204 · Sample Guest B (test)' });
+    expect(by(credit)).toMatchObject({ place: null, guest: 'Test Traders (test)' });
+
+    for (const q of ['1020', '1,020', '₹1020', '₹ 1,020.00']) {
+      const ids = (await sa('GET', `/pos/staff-proof/search?q=${encodeURIComponent(q)}`)).json.groups.flatMap((g: any) => g.items.map((i: any) => i.id)).sort();
+      expect(ids).toEqual(['pb-C20', room].sort());
+    }
+    expect((await sa('GET', '/pos/staff-proof/search?q=640')).json.groups.flatMap((g: any) => g.items.map((i: any) => i.no))).toEqual(['C21']);
+    expect((await sa('GET', '/pos/staff-proof/search?q=999')).json.groups).toEqual([]);
+    expect((await sa('GET', '/pos/staff-proof/search?q=sample guest a')).json.groups[0]).toMatchObject({ name: 'Sample Guest A (test)' });
   });
 });
 

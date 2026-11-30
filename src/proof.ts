@@ -33,7 +33,9 @@ export interface ProofItem {
   kind: 'bill' | 'receipt';
   id: string;                // pos_bills.id, or the receipt's POS payment id
   no: string | null;         // bill number, or receipt number (RCPT/26-27/0076); null for an old receipt
-  label: string | null;      // a bill's table or guest; a receipt's account (guest, room or credit account)
+  label: string | null;      // a bill's table or guest; a receipt's account (guest, room or credit account). Kept for older screens.
+  place: string | null;      // 1 Dec 2026: a bill's table or room; a receipt's room when it is on a room account
+  guest: string | null;      // 1 Dec 2026: a bill's guest name; a receipt's guest or credit account name
   phone: string | null;
   amountPaise: number;       // a bill's UPI part, or the receipt's UPI amount
   at: number;
@@ -53,23 +55,39 @@ const LINKED = (kind: 'bill' | 'receipt' | 'advance', key: string) => `EXISTS (S
 /** UPI bills and UPI receipts of these shifts with no proof yet. A booking advance's receipt is proved by its advance. */
 export async function openItems(db: DB, bid: string, shiftDays: string[]): Promise<ProofItem[]> {
   if (!shiftDays.length) return [];
-  const bills = await all<{ id: string; bill_no: string; label: string | null; at: number; shift_day: string; upi: number }>(db,
-    `SELECT b.id, b.bill_no, coalesce(b.place, b.guest_name) AS label, b.settled_at AS at, b.shift_day, sum(l.amount_paise) AS upi
+  const bills = await all<{ id: string; bill_no: string; place: string | null; guest: string | null; at: number; shift_day: string; upi: number }>(db,
+    `SELECT b.id, b.bill_no, b.place, b.guest_name AS guest, b.settled_at AS at, b.shift_day, sum(l.amount_paise) AS upi
      FROM pos_bills b JOIN pos_payment_lines l ON l.bill_id = b.id AND l.mode = 'upi'
      WHERE b.business_id = ? AND b.shift_day IN (${marks(shiftDays)}) AND NOT ${LINKED('bill', 'b.id')}
      GROUP BY b.id`, bid, ...shiftDays, bid);
-  const receipts = await all<{ payment_id: string; amount: number; at: number; shift_day: string; name: string | null; phone: string | null; receipt_no: string | null }>(db,
+  const receipts = await all<{ payment_id: string; amount: number; at: number; shift_day: string; name: string | null; phone: string | null; receipt_no: string | null;
+      account_kind: string | null }>(db,
     `SELECT l.payment_id, sum(l.amount_paise) AS amount, min(l.paid_at) AS at, min(l.shift_day) AS shift_day, max(l.debtor_name) AS name,
-       max(l.debtor_phone) AS phone, max(json_extract(m.body, '$.receiptNo')) AS receipt_no
+       max(l.debtor_phone) AS phone, max(json_extract(m.body, '$.receiptNo')) AS receipt_no, max(json_extract(m.body, '$.account.kind')) AS account_kind
      FROM pos_payment_lines l LEFT JOIN pos_messages m ON m.id = l.message_id
      WHERE l.business_id = ? AND l.bill_id IS NULL AND l.mode = 'upi' AND l.kind IN ('receipt', 'advance') AND l.advance_id IS NULL
        AND l.shift_day IN (${marks(shiftDays)}) AND NOT ${LINKED('receipt', 'l.payment_id')}
      GROUP BY l.payment_id`, bid, ...shiftDays, bid);
   return [
-    ...bills.map((b): ProofItem => ({ kind: 'bill', id: b.id, no: b.bill_no, label: b.label, phone: null, amountPaise: b.upi, at: b.at, shiftDay: b.shift_day })),
-    ...receipts.map((r): ProofItem => ({ kind: 'receipt', id: r.payment_id, no: r.receipt_no, label: r.name, phone: r.phone, amountPaise: r.amount, at: r.at,
-      shiftDay: r.shift_day })),
+    ...bills.map((b): ProofItem => ({ kind: 'bill', id: b.id, no: b.bill_no, label: b.place ?? b.guest, place: b.place, guest: b.guest, phone: null,
+      amountPaise: b.upi, at: b.at, shiftDay: b.shift_day })),
+    ...receipts.map((r): ProofItem => ({ kind: 'receipt', id: r.payment_id, no: r.receipt_no, label: r.name, ...roomOf(r.account_kind, r.name), phone: r.phone,
+      amountPaise: r.amount, at: r.at, shiftDay: r.shift_day })),
   ].sort((a, b) => b.at - a.at);
+}
+
+/** A receipt's room and guest. The POS names a room account "<room> · <guest>"; other accounts are the guest or credit account. */
+function roomOf(accountKind: string | null, name: string | null): { place: string | null; guest: string | null } {
+  const cut = name ? name.indexOf(' · ') : -1;
+  if (accountKind === 'room' && name && cut > 0) return { place: name.slice(0, cut).trim(), guest: name.slice(cut + 3).trim() || null };
+  return { place: null, guest: name };
+}
+
+/** Rupees typed as on the screenshot ("1020", "1,020", "₹1020", "1020.00"), in paise; null when it is not an amount. */
+export function amountQuery(q: string): number | null {
+  const t = q.replace(/[₹,\s]/g, '').replace(/^rs\.?/i, '');
+  const m = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(t);
+  return m ? Number(m[1]) * 100 + Number((m[2] ?? '').padEnd(2, '0') || 0) : null;
 }
 
 /** Credit and room bills of the last shifts (no proof; their money comes in on a receipt), to show a guest's dues. */
@@ -85,7 +103,7 @@ async function oweLines(db: DB, bid: string, shiftDays: string[]): Promise<OweLi
 const norm = (s: string | null | undefined) => (s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 const digitsOf = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '');
 
-/** Search: a name, phone, room, bill or receipt number. Guest-wise: what can be ticked, and the guest's dues. */
+/** Search: a name, phone, room, bill or receipt number, or the amount (1 Dec 2026). Guest-wise: what can be ticked, and the guest's dues. */
 export async function search(db: DB, bid: string, q: string, today: string) {
   const query = norm(q);
   const qd = digitsOf(q);
@@ -93,6 +111,7 @@ export async function search(db: DB, bid: string, q: string, today: string) {
   const shifts = days(today, SEARCH_DAYS);
   const items = await openItems(db, bid, shifts);
   const owe = await oweLines(db, bid, shifts);
+  const amount = amountQuery(q);
   const hit = (...xs: (string | null | undefined)[]) => xs.some((x) => norm(x).includes(query)) || (qd.length >= 4 && xs.some((x) => digitsOf(x).includes(qd)));
   const groups = new Map<string, { name: string; phone: string | null; items: ProofItem[]; owe: OweLine[] }>();
   const g = (name: string | null, phone: string | null) => {
@@ -102,11 +121,11 @@ export async function search(db: DB, bid: string, q: string, today: string) {
     groups.set(k, x);
     return x;
   };
-  for (const i of items) if (hit(i.no, i.label, i.phone)) g(i.label, i.phone).items.push(i);
+  for (const i of items) if (hit(i.no, i.label, i.place, i.guest, i.phone) || (amount != null && i.amountPaise === amount)) g(i.guest ?? i.label, i.phone).items.push(i);
   for (const o of owe) if (hit(o.no, o.name, o.phone)) g(o.name, o.phone).owe.push(o);
   // A guest found by a due also shows their open receipts, and the other way round.
   for (const x of groups.values()) {
-    for (const i of items) if (!x.items.includes(i) && norm(i.label) === norm(x.name)) x.items.push(i);
+    for (const i of items) if (!x.items.includes(i) && (norm(i.guest ?? i.label) === norm(x.name))) x.items.push(i);
     for (const o of owe) if (!x.owe.includes(o) && norm(o.name) === norm(x.name)) x.owe.push(o);
   }
   return { groups: [...groups.values()].slice(0, 20) };

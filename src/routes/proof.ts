@@ -17,6 +17,7 @@ import { addUpload, advancesView, confirmedAdvances, deskView, giveReason, parse
  * Staff app (Authorization: Bearer <POS key>; ?businessId=&staff=&staffPhone= on every call):
  * - GET  /pos/staff-proof                     { shiftDay, waiting, reading, needs, done, advances }
  * - GET  /pos/staff-proof/search?q=           { groups: [{ name, phone, items, owe }] }
+ *   Items carry place (table or room) and guest besides label (1 Dec 2026); q may also be an amount in rupees ("1,020", "₹1020").
  * - POST /pos/staff-proof/uploads?items=b:<billId>,r:<paymentId>,a:<advanceId>&how=camera|upload   raw JPEG/PNG/PDF body
  * - GET  /pos/staff-proof/uploads/:uploadId/file
  * - POST /pos/staff-proof/uploads/:uploadId/reason  { reason: tip|other_receipt|discount|part_cash|wrong }
