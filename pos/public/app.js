@@ -618,6 +618,9 @@ async function counterScreen() {
     load('stays'),
   ]);
   ui.orders = orders; ui.tables = tables ?? []; ui.tablesFixed = !!tablesFixed; ui.sections = sections ?? []; ui.fd = fd; ui.cchart = chart;
+  // Serving timers and Late KOTs on the Restaurant panel (owner, 30 Nov 2026): again every 30 seconds.
+  ui.svLive = (await api('GET', B() + '/serving/live').catch(() => ({ lines: [] }))).lines;
+  startLive(async () => { const [o, l] = await Promise.all([api('GET', B() + '/orders'), api('GET', B() + '/serving/live')]); ui.orders = o.orders; ui.svLive = l.lines; });
   ui.arrivals = (fd?.arrivals ?? []).filter((a) => a.kind === 'booking');
   ui.radv = can('pos.view') ? (await api('GET', B() + '/restaurant-advances').catch(() => ({ advances: [] }))).advances : [];
   if (can('debtors.receive')) await load('payAccounts').catch(() => null);
@@ -658,6 +661,7 @@ async function counterScreen() {
           ${ui.advForm ? advanceTakeForm() : ''}
           <div class="kpis">${kpi('Running', String(ui.orders.length))}${kpi('To pay', rs(toPay), plural(orderN('billed'), 'bill'))}${kpi('With kitchen', String(orderN('open')))}
             ${kpi('Not sent', String(orderN('new')), '', orderN('new') ? 'warn' : '')}${kpi('Carried over', String(carried.length), overdue.length ? `${overdue.length} overdue` : '', overdue.length ? 'bad' : '')}</div>
+          ${lateKotsBox()}
           ${can('orders.edit') && ui.tables.length ? tableGrid() : ''}
           ${(ui.radv ?? []).length ? advancesHeldList() : ''}
           <div class="sect"><h3 style="margin:0">Room service, takeaway and tabs</h3><span class="small quiet">${rest.length}</span></div>
@@ -755,6 +759,7 @@ async function tablesScreen() {
           ${can('serve.manage') ? html`<a class="btn" href="#/serving">Serving</a>` : ''}</div>` : can('serve.manage') ? html`<a class="btn" href="#/serving">Serving</a>` : ''}
       </div>
       ${errorBox()}
+      ${lateKotsBox()}
       ${ui.event ? eventStrip(ui.event) : ''}
       ${ui.picking ? newOrderForm() : ''}
       ${ui.advForm ? advanceTakeForm() : ''}
@@ -814,7 +819,7 @@ function tableGrid() {
     }
     const s = orderState(o);
     const who = guest?.guestName ?? o.guestName;
-    return html`<a class="tcell ${s} ${nc ? 'nc' : ''}" href="${orderHref(o)}" aria-label="${t}, ${STATE_TEXT[s]}${o.notSent ? ', not sent yet' : ''}">${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}<span class="tn">${label}</span>${who ? html`<span class="tg">${who}</span>` : ''}
+    return html`<a class="tcell ${s} ${nc ? 'nc' : ''} ${svWorst(o.id)?.state === 'late' ? 'svlate' : ''}" href="${orderHref(o)}" aria-label="${t}, ${STATE_TEXT[s]}${o.notSent ? ', not sent yet' : ''}">${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}<span class="tn">${label}</span>${who ? html`<span class="tg">${who}</span>` : ''}
       <span class="ta">${rs(s === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span><span class="ts">${nc ? html`<span class="ncbadge">NC</span> ` : ''}${STATE_SHORT[s]} · ${since(o.openedAt)}</span>${svTile(o)}</a>`;
   };
   const used = (t) => busy.has(t.toLowerCase()) || !!stayAt(t);
@@ -5816,7 +5821,7 @@ async function exceptionsScreen(day = me.business.shiftDay) {
   // Made with no internet (27 Nov 2026): kept with their printed numbers; anything that differs from its paper is listed.
   const off = await api('GET', `${B()}/offline/day?day=${encodeURIComponent(day)}`).catch(() => null);
   const kind = { void: 'Void', reprint: 'Reprint', kot_cancel: 'KOT line cancelled', discount: 'Discount', comp: 'Complimentary', limit_warning: 'Limit warning', credit_note: 'Credit note', stock_waste: 'Stock breakage or waste', stock_count: 'Stock count variance', pay_change: 'Payment type changed',
-    serve_undo: 'Served mark undone', serve_manager: 'Marked served by a manager' };
+    serve_undo: 'Served mark undone', serve_manager: 'Marked served by a manager or at the counter' };
   const modeName = { cash: 'Cash', upi: 'UPI', card: 'Card', room: 'Posted to rooms', credit: 'On credit', comp: 'Complimentary', advance: 'Advances used' };
   const ev = (k) => d.events[k] ?? { n: 0, paise: 0 };
   const df = (k) => d.differences[k] ?? { n: 0, paise: 0 };
@@ -7277,6 +7282,47 @@ function svWorst(orderId) {
   return w.sort((a, b) => SV_RANK[b.state] - SV_RANK[a.state] || a.leftMins - b.leftMins)[0];
 }
 const svTile = (o) => { const w = svWorst(o.id); return !w ? '' : w.state === 'all' ? html`<span class="svc done">All served</span>` : svChip(w); };
+// Late KOTs (owner, 30 Nov 2026): on the Tables screen and the Counter's Restaurant panel, every KOT still waiting 30
+// minutes after the KOT time, oldest first, with Served. Anyone signed in at the counter may press it: their name, no
+// photo. They can undo it for 2 minutes; after that a manager, on Tables › Serving.
+const LATE_KOT_MS = 30 * 60_000;
+function lateKots() {
+  const by = new Map();
+  for (const l of ui.svLive ?? []) if (l.servedAt === null && Date.now() - l.sentAt > LATE_KOT_MS) by.set(l.kotId, [...(by.get(l.kotId) ?? []), l]);
+  return [...by.values()].map((ls) => ({ kotId: ls[0].kotId, kotNo: ls[0].kotNo, place: ls[0].place, sentAt: ls[0].sentAt, items: ls }))
+    .sort((a, b) => a.sentAt - b.sentAt);
+}
+function lateKotsBox() {
+  const ks = lateKots();
+  const last = ui.lateLast && ui.lateLast.until > Date.now() ? ui.lateLast : null;
+  if (!ks.length && !last) return '';
+  return html`<section class="latekots" aria-label="Late KOTs"><div class="row between"><h2>Late KOTs · waiting over 30 min</h2>${ks.length ? html`<span class="lkcount">${ks.length}</span>` : ''}</div>
+    ${last ? html`<div class="msg ok"><div class="row between"><span>${last.place}: ${plural(last.items, 'item')} marked served at ${time(last.at)}</span><button class="btn sm" type="button" data-act="lateUndo">Undo</button></div></div>` : ''}
+    ${ks.map((k) => ui.lateOpen === k.kotId ? html`<div class="lkrow open"><strong>${k.place} · KOT ${k.kotNo} · ${Math.floor((Date.now() - k.sentAt) / 60000)} min waiting</strong>
+        <p class="small quiet" style="margin:0">Untick anything not going out now. Saved with your name, no photo.</p>
+        ${k.items.map((i) => html`<label class="lkcheck"><input type="checkbox" data-act-change="lateTick" data-n="${i.lineNo}" ${ui.lateTicks?.[i.lineNo] === false ? '' : 'checked'}><span class="grow">${i.qty} × ${i.name}</span>${svChip(i)}</label>`)}
+        <div class="row"><button class="btn bad" type="button" data-act="lateServed" data-id="${k.kotId}">Served</button><button class="btn ghost" type="button" data-act="lateClose">Cancel</button></div></div>`
+      : html`<div class="lkrow"><div class="grow"><strong>${k.place} · KOT ${k.kotNo} · ${Math.floor((Date.now() - k.sentAt) / 60000)} min waiting</strong>
+        <small>${k.items.map((i) => `${i.qty} × ${i.name}`).join(', ')} · sent ${time(k.sentAt)}</small></div>
+        <button class="btn bad" type="button" data-act="lateOpen" data-id="${k.kotId}">Served</button></div>`)}</section>`;
+}
+actions.lateOpen = (d) => { ui.lateOpen = d.id; ui.lateTicks = {}; rerender(); };
+actions.lateClose = () => { ui.lateOpen = null; rerender(); };
+actions.lateTick = (d, el) => { ui.lateTicks = { ...ui.lateTicks, [d.n]: el.checked }; };
+actions.lateServed = async (d) => {
+  const k = lateKots().find((x) => x.kotId === d.id);
+  const lines = (k?.items ?? []).filter((i) => ui.lateTicks?.[i.lineNo] !== false).map((i) => i.lineNo);
+  if (!lines.length) { ui.error = 'Tick at least one item.'; rerender(); return; }
+  const r = await api('POST', `${B()}/serving/counter`, { kotId: d.id, lines });
+  ui.lateLast = { batch: r.batch, at: r.at, items: r.items, until: r.undoUntil, place: k.place };
+  ui.lateOpen = null; ui.error = null;
+  ui.svLive = (await api('GET', `${B()}/serving/live`)).lines; rerender();
+  setTimeout(() => { if (ui.lateLast?.batch === r.batch) rerender(); }, r.undoUntil - Date.now() + 500);
+};
+actions.lateUndo = async () => {
+  await api('POST', `${B()}/serving/counter/undo/${ui.lateLast.batch}`);
+  ui.lateLast = null; ui.svLive = (await api('GET', `${B()}/serving/live`)).lines; rerender();
+};
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
 /** Every 30 seconds on the tables and serving screens: the timers move, unless someone is typing. */
@@ -8086,11 +8132,11 @@ function servingCard(sv, day) {
       <div class="dc-tile ${sv.undoneByManager ? 'warn' : 'none'}"><span class="k">Undone by manager</span><span class="v">${sv.undoneByManager}</span><span class="n">${sv.undoneByManager ? 'see below' : 'none'}</span></div>
       <div class="dc-tile ${sv.undoneByServer ? 'warn' : 'none'}"><span class="k">Undone by server (2 min)</span><span class="v">${sv.undoneByServer}</span><span class="n">${sv.serverUndos.map((x) => `${x.name} ${x.n}`).join(' · ') || 'none'}</span></div>
       <div class="dc-tile ${sv.undoneNotServed.length ? 'bad' : 'none'}"><span class="k">Undone, not served again</span><span class="v">${sv.undoneNotServed.length}</span><span class="n">${sv.undoneNotServed.length ? 'check' : 'none'}</span></div>
-      <div class="dc-tile ${sv.managerMarks ? 'warn' : 'none'}"><span class="k">Served by manager, no photo</span><span class="v">${sv.managerMarks}</span><span class="n">${sv.managerMarks ? 'see below' : 'none'}</span></div>
+      <div class="dc-tile ${sv.managerMarks ? 'warn' : 'none'}"><span class="k">Marked at the PC, no photo</span><span class="v">${sv.managerMarks}</span><span class="n">${sv.managerMarks ? 'see below' : 'none'}</span></div>
       <div class="dc-tile ${sv.wrongPins ? 'warn' : 'none'}"><span class="k">Wrong server PINs</span><span class="v">${sv.wrongPins}</span><span class="n">${sv.wrongPins ? 'someone may be guessing' : 'none'}</span></div></div>
     ${sv.worst.length ? html`<h3 style="margin:0">Most late</h3><ul class="dc-list">${sv.worst.map((w) => html`<li><span>${w.place} · ${w.qty} × ${w.name}</span><strong>${w.lateMins} min late · ${time(w.servedAt)} · ${w.by ?? ''}${photo(w)}</strong></li>`)}</ul>` : ''}
     ${sv.log.length ? html`<h3 style="margin:0">Undos and manager taps</h3><div class="scroll"><table class="t"><thead><tr><th>Time</th><th>Table · item</th><th>What</th><th>Who</th><th>Reason</th></tr></thead><tbody>
-      ${sv.log.map((e) => html`<tr><td>${time(e.at)}</td><td>${e.ref}</td><td>${e.kind === 'serve_manager' ? 'Served by manager, no photo' : e.server ? 'Undone by server within 2 min' : 'Undone by manager'}</td><td>${e.by ?? ''}</td><td>${e.reason ?? ''}</td></tr>`)}
+      ${sv.log.map((e) => html`<tr><td>${time(e.at)}</td><td>${e.ref}</td><td>${e.kind === 'serve_manager' ? 'Marked at the PC, no photo' : e.server ? 'Undone by server within 2 min' : 'Undone by manager'}</td><td>${e.by ?? ''}</td><td>${e.reason ?? ''}</td></tr>`)}
       ${sv.undoneNotServed.map((x) => html`<tr><td>${time(x.at)}</td><td>${x.place} · ${x.qty} × ${x.name}</td><td><span class="badge bad">Undone, not served again</span></td><td>${x.by ?? ''}</td><td>${x.reason ?? ''}</td></tr>`)}</tbody></table></div>` : ''}
     <p class="small quiet" style="margin:0">Late is worked out from the first time an item was marked served, so an undo never makes a late item look on time. Times can't be typed or changed.</p></section>`;
 }
