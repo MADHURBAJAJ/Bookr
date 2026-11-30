@@ -276,7 +276,8 @@ function fitPieces(pieces: { paise: number; at: number }[], total: number, label
  * booking team raised it; from 1 Dec an advance waits for Bookr's confirmation (dated by its Djubo entry) and then is its
  * receipt (dated by the receipt, added by the caller).
  */
-async function teamPieces(db: DB, accountId: string, adv: number, pending: number): Promise<NightMoney[]> {
+async function teamPieces(db: DB, accountId: string, adv: number, pendingIn: number): Promise<NightMoney[]> {
+  let pending = pendingIn;
   if (adv <= 0 && pending <= 0) return [];
   const acc = await one<{ stay_id: string | null; business_id: string }>(db, 'SELECT stay_id, business_id FROM debtor_accounts WHERE id = ?', accountId);
   if (!acc?.stay_id) return [...fitPieces([], adv, 'Booking team', 'Booking team'), ...fitPieces([], pending, 'Booking team · pending confirmation', 'Booking team · pending confirmation')];
@@ -297,11 +298,19 @@ async function teamPieces(db: DB, accountId: string, adv: number, pending: numbe
       else if (d < 0) { let k = -d; for (let i = pre.length - 1; i >= 0 && k > 0; i--) { const t = Math.min(pre[i].paise, k); pre[i].paise -= t; k -= t; } }
     }
   }
+  // Confirmed after check-out: the pending line stays on the closed bill, but the money has its receipt now.
+  const late = pending > 0 && ids.length ? await all<{ amount: number; at: number; via: string | null; no: string | null }>(db, `SELECT a.amount_paise AS amount, st.at, st.receipt_no AS no,
+      (SELECT max(via) FROM payments p WHERE p.settlement_id = st.id) AS via FROM booking_advances a JOIN settlements st ON st.id = a.settlement_id
+    WHERE a.booking_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM debtor_entries e JOIN payments p ON p.id = e.payment_id WHERE p.settlement_id = st.id)
+    ORDER BY st.at`, JSON.stringify(ids)) : [];
+  const lateOut: NightMoney[] = [];
+  for (const x of late) { if (pending <= 0) break; const k = Math.min(x.amount, pending); pending -= k;
+    lateOut.push({ kind: 'adv', paise: k, label: `Booking team · ${x.via === 'bank' ? 'bank transfer' : 'UPI'}${x.no ? ` · ${x.no}` : ''}`, at: x.at }); }
   const waiting = pending > 0 && ids.length ? (await all<{ amount_paise: number; entered_at: number }>(db,
     `SELECT amount_paise, entered_at FROM booking_advances WHERE booking_id IN (SELECT value FROM json_each(?)) AND cancelled = 0 AND settlement_id IS NULL ORDER BY entered_at`,
     JSON.stringify(ids))).map((r) => ({ paise: r.amount_paise, at: r.entered_at })) : [];
   return [...fitPieces(pre.filter((x) => x.paise > 0), adv, 'Booking team · in Djubo', 'Booking team'),
-    ...fitPieces(waiting, pending, 'Booking team · pending confirmation', 'Booking team · pending confirmation')];
+    ...lateOut, ...fitPieces(waiting, pending, 'Booking team · pending confirmation', 'Booking team · pending confirmation')];
 }
 
 /**

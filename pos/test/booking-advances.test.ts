@@ -79,10 +79,50 @@ describe('booking team advances', () => {
     expect(money.filter((m) => m.kind === 'desk')).toEqual([]);
     expect(money.filter((m) => m.kind === 'adv')).toEqual([expect.objectContaining({ paise: 400000, label: `Booking team · bank transfer · ${r.receipt_no}` })]);
 
+    // The room bill shows one line for it: the pending line and its reversal are gone, the receipt is named as the team's.
+    const lines = bill.lines.filter((l: any) => l.kind !== 'room_rent');
+    expect(lines.filter((l: any) => l.note === 'Advance (booking team), pending confirmation')).toEqual([]);
+    expect(lines.find((l: any) => l.kind === 'advance')).toMatchObject({ source: 'djubo', via: 'bank', amountPaise: -400000 });
+    expect(bill.teamPendingPaise).toBe(0);
     // Out of the counter's totals: no receipt money in the shift for it.
     const day = (await ok(owner.get('/me'))).business.shiftDay;
     const sum = (await ok(owner.get(`${B}/shifts/${day}`))).summary;
     expect(JSON.stringify(sum.receipts ?? [])).not.toContain('400000');
+  });
+
+  it('after check-out: a late confirmation is linked to the closed stay; one never received goes on Daily check', async () => {
+    const s = await setupBusiness();
+    const { B, counter, owner, ok, businessId } = s;
+    await q("UPDATE businesses SET no_receipt_users = '[\"Sample Booker\"]' WHERE id = ?", businessId);
+    const at = ADVANCES_FROM + 3_600_000;
+    const stayWith = async (ref: string, room: string, guest: string) => {
+      const bk = await djubo(businessId, ref, guest, 300000, 'Sample Booker', at);
+      await syncAdvances(db, businessId);
+      const stay = (await ok(counter.post(`${B}/stays`, { room, guestName: guest, bookingId: bk }))).id;
+      const bill = await ok(counter.get(`${B}/stays/${stay}/bill`));
+      expect(bill.teamPendingPaise).toBe(300000);
+      // The rest paid at the desk; checked out with the advance still pending (a warning, not a block).
+      await ok(counter.post(`${B}/debtors/${bill.stay.accountId}/receipts`, { kind: 'receipt', payments: [{ mode: 'cash', amount: String(bill.balancePaise / 100) }] }));
+      await ok(counter.post(`${B}/stays/${stay}/check-out`, { ...s.mgr }));
+      const adv = (await q('SELECT id FROM booking_advances WHERE booking_id = ?', bk))[0].id;
+      return { bk, stay, adv };
+    };
+    // Confirmed after check-out: a receipt, no held advance, nothing new on the closed bill; in the stay's history.
+    const a = await stayWith('DJ-LATE', '301', 'Sample Late Guest');
+    const entries = (await q("SELECT count(*) AS n FROM debtor_entries WHERE account_id = (SELECT id FROM debtor_accounts WHERE stay_id = ?)", a.stay))[0].n;
+    expect(await issueAdvanceReceipt(db, businessId, { advanceId: a.adv, amountPaise: 300000, mode: 'upi' })).toBeTruthy();
+    expect((await q("SELECT count(*) AS n FROM desk_advances WHERE booking_id = ?", a.bk))[0].n).toBe(0);
+    expect((await q("SELECT count(*) AS n FROM debtor_entries WHERE account_id = (SELECT id FROM debtor_accounts WHERE stay_id = ?)", a.stay))[0].n).toBe(entries);
+    const inv = (await q('SELECT id FROM room_invoices WHERE stay_id = ?', a.stay))[0].id;
+    const h = await ok(owner.get(`${B}/history/invoice/${inv}`));
+    expect(h.steps.map((x: any) => x.what)).toContain('Booking team advance confirmed · ₹3,000');
+    // Never received: Djubo brought to 0 after check-out; Daily check lists it.
+    const b2 = await stayWith('DJ-NONE', '302', 'Sample Unpaid Guest');
+    await djubo(businessId, 'DJ-NONE', 'Sample Unpaid Guest', 0, 'Sample Booker', at + 3_600_000, b2.bk);
+    await syncAdvances(db, businessId);
+    const day = (await ok(owner.get('/me'))).business.shiftDay;
+    const dc = await ok(owner.get(`${B}/reports/daily-check?day=${day}`));
+    expect(dc.teamNotReceived).toEqual([expect.objectContaining({ room: '302', guest: 'Sample Unpaid Guest', amountPaise: 300000 })]);
   });
 
   it('dates the booking team\'s money from before 1 Dec by its Djubo mails, on its own line', async () => {

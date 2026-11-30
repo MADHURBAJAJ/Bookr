@@ -97,8 +97,11 @@ export async function issueAdvanceReceipt(db: DB, bid: string, c: Confirmed): Pr
   const acc = await accountFor(db, bid, c.payee);
   if (!acc) return null;
   const k = (await one<Booking>(db, `SELECT k.id, k.ext_ref, k.guest_name, k.phone, k.check_in, k.check_out, k.status,
-      (SELECT coalesce(g.group_stay_id, g.id) FROM stays g WHERE g.id = coalesce(k.stay_id, (SELECT m.stay_id FROM bookings m WHERE m.id = k.match_id)) AND g.checked_out_at IS NULL) AS stay_id
+      (SELECT coalesce(g.group_stay_id, g.id) FROM stays g WHERE g.id = coalesce(k.stay_id, (SELECT m.stay_id FROM bookings m WHERE m.id = k.match_id))) AS stay_id
     FROM bookings k WHERE k.id = ?`, adv.booking_id))!;
+  // Confirmed after the guest checked out (owner, 1 Dec 2026): the receipt is issued and linked to that stay; the closed room
+  // bill and its invoice do not change, and it is not held as a new advance.
+  const closed = k.stay_id ? !!(await one(db, 'SELECT 1 FROM stays s WHERE s.id = ? AND (s.checked_out_at IS NOT NULL OR EXISTS (SELECT 1 FROM room_invoices i WHERE i.stay_id = s.id))', k.stay_id)) : false;
   const folio = k.stay_id ? await one<{ id: string; name: string; phone: string | null }>(db, `SELECT d.id, d.name, coalesce(d.phone, (SELECT s.phone FROM stays s WHERE s.id = d.stay_id)) AS phone
     FROM debtor_accounts d WHERE d.stay_id = ? AND d.business_id = ?`, k.stay_id, bid) : null;
   const settlementId = newId();
@@ -113,10 +116,10 @@ export async function issueAdvanceReceipt(db: DB, bid: string, c: Confirmed): Pr
     stmt(db, 'UPDATE receipt_series SET next_no = next_no + 1 WHERE business_id = ? AND fy = ?', bid, fy),
     stmt(db, `INSERT INTO payments (id, business_id, settlement_id, mode, amount_paise, pay_account_id, shift_day, at, via) VALUES (?, ?, ?, 'upi', ?, ?, ?, ?, ?)`,
       payId, bid, settlementId, adv.amount_paise, acc.id, shiftDay, t, c.mode === 'bank' ? 'bank' : null),
-    folio ? stmt(db, "INSERT INTO debtor_entries (id, business_id, account_id, kind, amount_paise, payment_id, booking_id, note, at) VALUES (?, ?, ?, 'advance', ?, ?, ?, ?, ?)",
+    ...(closed ? [] : [folio ? stmt(db, "INSERT INTO debtor_entries (id, business_id, account_id, kind, amount_paise, payment_id, booking_id, note, at) VALUES (?, ?, ?, 'advance', ?, ?, ?, ?, ?)",
       newId(), bid, folio.id, -adv.amount_paise, payId, adv.booking_id, note, t)
       : stmt(db, `INSERT INTO desk_advances (id, business_id, booking_id, guest_name, phone, check_in, amount_paise, settlement_id, at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, newId(), bid, adv.booking_id, k.guest_name ?? 'Guest', k.phone, k.check_in, adv.amount_paise, settlementId, t),
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, newId(), bid, adv.booking_id, k.guest_name ?? 'Guest', k.phone, k.check_in, adv.amount_paise, settlementId, t)]),
     stmt(db, 'UPDATE booking_advances SET settlement_id = ?, confirmed_at = ? WHERE id = ? AND settlement_id IS NULL', settlementId, t, adv.id),
     stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', json_set(?, '$.receiptNo', (SELECT receipt_no FROM settlements WHERE id = ?)), ?)", newId(), bid, JSON.stringify({
       settlementId, kind: 'advance', advanceId: adv.id, source: 'djubo', takenBy: adv.taken_by, takenByPhone,
@@ -125,7 +128,7 @@ export async function issueAdvanceReceipt(db: DB, bid: string, c: Confirmed): Pr
       payments: [{ paymentId: payId, mode: c.mode === 'bank' ? 'bank' : 'upi', amountPaise: adv.amount_paise, payAccountId: acc.id, payAccountName: acc.name, bookrAccountId: acc.bookr, utr: c.utr ?? null }],
     }), settlementId, t),
   ]);
-  if (folio && k.stay_id) await syncStay(db, bid, k.stay_id);
+  if (folio && k.stay_id && !closed) await syncStay(db, bid, k.stay_id);
   return settlementId;
 }
 
@@ -152,4 +155,27 @@ export async function advancesAll(env: Env) {
     await syncAdvances(env.DB, id).catch((e) => console.error('advances sync', id, e));
     await pullConfirmed(env, id).catch((e) => console.error('advances confirmed', id, e));
   }
+}
+
+/**
+ * Stays checked out with a booking team advance on the bill that was never received (owner, 1 Dec 2026): its "pending
+ * confirmation" line is still on the closed bill, but Djubo took the money off and Bookr never confirmed it. For Daily
+ * check: a manager decides (the guest's credit account, or write it off).
+ */
+export async function teamNotReceived(db: DB, bid: string) {
+  const rows = await all<{ stay_id: string; room: string; guest: string; out: number | null; pending: number }>(db, `SELECT s.id AS stay_id, s.room, s.guest_name AS guest,
+      s.checked_out_at AS out, -sum(e.amount_paise) AS pending FROM debtor_entries e JOIN debtor_accounts a ON a.id = e.account_id JOIN stays s ON s.id = a.stay_id
+    WHERE e.business_id = ? AND e.kind = 'prepaid' AND e.booking_id IS NULL AND e.note = 'Advance (booking team), pending confirmation'
+      AND (s.checked_out_at IS NOT NULL OR EXISTS (SELECT 1 FROM room_invoices i WHERE i.stay_id = s.id)) GROUP BY s.id HAVING pending > 0`, bid);
+  const out = [];
+  for (const r of rows) {
+    const k = await one<{ open: number | null; late: number | null }>(db, `SELECT
+        sum(CASE WHEN a.cancelled = 0 AND a.settlement_id IS NULL THEN a.amount_paise END) AS open,
+        sum(CASE WHEN a.settlement_id IS NOT NULL THEN a.amount_paise END) AS late
+      FROM booking_advances a JOIN bookings k ON k.id = a.booking_id
+      WHERE k.stay_id = ?1 OR k.match_id IN (SELECT id FROM bookings WHERE stay_id = ?1) OR k.stay_id IN (SELECT id FROM stays WHERE group_stay_id = ?1)`, r.stay_id);
+    const missing = r.pending - (k?.open ?? 0) - (k?.late ?? 0);
+    if (missing > 0) out.push({ stayId: r.stay_id, room: r.room, guest: r.guest, checkedOutAt: r.out, amountPaise: missing });
+  }
+  return out;
 }
