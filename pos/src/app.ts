@@ -45,7 +45,10 @@ app.use('*', async (c, next) => {
     if (type !== 'application/json' && !(photo && ['image/jpeg', 'image/png'].includes(type))
       && !(menuPage && ['image/jpeg', 'image/png', 'application/pdf'].includes(type)) && !(servedPhoto && type === 'image/jpeg')) throw new HTTPException(415, { message: 'Send JSON.' });
   }
+  const t0 = performance.now();
   await next();
+  // The server's own time on this request, for the counter's slow-taps log (30 Nov 2026).
+  try { c.res.headers.set('Server-Timing', `app;dur=${Math.round(performance.now() - t0)}`); } catch { /* a passed-through response keeps its own headers */ }
 });
 
 /** The short name under the B on the Staff app's icon: the business name's first word, in capitals (XOXO Hostel → XOXO). */

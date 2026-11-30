@@ -1331,3 +1331,8 @@ tr.rr-on td { background: var(--pri-tint); }
 /* A table with food past its serve time: red all over (it still says its state in words). */
 .tcell.svlate { border-color: var(--bad); background: var(--bad-tint); }
 .tcell.svlate .tn { color: var(--bad); }
+
+/* Speed on this device (30 Nov 2026): where a slow tap's time went. */
+.spbar { display: flex; height: 8px; min-width: 120px; border-radius: 4px; overflow: hidden; background: var(--line); }
+.spbar i { display: block; height: 100%; } .spbar .s, .splg.s { background: var(--pri); } .spbar .n, .splg.n { background: var(--warn); } .spbar .d, .splg.d { background: var(--quiet); }
+.splg { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin: 0 4px 0 2px; vertical-align: -1px; }

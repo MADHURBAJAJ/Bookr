@@ -2,6 +2,7 @@
 // Hiding buttons by role here is for tidiness only. Every value from the server is escaped before it is shown.
 
 import * as offline from './offline.js';
+import * as speed from './speed.js';
 
 const root = document.getElementById('app');
 const printArea = document.getElementById('print');
@@ -52,6 +53,7 @@ async function api(method, path, body, extraHeaders = {}) {
   // Offline mode (27 Nov 2026): with no internet, or for an order still only on this PC, the counter answers from this PC.
   if (offline.handles(method, path, body)) return localApi(method, path, body);
   let res;
+  const sentAt = performance.now();
   try {
     res = await fetch(`/api${path}`, {
       method, credentials: 'same-origin',
@@ -64,6 +66,8 @@ async function api(method, path, body, extraHeaders = {}) {
     throw new ApiError('No internet. Check the Wi-Fi, then try again.', 0, 'network');
   }
   const data = await res.json().catch(() => null);
+  // The slow-taps log (30 Nov 2026): this call's wait, and the server's own part of it.
+  speed.call(sentAt, performance.now(), Number(/dur=([\d.]+)/.exec(res.headers.get('Server-Timing') ?? '')?.[1]));
   if (res.ok && method === 'GET') { offline.remember(path, data); return offline.merge(path, data); }
   if (res.status === 401 && !['/me', '/auth/login', '/auth/pin'].includes(path) && !path.startsWith('/admin') && !path.startsWith('/serve/')) { me = null; go('#/signin'); throw new ApiError('Please sign in.', 401, 'signin'); }
   if (!res.ok) throw new ApiError(data?.error ?? 'Something went wrong.', res.status, data?.code, data);
@@ -174,14 +178,22 @@ const tabsNav = (label, items, current) => html`<nav class="tabs" aria-label="${
 /** A headline number. tone: '', 'good', 'warn' or 'bad'. */
 const kpi = (k, v, n, tone = '') => html`<div class="kpi ${tone}"><span class="k">${k}</span><span class="v">${v}</span>${n ? html`<span class="n">${n}</span>` : ''}</div>`;
 
+/** Names in the slow-taps log (30 Nov 2026): screens by address, taps by what they do. */
+const SCREEN_NAME = { '': 'Tables', order: 'order', bill: 'bill', settle: 'payment screen', done: 'paid bill', rooms: 'Rooms', counter: 'Counter', credit: 'Credit',
+  payments: 'Payments', shift: 'Day close', serving: 'Serving', handover: 'Handover', exceptions: 'Daily check', reports: 'Reports', stock: 'Stock', settings: 'Settings',
+  find: 'search', history: 'history', billno: 'bill by number' };
+const TAP_NAME = { pickAdd: 'Add item', kot: 'Send KOT', toBill: 'Bill the order', printBill: 'Print bill', quick: 'Pay in one tap', settle: 'Settle bill', openOrder: 'Open order',
+  quickTable: 'Open table', roomBill: 'Open room bill', recvGo: 'Take receipt', checkOut: 'Check out', findBill: 'Find bill', folioPost: 'Post to room', reprint: 'Reprint bill',
+  voidGo: 'Void bill', cnGo: 'Credit note', mvGo: 'Move order', advGo: 'Take advance', lateServed: 'Mark served' };
 let shownFlash = null;
 function paint(view) {
   // Typing in the top bar's search while the screen redraws itself (30 Nov 2026): the box keeps the cursor.
   const typing = document.activeElement?.classList?.contains('hfind-in') ? document.activeElement.selectionStart : null;
   root.innerHTML = asHtml(view); shownFlash = flash; flash = null; sortable();
   const box = typing !== null ? root.querySelector('.hfind-in') : null;
-  if (box) { box.focus(); try { box.setSelectionRange(typing, typing); } catch { /* not a text box */ } return; }
+  if (box) { box.focus(); try { box.setSelectionRange(typing, typing); } catch { /* not a text box */ } speed.end(); return; }
   const f = root.querySelector('[autofocus]'); if (f) f.focus();
+  speed.end();
 }
 /** Every data table with more than two rows sorts by any titled column (25 Nov 2026): a Total row stays at the bottom. */
 function sortable() {
@@ -230,6 +242,7 @@ async function route() {
     if (!me) return await signIn();
     offlineReady();
     const [path, a, b] = location.hash.replace(/^#\/?/, '').split('/');
+    speed.start(`Open ${SCREEN_NAME[path ?? ''] ?? path}`, me?.staff?.name);
     if (path === 'offline') return offlineScreen();
     if (!offline.isOnline() && !OFFLINE_PATHS.includes(path ?? '')) return offlineOnly();
     if (startHere) {
@@ -294,6 +307,7 @@ root.addEventListener('click', async (ev) => {
   if (!fn || el.classList.contains('busy')) return;
   // Taps that only change the screen finish at once; one that waits on the server shows it is working, and a second tap is ignored.
   el.classList.add('busy');
+  speed.start(TAP_NAME[el.dataset.act] ?? el.dataset.act, me?.staff?.name);
   const wait = setTimeout(() => el.setAttribute('aria-busy', 'true'), 150);
   try { await fn(el.dataset, el); } catch (e) { await actionError(e, el.dataset.act, el.dataset); } finally { clearTimeout(wait); el.classList.remove('busy'); el.removeAttribute('aria-busy'); }
 });
@@ -3449,6 +3463,37 @@ function upiPick(key, entityId, obj = ui) {
   const a = (cache.payAccounts ?? []).find((x) => x.id === obj[key]);
   return obj[key] && obj[key + 'Auto'] === obj[key] && a ? html`<span class="small quiet" style="font-weight:500">Picked: ${a.name}, the UPI account of ${a.entityName}. Tap another if the guest scanned a different QR.</span>` : '';
 }
+/** Speed on this device (30 Nov 2026): the slow-taps log, kept in this browser only. */
+function speedSection() {
+  const x = speed.summary(ui.speedDay);
+  const sec = (ms) => `${(ms / 1000).toFixed(1)} s`;
+  const tone = (ms) => (ms > 2000 ? 'color:var(--bad);font-weight:700' : ms > 1000 ? 'color:var(--warn);font-weight:700' : '');
+  const bar = (k) => { const t = k.parts[0] + k.parts[1] + k.parts[2]; if (!t) return html`<span class="small quiet">no slow taps</span>`;
+    const w = (v) => `${Math.round((v / t) * 100)}%`;
+    return html`<div class="spbar" title="Server ${sec(k.parts[0] / k.slow)} · Internet ${sec(k.parts[1] / k.slow)} · Drawing ${sec(k.parts[2] / k.slow)} (each slow tap, on average)"><i class="s" style="width:${w(k.parts[0])}"></i><i class="n" style="width:${w(k.parts[1])}"></i><i class="d" style="width:${w(k.parts[2])}"></i></div>`; };
+  return html`<section class="panel" style="margin-bottom:16px"><h2>Speed on this device</h2>
+    <div class="row" style="justify-content:space-between;align-items:center;gap:12px">
+      <label class="tickline"><input type="checkbox" data-act-change="speedOn" ${x.on ? 'checked' : ''}> Keep a slow-taps log on this device</label>
+      ${x.days.length > 1 ? html`<select class="in" style="max-width:180px" data-model="speedDay" aria-label="Day">${x.days.map((d) => html`<option value="${d}" ${d === x.day ? 'selected' : ''}>${dayName(d)}</option>`)}</select>`
+        : html`<span class="small quiet">${dayName(x.day)} · kept 7 days, on this device only</span>`}</div>
+    <div class="kpis">${kpi('Taps', String(x.taps), 'that loaded or saved something')}${kpi('Usual tap', x.taps ? sec(x.usual) : '—', 'half of all taps were quicker', !x.taps ? '' : x.usual > 1000 ? 'warn' : 'good')}
+      ${kpi('Slow taps (over 1 s)', String(x.slowN), x.taps ? `${Math.round((x.slowN / x.taps) * 100)}% of taps` : '', x.slowN ? 'warn' : '')}
+      ${kpi('Slowest', x.slowest ? sec(x.slowest.total) : '—', x.slowest ? `${x.slowest.label} · ${time(x.slowest.at)}` : '')}</div>
+    ${x.screens.length ? html`<p class="small quiet" style="margin:0">Slow taps split into <span class="splg s"></span>server working, <span class="splg n"></span>internet (to Cloudflare and back) and <span class="splg d"></span>drawing the screen on this device.</p>
+      <div class="scroll"><table class="t"><thead><tr><th>Screen or tap</th><th class="num">Taps</th><th class="num">Usual</th><th class="num">Slow</th><th>Where the slow time goes</th></tr></thead><tbody>
+        ${x.screens.map((k) => html`<tr><td>${k.label}</td><td class="num">${k.n}</td><td class="num">${sec(k.usual)}</td><td class="num" style="${k.slow ? 'color:var(--warn);font-weight:700' : ''}">${k.slow}</td><td>${bar(k)}</td></tr>`)}</tbody></table></div>`
+      : html`<p class="small quiet">${x.on ? 'Nothing timed yet on this day: taps are counted as staff use the POS on this device.' : 'The log is off on this device.'}</p>`}
+    ${x.slow.length ? html`<div class="row" style="justify-content:space-between;align-items:center"><h3 style="margin:0">Slow taps</h3>
+        <div class="row"><button class="btn pri" type="button" data-act="speedCopy">Copy for Claude</button><button class="btn" type="button" data-act="speedCsv">Download (CSV)</button><button class="btn ghost" type="button" data-act="speedClear">Clear</button></div></div>
+      <div class="scroll"><table class="t"><thead><tr><th>Time</th><th>Who</th><th>Screen or tap</th><th class="num">Total</th><th class="num">Server</th><th class="num">Internet</th><th class="num">Drawing</th><th class="num">Calls</th></tr></thead><tbody>
+        ${x.slow.slice(0, 100).map((r) => html`<tr><td>${time(r.at)}</td><td>${r.who ?? ''}</td><td>${r.label}</td><td class="num" style="${tone(r.total)}">${sec(r.total)}</td><td class="num">${sec(r.server)}</td><td class="num">${sec(r.net)}</td><td class="num">${sec(r.draw)}</td><td class="num">${r.calls}</td></tr>`)}</tbody></table></div>
+      <p class="small quiet" style="margin:0">When "Internet" is most of a slow tap, this device's connection is the cause, not the POS.</p>` : ''}
+  </section>`;
+}
+actions.speedOn = (_d, el) => { speed.setOn(el.checked); rerender(); };
+actions.speedCopy = async () => { const t = speed.copyText(ui.speedDay); try { await navigator.clipboard.writeText(t); flash = { kind: 'ok', text: 'Copied. Paste it to Claude.' }; } catch { prompt('Copy this:', t); } rerender(); };
+actions.speedCsv = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([speed.csv(ui.speedDay)], { type: 'text/csv' })); a.download = `pos-slow-taps-${ui.speedDay ?? 'today'}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+actions.speedClear = () => { if (!confirm('Clear the slow-taps log on this device?')) return; speed.clear(); rerender(); };
 /** The top bar's search (30 Nov 2026): any part of a bill, receipt, room invoice or credit note number; Enter finds it. */
 const findBox = () => html`<form class="hfind" role="search"><input type="search" class="hfind-in" data-model="findQ" value="${ui.findQ ?? ''}" placeholder="Bill or receipt no."
   aria-label="Find a bill, receipt, invoice or credit note number" autocomplete="off" enterkeyhint="search"><button type="button" data-act="findGo" data-submit hidden>Find</button></form>`;
@@ -6292,7 +6337,7 @@ async function settingsScreen(tab = 'menu') {
       ${serversPanel()}`;
     if (tab === 'bookings') body = html`<div class="stack" style="max-width:900px">${errorBox()}${bookingsPanel(ui.bk, 'settings')}${ratesForm(true)}</div>`;
     if (tab === 'whatsapp') body = whatsappSettings();
-    if (tab === 'device') body = html`${window.bookrDesktop ? html`<section class="panel" style="margin-bottom:16px"><h2>Printers on this PC</h2>
+    if (tab === 'device') body = html`${speedSection()}${window.bookrDesktop ? html`<section class="panel" style="margin-bottom:16px"><h2>Printers on this PC</h2>
       <p class="quiet small">This PC runs the Bookr POS Windows app (version ${window.bookrDesktop.version || '1'}): bills and each station's KOTs print straight to their own printers.</p>
       <button class="btn pri" type="button" data-act="deskPrinters">Choose printers</button></section>` : ''}<section class="panel"><h2>Counter devices</h2><p class="quiet small">Counter staff sign in with a PIN only on a device set up here. Set up the billing PC or tablet by signing in on it as the Owner and pressing the button below.</p>${errorBox()}
       <p class="quiet small">Works offline: a device turned on keeps taking orders, printing KOTs and bills, and taking payments when the internet is off, and sends them up when it is back. Its offline bills carry its letter (C261126A001). Turn it on for the billing PC only.</p>
