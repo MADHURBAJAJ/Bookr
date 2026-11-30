@@ -118,6 +118,14 @@ async function billHistory(db: DB, bid: string, id: string) {
     steps.push({ at: p.at, what: `Paid · ${MODE[p.mode] ?? p.mode} ${rs(p.amount_paise)}`, detail: [where, p.total !== p.amount_paise ? `one payment of ${rs(p.total)} for several bills` : null]
       .filter(Boolean).join(' · ') || null, by: p.who, tone: 'good' });
   }
+  // A tip carried by one of these payments, with its remark (30 Nov 2026).
+  if (pays.length) {
+    const sids = [...new Set(pays.map((p) => p.settlement_id))];
+    const tips = await all<{ amount_paise: number; reason: string | null; at: number; who: string | null }>(db,
+      `SELECT amount_paise, reason, at, ${staffName('by_staff')} AS who FROM settle_differences WHERE business_id = ? AND kind = 'tip' AND settlement_id IN (${sids.map(() => '?').join(', ')})`,
+      bid, ...sids);
+    for (const x of tips) steps.push({ at: x.at + 1, what: `Tip · ${rs(x.amount_paise)}`, detail: x.reason, by: x.who, tone: 'good' });
+  }
   const stayIds = [...new Set(pays.map((p) => p.stay_id).filter(Boolean))] as string[];
   for (const s of stayIds) {
     const inv = await one<{ id: string; invoice_no: string }>(db, 'SELECT id, invoice_no FROM room_invoices WHERE business_id = ? AND stay_id = ?', bid, s);

@@ -130,7 +130,7 @@ describe('settle', () => {
     const s = await setupBusiness();
     const { bill } = await billed(s, [['Masala Dosa', 2], ['Butter Naan', 1]]); // 420 + 21 = 441
     const pay = (payments: unknown[]) => s.counter.post(`${s.B}/settlements`, { billIds: [bill.id], payments });
-    expect((await pay([{ mode: 'cash', amount: '400' }])).json.error).toMatch(/₹41 is still to pay/);
+    expect((await pay([{ mode: 'cash', amount: '300' }])).json.error).toMatch(/₹141 is still to pay/);
     expect((await pay([{ mode: 'cash', amount: '241' }, { mode: 'card', amount: '200', cardApproval: '12-34', cardLast4: '4242' }])).json.error).toMatch(/approval code/);
     // Approval code and last 4 are optional (26 Nov 2026); typed last digits must still be 4 digits.
     expect((await pay([{ mode: 'cash', amount: '241' }, { mode: 'card', amount: '200', cardLast4: '42' }])).json.error).toMatch(/4 digits/);
@@ -444,26 +444,41 @@ describe('paid less or more than the bill', () => {
     const s = await setupBusiness();
     const { bill } = await billed(s, [['Masala Dosa', 2], ['Butter Naan', 1]]); // 441
     const pay = (body: Record<string, unknown>) => s.counter.post(`${s.B}/settlements`, { billIds: [bill.id], ...body });
-    // ₹440 by UPI: ₹1 short.
-    expect((await pay({ payments: [{ mode: 'upi', amount: '440', payAccountId: s.upiCompany }] })).json.error).toMatch(/mark it as a discount/);
-    expect((await pay({ payments: [{ mode: 'upi', amount: '440', payAccountId: s.upiCompany }], difference: { kind: 'discount' } })).json.error).toMatch(/reason/);
-    const r = await pay({ payments: [{ mode: 'upi', amount: '440', payAccountId: s.upiCompany }], difference: { kind: 'discount', reasonId: s.reasons.discount } });
+    // ₹380 by UPI: ₹61 short, over ₹50: a reason is needed (owner, 30 Nov 2026).
+    expect((await pay({ payments: [{ mode: 'upi', amount: '380', payAccountId: s.upiCompany }] })).json.error).toMatch(/pick why it is a discount/);
+    expect((await pay({ payments: [{ mode: 'upi', amount: '380', payAccountId: s.upiCompany }], difference: { kind: 'discount' } })).json.error).toMatch(/reason/);
+    // Over the 10% discount limit: a manager approves too.
+    expect((await pay({ payments: [{ mode: 'upi', amount: '380', payAccountId: s.upiCompany }], difference: { kind: 'discount', reasonId: s.reasons.discount } })).status).toBe(403);
+    const r = await pay({ ...s.mgr, payments: [{ mode: 'upi', amount: '380', payAccountId: s.upiCompany }], difference: { kind: 'discount', reasonId: s.reasons.discount } });
     expect(r.status).toBe(201);
-    expect(r.json).toMatchObject({ discountPaise: 100, tipPaise: 0 });
-    expect(r.json.bills[0].differences).toEqual([{ kind: 'discount', amountPaise: 100, reason: 'Regular guest', mode: null }]);
+    expect(r.json).toMatchObject({ discountPaise: 6100, tipPaise: 0 });
+    expect(r.json.bills[0].differences).toEqual([{ kind: 'discount', amountPaise: 6100, reason: 'Regular guest', mode: null }]);
     expect(r.json.bills[0].totalPaise).toBe(44100); // the printed bill and its GST do not change
     const msg = JSON.parse((await q("SELECT body FROM outbox WHERE business_id = ? AND kind = 'bill_settled'", s.businessId))[0].body);
-    expect(msg).toMatchObject({ discountAtPaymentPaise: 100, discountAtPaymentReason: 'Regular guest' });
+    expect(msg).toMatchObject({ discountAtPaymentPaise: 6100, discountAtPaymentReason: 'Regular guest' });
 
-    // ₹500 on the card for a ₹189 bill: ₹311 tip... and a tip cannot ride on a room payment.
+    // ₹50 or less short: a discount by itself, nothing asked, even over the 10% limit.
+    const small = (await billed(s, [['Masala Dosa', 1]])).bill;   // 189
+    const sm = await s.counter.post(`${s.B}/settlements`, { billIds: [small.id], payments: [{ mode: 'cash', amount: '150' }] });
+    expect(sm.status).toBe(201);
+    expect(sm.json.bills[0].differences).toEqual([{ kind: 'discount', amountPaise: 3900, reason: 'Small difference (₹50 or less)', mode: null }]);
+
+    // ₹200 on the card for a ₹189 bill: an ₹11 tip by itself, nothing asked.
     const two = (await billed(s, [['Masala Dosa', 1]])).bill;
-    expect((await s.counter.post(`${s.B}/settlements`, { billIds: [two.id], payments: [{ mode: 'card', amount: '200', cardApproval: 'AB12CD', cardLast4: '9999' }] })).json.error).toMatch(/Mark it as a tip/);
-    const t = await s.counter.post(`${s.B}/settlements`, { billIds: [two.id], payments: [{ mode: 'card', amount: '200', cardApproval: 'AB12CD', cardLast4: '9999' }], difference: { kind: 'tip' } });
+    const t = await s.counter.post(`${s.B}/settlements`, { billIds: [two.id], payments: [{ mode: 'card', amount: '200', cardApproval: 'AB12CD', cardLast4: '9999' }] });
     expect(t.json).toMatchObject({ tipPaise: 1100 });
     expect(t.json.bills[0].payments[0]).toMatchObject({ mode: 'card', amountPaise: 18900 });
+    // Cash works like UPI: ₹500 for a ₹189 bill is a ₹311 tip, which needs a remark (over ₹100).
+    const big = (await billed(s, [['Masala Dosa', 1]])).bill;
+    expect((await s.counter.post(`${s.B}/settlements`, { billIds: [big.id], payments: [{ mode: 'cash', amount: '500' }] })).json.error).toMatch(/needs a remark/);
+    const bt = await s.counter.post(`${s.B}/settlements`, { billIds: [big.id], payments: [{ mode: 'cash', amount: '500' }], difference: { kind: 'tip', note: 'Sample: guest said keep it' } });
+    expect(bt.json).toMatchObject({ tipPaise: 31100 });
+    expect((await q("SELECT reason FROM settle_differences WHERE kind = 'tip' AND amount_paise = 31100"))[0].reason).toBe('Sample: guest said keep it');
+    const h = await s.counter.get(`${s.B}/history/bill/${big.id}`);
+    expect(h.json.steps.find((x: any) => x.what === 'Tip · ₹311')).toMatchObject({ detail: 'Sample: guest said keep it' });
     const sum = (await s.counter.get(`${s.B}/shifts/${bill.shiftDay}`)).json.summary;
-    expect(sum.tips).toEqual([{ mode: 'card', n: 1, paise: 1100 }]);
-    expect(sum.discountsAtPayment).toEqual({ n: 1, paise: 100 });
+    expect(sum.tips).toEqual(expect.arrayContaining([{ mode: 'card', n: 1, paise: 1100 }, { mode: 'cash', n: 1, paise: 31100 }]));
+    expect(sum.discountsAtPayment).toEqual({ n: 2, paise: 10000 });
     const stay = (await s.counter.post(`${s.B}/stays`, { room: '9', guestName: 'T. Guest' })).json.id;
     const folio = (await s.counter.get(`${s.B}/stays`)).json.stays.find((x: any) => x.id === stay).accountId;
     const three = (await billed(s, [['Masala Chai', 1]])).bill;
