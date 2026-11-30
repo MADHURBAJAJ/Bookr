@@ -370,6 +370,39 @@ export async function loadShiftBills(db: DB, bid: string, day: string): Promise<
   return [...bills, ...receipts.values()];
 }
 
+/** Bills the POS has sent Bookr, with their payment lines, as the proof list wants them. */
+async function sentBills(db: DB, bid: string, where: string, ...args: unknown[]): Promise<ProofBill[]> {
+  const rows = await all<{ id: string; bill_no: string; place: string | null; guest_name: string | null; printed_at: number; total_paise: number;
+    discount_paise: number; shift_day: string }>(db,
+    `SELECT id, bill_no, place, guest_name, printed_at, total_paise, discount_paise + settle_discount_paise AS discount_paise, shift_day
+     FROM pos_bills WHERE business_id = ? AND ${where} ORDER BY settled_at LIMIT 600`, bid, ...args);
+  if (!rows.length) return [];
+  const lines: { bill_id: string; payment_id: string; mode: PosMode; amount_paise: number; payment_total_paise: number; card_approval: string | null;
+    card_last4: string | null; paid_at: number }[] = [];
+  for (let k = 0; k < rows.length; k += 80) {
+    const part = rows.slice(k, k + 80).map((b) => b.id);
+    lines.push(...await all<(typeof lines)[number]>(db, `SELECT bill_id, payment_id, mode, amount_paise, payment_total_paise, card_approval, card_last4, paid_at
+      FROM pos_payment_lines WHERE business_id = ? AND bill_id IN (${part.map(() => '?').join(',')}) ORDER BY paid_at`, bid, ...part));
+  }
+  return rows.map((b) => ({ key: b.id, billNo: b.bill_no, kind: 'bill', state: 'settled', totalPaise: b.total_paise, discountPaise: b.discount_paise,
+    at: b.printed_at, label: b.place ?? b.guest_name, shiftDay: b.shift_day,
+    tenders: lines.filter((l) => l.bill_id === b.id).map((l) => ({ paymentId: l.payment_id, mode: l.mode, amountPaise: l.amount_paise,
+      totalPaise: l.payment_total_paise, cardApproval: l.card_approval, cardLast4: l.card_last4, paidAt: l.paid_at })) }));
+}
+
+/** Bills of another shift or day named by this proof (28 Nov 2026): a bill number says the day it was printed, so it is
+ *  found by number among the bills the POS has sent, and matched apart from the shift's own bills (`context`). The
+ *  payment checks load them too (30 Nov 2026): without them a post for the last bill of the previous shift was left
+ *  unmatched and taken, by amount and time, as a second payment for a bill of this shift. */
+export async function contextBills(db: DB, bid: string, bills: ProofBill[], items: Pick<ProofItem, 'caption' | 'billNo' | 'kind'>[]): Promise<ProofBill[]> {
+  const have = new Set(bills.flatMap((b) => (b.billNo ? [alnum(b.billNo), b.billNo.replace(/\D/g, '')] : [])));
+  const keys = new Set(bills.map((b) => b.key));
+  const wanted = namedBillNos(items).filter((n) => !have.has(n) && !have.has(n.replace(/\D/g, ''))).map((n) => n.replace(/\D/g, '')).slice(0, 50);
+  if (!wanted.length) return [];
+  return (await sentBills(db, bid, `ltrim(upper(bill_no), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ-') IN (${wanted.map(() => '?').join(',')})`, ...wanted))
+    .filter((b) => !keys.has(b.key)).map((b) => ({ ...b, context: true }));
+}
+
 /** The shift's window: from its start hour on the day to the same hour the next day (India time). */
 export function shiftWindow(day: string, startHour: number): [number, number] {
   const [y, m, d] = day.split('-').map(Number);
