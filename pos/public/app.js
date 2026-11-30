@@ -7417,7 +7417,7 @@ const STAFF_JOBS = [
   { key: 'serve', icon: '🍽', name: 'Serve', has: (a) => a.includes('serve'), note: 'Mark food served' },
   { key: 'count', icon: '🍾', name: 'Bar count', has: (a) => a.some((x) => x.endsWith('_count')), note: 'Count stock, approve counts' },
   // Payment proof (30 Nov 2026): the desk's UPI screenshots; the booking team's Djubo advances. Bookr reads and matches.
-  { key: 'proof', icon: '🧾', name: 'Payment proof', has: (a) => a.includes('payment_proof') && !a.includes('booking_advances'), note: 'UPI screenshots for bills and receipts' },
+  { key: 'proof', icon: '🧾', name: 'Payment proof', has: (a) => a.includes('payment_proof'), note: 'UPI screenshots for bills and receipts' },
   { key: 'advances', icon: '📒', name: 'Booking advances', has: (a) => a.includes('booking_advances'), note: 'Proof for Djubo advances' },
 ];
 /** This phone's Staff app: the business, who is signed in, their jobs and the job open now. Kept across redraws. */
@@ -7543,7 +7543,7 @@ async function proofApp(bid, job) {
 }
 async function proofLoad() {
   const sv = ui.sv;
-  try { sv.d = await serveCall('GET', '/serve/proof'); sv.err = null; }
+  try { sv.d = await serveCall('GET', `/serve/proof?job=${sv.job === 'advances' ? 'booking' : 'desk'}`); sv.err = null; }
   catch (e) { if (e.status === 401) { stopProofApp(); return staffApp(sv.bid, sv.job); } sv.err = e.message; }
   if (ui.sv === sv && sv.screen === 'list') paintProof();
 }
