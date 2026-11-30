@@ -7553,11 +7553,19 @@ function paintProof() {
   const desk = sv.job === 'proof';
   const now = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
   const head = html`<header class="pf-top"><span class="t">${desk ? 'Payment proof · Reception' : `Booking advances · ${d?.name ?? staff?.who?.name ?? ''}`}</span>
-    <span class="s">${desk ? `Shift ${pfDay(d?.shiftDay ?? '')} · ${now}` : pfDay(d?.shiftDay ?? '')}</span></header>`;
+    <span class="s">${desk ? (d?.shiftDay ? `Shift of ${pfDay(d.shiftDay)} (till 8 am) · now ${now}` : `Now ${now}`) : pfDay(d?.shiftDay ?? '')}</span></header>`;
   if (!d) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${sv.err ?? 'Loading…'}</p></main>`); return; }
   if (!d.ready) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${d.message}</p></main>`); return; }
   root.innerHTML = asHtml(html`<main class="sv pf">${head}${desk ? proofDesk(sv, d) : proofAdvances(sv, d)}</main>`);
+  // The action bar sits just above the jobs bar, whatever its height.
+  requestAnimationFrame(() => document.documentElement.style.setProperty('--stbar', `${staffBar.hidden ? 0 : staffBar.offsetHeight}px`));
 }
+/** A list item's place (table or room) and guest, as Bookr sends them. */
+const pfPlace = (it) => it.place ?? it.label ?? '';
+const pfGuest = (it) => (it.guest && it.guest !== pfPlace(it) ? it.guest : '');
+/** The bar with what is ticked, its total, Camera and Upload (30 Nov 2026): shown only once something is ticked. */
+const pfAct = (what, paise) => html`<div class="pf-act"><div class="l"><span>${what}</span><span class="big">${rs(paise)}</span></div>
+  <div class="b"><button type="button" data-act="pfShot" data-how="camera">📷 Camera</button><button type="button" data-act="pfShot" data-how="upload">⬆ Upload</button></div></div>`;
 function proofDesk(sv, d) {
   const all = [...(d.waiting ?? []), ...(sv.groups ?? []).flatMap((g) => g.items ?? [])];
   const sel = all.filter((it, i, a) => sv.sel.has(pfRef(it)) && a.findIndex((x) => pfRef(x) === pfRef(it)) === i);
@@ -7586,8 +7594,24 @@ function proofDesk(sv, d) {
   const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab === 'w' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${(d.waiting ?? []).length}</button>
     <button type="button" class="${sv.tab === 'n' ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you ${(d.needs ?? []).length}</button>
     <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${(d.done ?? []).length}</button></div>`;
+  // Place and guest first (owner, 30 Nov 2026); the bill or receipt number and time small below. All of it is UPI.
   const row = (it) => html`<label class="pf-it"><input type="checkbox" data-act-change="pfTick" data-ref="${pfRef(it)}" ${sv.sel.has(pfRef(it)) ? 'checked' : ''}>
-    <span class="grow"><b>${it.no}</b> · ${it.label ?? ''}<br><span class="m">${it.kind === 'receipt' ? 'receipt' : 'bill'} · UPI · ${it.shiftDay && it.shiftDay !== d.shiftDay ? `${pfDay(it.shiftDay)} shift · ` : ''}${it.at ? time(it.at) : ''}</span></span><span class="amt">${rs(it.amountPaise)}</span></label>`;
+    <span class="grow"><span class="pl">${pfPlace(it) || it.no}</span>${pfGuest(it) ? html` · <span class="gu">${pfGuest(it)}</span>` : ''}<br><span class="m">${it.kind === 'receipt' ? `Receipt ${it.no ?? ''}` : it.no} · ${it.shiftDay && it.shiftDay !== d.shiftDay ? `${pfDay(it.shiftDay)} shift · ` : ''}${it.at ? time(it.at) : ''}</span></span><span class="amt">${rs(it.amountPaise)}</span></label>`;
+  // The same table or room together, with "Tick both"; the last 2 hours first, the rest of the shift folded.
+  const grouped = (items) => {
+    const keys = []; const by = new Map();
+    for (const it of items) { const k = `${pfPlace(it)}|${pfGuest(it)}`; if (!by.has(k)) { by.set(k, []); keys.push(k); } by.get(k).push(it); }
+    return keys.map((k) => { const its = by.get(k); if (its.length < 2) return row(its[0]);
+      const all2 = its.every((it) => sv.sel.has(pfRef(it)));
+      return html`<div class="pf-gh"><span>${pfPlace(its[0])}${pfGuest(its[0]) ? ` · ${pfGuest(its[0])}` : ''} · ${its.length} bills · ${rs(its.reduce((t, it) => t + it.amountPaise, 0))}</span>
+        <button type="button" class="pf-link" data-act="pfTickAll" data-refs="${its.map(pfRef).join(',')}" data-on="${all2 ? '' : '1'}">${its.length === 2 ? (all2 ? 'Untick both' : 'Tick both') : all2 ? 'Untick all' : 'Tick all'}</button></div>${its.map(row)}`; });
+  };
+  const waitingBody = () => {
+    const w = d.waiting ?? []; const cut = Date.now() - 2 * 3_600_000;
+    const recent = w.filter((it) => !it.at || it.at >= cut || sv.sel.has(pfRef(it))); const older = w.filter((it) => !recent.includes(it));
+    if (!older.length || sv.showOlder) return grouped(w);
+    return html`${grouped(recent)}<button type="button" class="pf-fold" data-act="pfOlder">Earlier this shift · ${older.length} more ▾</button>`;
+  };
   let list;
   if (sv.tab === 'n') list = (d.needs ?? []).length ? (d.needs ?? []).map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b> · ${(u.items ?? [])[0]?.label ?? ''}<br><span class="m">${u.note ?? ''}</span></span></button>`)
     : html`<div class="pf-quiet">Nothing needs you.</div>`;
@@ -7595,7 +7619,7 @@ function proofDesk(sv, d) {
     : html`<div class="pf-quiet">Nothing matched yet today.</div>`;
   else {
     const q = sv.q.trim();
-    const body = !q || q.length < 2 ? (d.waiting ?? []).map(row)
+    const body = !q || q.length < 2 ? waitingBody()
       : sv.groups === null ? html`<div class="pf-quiet">Searching…</div>`
       : !sv.groups.length ? html`<div class="pf-quiet">Nothing found.</div>`
       : sv.groups.map((g) => { const tick = (g.items ?? []).filter((it) => (it.kind === 'bill' || it.kind === 'receipt') && !it.info && it.tickable !== false);
@@ -7604,13 +7628,13 @@ function proofDesk(sv, d) {
           ${tick.map(row)}
           ${grey.map((it) => html`<div class="pf-it grey"><span style="width:18px"></span><span class="grow">${it.no} · on ${it.mode ?? it.kind}${it.shiftDay && it.shiftDay !== d.shiftDay ? ` · ${pfDay(it.shiftDay)} shift` : ''}<br><span class="m">paid through a receipt, not ticked here</span></span><span class="amt">${rs(it.amountPaise)}</span></div>`)}
           ${tick.length ? '' : html`<div class="m" style="padding:0 4px">Nothing to tick now. Money for these bills comes in on a receipt in the POS; it then shows here.</div>`}`; });
-    list = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="Name, phone, room, bill or receipt no." aria-label="Search guest, room or bill">
+    list = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="Name, phone, room, bill no. or amount" aria-label="Search guest, room or bill">
       ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
-      <div class="pf-list">${body}</div>
-      <div class="pf-btns"><button class="pf-opt main" type="button" data-act="pfShot" data-how="camera" ${sel.length ? '' : 'disabled'}>📷 Camera</button>
-        <button class="pf-opt main" type="button" data-act="pfShot" data-how="upload" ${sel.length ? '' : 'disabled'}>⬆ Upload</button></div>`;
+      <div class="pf-list">${body}</div>`;
   }
-  return html`${totBar}<div class="sv-body pf-body">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>`;
+  const places = [...new Set(sel.map(pfPlace))];
+  return html`<div class="sv-body pf-body${sel.length ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>
+    ${sel.length && sv.tab === 'w' ? pfAct(`${sel.length} ticked${places.length === 1 && places[0] ? ` · ${places[0]}` : ''}`, tot) : ''}`;
 }
 function proofAdvances(sv, d) {
   const advs = d.advances ?? [];
@@ -7628,13 +7652,14 @@ function proofAdvances(sv, d) {
           ${x.status === 'reading' ? html`<br><span class="m"><span class="pf-spin"></span> Reading…</span>` : ''}
           ${x.status === 'pending' || x.status === 'needs' ? html`<br><span class="m warn">${x.note ?? 'Pending: correct the amount in Djubo'}</span>` : ''}</span><span class="amt">${rs(x.amountPaise)}</span></label>
         ${(x.status === 'pending' || x.status === 'needs') && x.uploadId ? html`<button type="button" class="pf-opt small" data-act="pfAdvWrong" data-id="${x.uploadId}">Wrong screenshot</button>` : ''}`)}
-      ${waiting.length ? '' : html`<div class="pf-quiet">No advance waiting.</div>`}
-      <div class="pf-btns"><button class="pf-opt main" type="button" data-act="pfShot" data-how="camera" ${a ? '' : 'disabled'}>📷 Camera</button>
-        <button class="pf-opt main" type="button" data-act="pfShot" data-how="upload" ${a ? '' : 'disabled'}>⬆ Upload</button></div>`;
-  return html`<div class="sv-body pf-body">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>`;
+      ${waiting.length ? '' : html`<div class="pf-quiet">No advance waiting.</div>`}`;
+  return html`<div class="sv-body pf-body${a && sv.tab !== 'd' ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>
+    ${a && sv.tab !== 'd' ? pfAct(`${a.guestName} · ${a.bookingNo}`, a.amountPaise) : ''}`;
 }
 actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; paintProof(); };
 actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.delete(d.ref); paintProof(); };
+actions.pfTickAll = (d) => { for (const r of d.refs.split(',')) { if (d.on) ui.sv.sel.add(r); else ui.sv.sel.delete(r); } paintProof(); };
+actions.pfOlder = () => { ui.sv.showOlder = true; paintProof(); };
 actions.pfPick = (d) => { ui.sv.pick = d.id; paintProof(); };
 actions.pfBack = () => { Object.assign(ui.sv, { screen: 'list', open: null, msg: null }); proofLoad(); paintProof(); };
 actions.pfOpen = (d) => { const u = (ui.sv.d.needs ?? []).find((x) => String(x.id) === d.id); if (!u) return; Object.assign(ui.sv, { screen: 'why', open: u }); paintProof(); };
