@@ -209,9 +209,11 @@ const errorBox = () => html`${ui.drawerAsk ? html`<div class="msg warn" role="al
     <button class="btn" type="button" data-act="guestChoice" data-c="update">Use the name I typed</button><button class="btn ghost" type="button" data-act="guestChoiceNo">Cancel</button></div></div>` : ''}${ui.approval ? approvalBox() : ''}${ui.error && ui.openFood?.length ? html`<div class="row" style="margin:6px 0">${ui.openFood.map((o) => html`<button class="btn sm" type="button" data-act="openFoodGo" data-id="${o.id}">Open ${o.place} · ${rs(o.amountPaise)}</button>`)}</div>` : ''}${ui.error ? html`<div class="msg bad" role="alert">${ui.error}</div>` : ''}`;
 /** Who approves with a PIN: a manager or owner signed in, with their own PIN (1 Dec 2026); a cashier picks a manager. */
 // A cashier the owner ticked for this step (1 Dec 2026) is offered first: "Me", with their own PIN.
-const approversNow = async (selfOk = false) => {
-  if (isMgr()) return [{ id: me.staff.id, name: `${me.staff.name} (you)` }];
+const approversNow = async (selfOk = false, other = false) => {
+  // A manager the owner restricted (1 Dec 2026): for a step not theirs, the owner or another manager approves.
+  if (isMgr() && !other) return [{ id: me.staff.id, name: `${me.staff.name} (you)` }];
   const r = await api('GET', `${B()}/approvers`).catch(() => ({ approvers: [] }));
+  if (other) return r.approvers.filter((x) => x.id !== me.staff.id);
   return selfOk && r.self ? [{ id: r.self.id, name: `Me (${r.self.name}), my approval` }, ...r.approvers] : r.approvers;
 };
 /** The manager's PIN for a step a cashier may not take alone, or the signed-in manager's own PIN (asked for by the server). */
@@ -219,7 +221,7 @@ const approvalBox = () => {
   const a = ui.approval;
   return html`<form class="msg warn approve" role="alert"><p style="margin-bottom:8px"><strong>${a.message}</strong></p>
     ${a.approvers.length ? html`<div class="row"><select class="in" data-model="apId" aria-label="Approved by">${a.approvers.map((x) => html`<option value="${x.id}" ${ui.apId === x.id ? 'selected' : ''}>${x.name}</option>`)}</select>
-      <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="${isMgr() || ui.apId === me.staff.id ? 'Your PIN' : "Manager's PIN"}" aria-label="${isMgr() || ui.apId === me.staff.id ? 'Your PIN' : "Manager's or owner's PIN"}" autofocus></div>
+      <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="${ui.apId === me.staff.id ? 'Your PIN' : "Their PIN"}" aria-label="${ui.apId === me.staff.id ? 'Your PIN' : "Manager's or owner's PIN"}" autofocus></div>
       <div class="row" style="margin-top:8px"><button class="btn pri" type="submit" data-act="approveGo" data-submit>Approve</button><button class="btn ghost" type="button" data-act="approveNo">Cancel</button></div>`
     : html`<p>No manager or owner has a PIN yet. The Owner sets one in Settings, Staff and PINs.</p><button class="btn ghost" type="button" data-act="approveNo">Close</button>`}</form>`;
 };
@@ -337,7 +339,7 @@ async function actionError(e, act, dataset) {
       return;
     }
     if (e instanceof ApiError && e.code === 'approval') {
-      const approvers = await approversNow(!!e.data?.self);
+      const approvers = await approversNow(!!e.data?.self, !!e.data?.other);
       ui.approval = { message: e.message, act, data: { ...dataset }, approvers }; ui.apId = approvers[0]?.id; ui.apPin = ''; ui.error = null;
       rerender(); return;
     }
@@ -6236,6 +6238,9 @@ async function exceptionsScreen(day = me.business.shiftDay) {
     ${(d.selfApprovals ?? []).length ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><b>Approved by staff with their own PIN: ${d.selfApprovals.length}</b>
       <div class="small">Steps that need a manager, approved by a cashier the owner ticked for them (Settings › Staff, May approve).</div>
       ${d.selfApprovals.map((x) => html`<div>${time(x.at)} · ${x.by ?? '?'} · ${x.what}${x.paise ? ` · ${rs(x.paise)}` : ''}</div>`)}</div>` : ''}
+    ${(d.managerApprovals ?? []).length ? html`<div class="msg" style="display:block;margin-bottom:12px"><b>Approved by managers: ${d.managerApprovals.length}</b>
+      <div class="small">Every step a manager approved with their PIN, for themselves or for the person who asked.</div>
+      ${d.managerApprovals.map((x) => html`<div>${time(x.at)} · ${x.by ?? '?'} · ${x.what}${x.paise ? ` · ${rs(x.paise)}` : ''}${x.askedBy ? ` · asked by ${x.askedBy}` : ''}</div>`)}</div>` : ''}
     ${(d.djuboCovered ?? []).length ? html`<div class="msg" style="display:block;margin-bottom:12px"><b>Taken in Djubo, covered by POS receipts: ${d.djuboCovered.length}</b>
       ${d.djuboCovered.map((x) => html`<div>${x.guestName ?? ''} · Djubo ${x.extRef} ${rs(x.deskPaidPaise)}${x.enteredBy ? ` by ${x.enteredBy}` : ''} · covered by ${x.coveredBy.join(', ')}</div>`)}
       <div class="small quiet">Anything still owed shows on the guest's bill and must be paid before check-out.</div></div>` : ''}
@@ -6597,7 +6602,7 @@ async function settingsScreen(tab = 'menu') {
       <div class="scroll"><table class="t"><thead><tr><th>Name</th><th>Role</th><th>Sign-in</th><th>Approve counts</th><th>May approve</th></tr></thead><tbody>
         ${ui.staff.filter((s) => !s.support).map((s) => html`<tr><td>${s.name}${s.active ? '' : ' (inactive)'}</td><td>${s.role}</td><td>${s.email ?? ''}${s.hasPin ? ' · PIN set' : ''}</td>
           <td><label class="tickline"><input type="checkbox" data-act-change="staffCountApprove" data-id="${s.id}" ${s.countApprove ? 'checked' : ''} ${s.role === 'owner' ? 'disabled' : ''} aria-label="${s.name} may approve counts"> ${s.role === 'owner' ? 'always' : ''}</label></td>
-          <td>${['owner', 'manager'].includes(s.role) ? html`<span class="small quiet">everything</span>` : html`${apSummary(s)} <button class="btn sm" type="button" data-act="apEdit" data-id="${s.id}">${ui.apFor === s.id ? 'Editing' : 'Set'}</button>`}</td>
+          <td>${s.role === 'owner' ? html`<span class="small quiet">everything</span>` : html`${apSummary(s)} <button class="btn sm" type="button" data-act="apEdit" data-id="${s.id}">${ui.apFor === s.id ? 'Editing' : 'Set'}</button>`}</td>
           <td class="act">${iconBtn('staffEdit', s.id, 'edit', `Edit ${s.name}`)}</td></tr>`)}</tbody></table></div>
       <p class="small quiet">Approve counts: may approve a stock count (Stock › Count) or send rows back to be counted again. The Owner always may; a new manager starts ticked.
         May approve: steps that need a manager's PIN which this cashier or captain may approve with their own PIN. Each one shows on the Daily check.</p>
@@ -9349,7 +9354,9 @@ actions.svAccess = async (d, el) => {
 actions.svNewTick = (d, el) => { const t = new Set(ui.svAccess ?? ['serve']); if (el.checked) t.add(d.a); else t.delete(d.a); ui.svAccess = PHONE_ACCESS.map(([a]) => a).filter((a) => t.has(a)); if (d.a === 'admin') rerender(); };
 // ---------- what a cashier or captain may approve with their own PIN (owner, 1 Dec 2026)
 function apSummary(st) {
+  if (st.role === 'manager' && !st.approves?.limited) return html`<span class="small quiet">everything</span>`;
   const k = Object.keys(st.approves?.keys ?? {});
+  if (st.role === 'manager') return html`<span class="small">${k.length} of ${ui.apList.length}${st.approves.nightOnly ? ` · ${ui.apNight - 12} pm–${me.business.shift_start_hour} am only` : ''}</span>`;
   if (!k.length) return html`<span class="small quiet">nothing</span>`;
   return html`<span class="small">${plural(k.length, 'step')}${st.approves.nightOnly ? ` · ${ui.apNight - 12} pm–${me.business.shift_start_hour} am only` : ''}</span>`;
 }
@@ -9357,33 +9364,40 @@ function apEditor() {
   const st = ui.staff.find((x) => x.id === ui.apFor);
   if (!st) return '';
   const d = ui.apDraft;
-  const groups = [...new Set(ui.apList.map((a) => a.group))];
-  return html`<section class="panel" style="margin-top:12px;border-color:var(--pri-line)"><h2>${st.name} may approve with their own PIN</h2>
-    <p class="small quiet">Ticked steps no longer need a manager's PIN for ${st.name}: they choose "Me" and type their own PIN. Above a limit, a manager's PIN is still needed. Leave a limit empty for no limit.</p>
-    ${groups.map((g) => html`<h3 style="margin-top:10px">${g}</h3><div class="ap-grid">${ui.apList.filter((a) => a.group === g).map((a) => html`<div class="ap-row">
+  const mgr = st.role === 'manager';
+  const list = ui.apList.filter((a) => mgr || !a.managerOnly);
+  const groups = [...new Set(list.map((a) => a.group))];
+  return html`<section class="panel" style="margin-top:12px;border-color:var(--pri-line)"><h2>${mgr ? `What ${st.name} (manager) may do` : `${st.name} may approve with their own PIN`}</h2>
+    <p class="small quiet">${mgr ? `A manager has everything ticked unless you untick it. Unticked: ${st.name} needs your PIN (or another manager's) for that step, and an unticked manager screen is hidden. Above a limit, you or another manager approve.`
+      : `Ticked steps no longer need a manager's PIN for ${st.name}: they choose "Me" and type their own PIN. Above a limit, a manager's PIN is still needed.`} Leave a limit empty for no limit.</p>
+    ${groups.map((g) => html`<h3 style="margin-top:10px">${g}</h3><div class="ap-grid">${list.filter((a) => a.group === g).map((a) => html`<div class="ap-row">
       <label class="tickline"><input type="checkbox" data-act-change="apTick" data-k="${a.key}" ${d.keys[a.key] ? 'checked' : ''}> ${a.label}</label>
       ${a.cap && d.keys[a.key] ? html`<label class="small ap-cap">up to ₹<input class="in" inputmode="decimal" data-model="apCap_${a.key}" value="${ui[`apCap_${a.key}`] ?? ''}" placeholder="no limit" aria-label="Limit for ${a.label}"></label>` : ''}</div>`)}</div>`)}
     <label class="tickline" style="margin-top:12px"><input type="checkbox" data-act-change="apNightTick" ${d.nightOnly ? 'checked' : ''}> Only at night (${ui.apNight - 12} pm to ${me.business.shift_start_hour} am)</label>
     <div class="row" style="margin-top:12px"><button class="btn pri" type="button" data-act="apSave">Save</button><button class="btn" type="button" data-act="apCancel">Cancel</button>
-      <button class="btn ghost" type="button" data-act="apNone">Untick all</button></div></section>`;
+      <button class="btn ghost" type="button" data-act="apNone">Untick all</button>${mgr ? html`<button class="btn ghost" type="button" data-act="apAll">Tick all</button>` : ''}</div></section>`;
 }
 actions.apEdit = (d) => {
   const st = ui.staff.find((x) => x.id === d.id);
   ui.apFor = d.id;
-  ui.apDraft = { keys: Object.fromEntries(Object.keys(st.approves?.keys ?? {}).map((k) => [k, true])), nightOnly: !!st.approves?.nightOnly };
+  // A manager with nothing set has everything (1 Dec 2026): the editor starts all ticked.
+  const all = st.role === 'manager' && !st.approves?.limited;
+  ui.apDraft = { keys: Object.fromEntries((all ? ui.apList.map((a) => a.key) : Object.keys(st.approves?.keys ?? {})).map((k) => [k, true])), nightOnly: !!st.approves?.nightOnly };
   for (const a of ui.apList) { const c = st.approves?.keys?.[a.key]?.capPaise; ui[`apCap_${a.key}`] = c ? String(c / 100) : ''; }
   rerender();
 };
 actions.apTick = (d, el) => { if (el.checked) ui.apDraft.keys[d.k] = true; else delete ui.apDraft.keys[d.k]; rerender(); };
 actions.apNightTick = (_d, el) => { ui.apDraft.nightOnly = el.checked; rerender(); };
 actions.apNone = () => { ui.apDraft.keys = {}; rerender(); };
+actions.apAll = () => { ui.apDraft.keys = Object.fromEntries(ui.apList.map((a) => [a.key, true])); rerender(); };
 actions.apCancel = () => { ui.apFor = null; rerender(); };
 actions.apSave = async () => {
   const keys = Object.fromEntries(Object.keys(ui.apDraft.keys).map((k) => [k, { cap: (ui[`apCap_${k}`] ?? '').trim() || null }]));
   const st = ui.staff.find((x) => x.id === ui.apFor);
   const r = await api('PUT', `${B()}/staff/${ui.apFor}/approves`, { keys, nightOnly: ui.apDraft.nightOnly });
   st.approves = r.approves; ui.apFor = null;
-  flash = { kind: 'ok', text: `${st.name} may approve ${plural(Object.keys(r.approves?.keys ?? {}).length, 'step')} with their own PIN.` }; rerender();
+  flash = { kind: 'ok', text: st.role === 'manager' ? (r.approves ? `${st.name} may now do ${Object.keys(r.approves.keys).length} of ${ui.apList.length}.` : `${st.name} may do everything a manager does.`)
+    : `${st.name} may approve ${plural(Object.keys(r.approves?.keys ?? {}).length, 'step')} with their own PIN.` }; rerender();
 };
 actions.staffCountApprove = async (d, el) => {
   const s = ui.staff.find((x) => x.id === d.id);

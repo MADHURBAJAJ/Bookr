@@ -1,5 +1,5 @@
 import { defaultStations } from '../stations';
-import { approvesOf } from '../approvals';
+import { ACTION_KEY, approvesOf } from '../approvals';
 import { Hono } from 'hono';
 import { all, newId, now, one, stmt } from '../../../src/db';
 import { DUMMY_HASH, hashPassword, randomToken, sha256, verifyPassword } from '../../../src/crypto';
@@ -105,6 +105,8 @@ authRoutes.get('/me', requireStaff, async (c) => {
   const ticks = await approvesOf(c.env.DB, s.id);
   if (ticks?.keys.bill_void && !actions.includes('bills.void')) actions.push('bills.void');
   if (ticks?.keys.receipt_cancel && !actions.includes('receipts.cancel')) actions.push('receipts.cancel');
+  // A manager the owner restricted: unticked manager screens and actions are hidden too (the server refuses them).
+  const shown = s.role === 'manager' && ticks?.limited ? actions.filter((a) => !ACTION_KEY[a] || ticks.keys[ACTION_KEY[a]]) : actions;
   // The restaurants this person may switch to: only their own login's places (given by a Bookr POS admin), active ones.
   const loginId = c.get('loginId');
   const restaurants = loginId && !c.get('support') ? await all<{ id: string; name: string }>(c.env.DB,
@@ -112,7 +114,7 @@ authRoutes.get('/me', requireStaff, async (c) => {
      WHERE st.login_id = ? AND st.active = 1 AND st.role IN ('owner', 'manager') AND b.status = 'active' ORDER BY b.name`, loginId) : [];
   // Who holds the cash drawer (24 Nov 2026), for the top bar.
   const dr = await openDrawer(c.env.DB, s.businessId);
-  return c.json({ staff: s, business: { id: s.businessId, ...b, shiftDay: clock(bizOf(c)).shiftDay }, actions, restaurants, support: c.get('support'),
+  return c.json({ staff: s, business: { id: s.businessId, ...b, shiftDay: clock(bizOf(c)).shiftDay }, actions: shown, restaurants, support: c.get('support'),
     drawer: dr ? { holder: dr.holder, heldBy: dr.held_by, since: dr.opened_at } : null });
 });
 

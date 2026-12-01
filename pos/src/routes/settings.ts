@@ -12,7 +12,7 @@ import { basePrice, priceKey, readPrices, type Prices } from '../addons';
 import { isOnline, syncItemStations } from '../stations';
 import { doubleBookings } from './frontdesk';
 import { bookingEvents, groupBeds, stayBookings } from '../stay-bookings';
-import { APPROVALS, NIGHT_FROM_HOUR, readApproves } from '../approvals';
+import { APPROVALS, isManagerOnly, NIGHT_FROM_HOUR, readApproves } from '../approvals';
 import { parsePaise } from '../../../src/money';
 import { audit, clock, bizOf, dormWhole, loadBusiness, placeOf, SECTION_KINDS, sectionTables, tableLayout, tableList, type SectionKind } from '../util';
 import type { AppEnv } from '../types';
@@ -147,18 +147,24 @@ settingsRoutes.put(`${B}/staff/:id/approves`, requireAction('staff.manage'), asy
   if (!isUuid(id)) fail(404, 'Person not found.');
   const before = await one<{ name: string; role: string; approves: string | null; support: number }>(c.env.DB, 'SELECT name, role, approves, support FROM staff WHERE id = ? AND business_id = ?', id, bid);
   if (!before || before.support) fail(404, 'Person not found.');
-  if (before.role === 'owner' || before.role === 'manager') fail(409, `${before.name} is a ${before.role}: they approve everything already.`);
+  if (before.role === 'owner') fail(409, `${before.name} is the owner: the owner approves everything.`);
+  const mgr = before.role === 'manager';
   const data = await body(c);
   const raw = (data.keys && typeof data.keys === 'object' ? data.keys : {}) as Record<string, unknown>;
   const keys: Record<string, { capPaise: number | null }> = {};
   for (const [k, v] of Object.entries(raw)) {
     if (!APPROVALS.some((a) => a.key === k)) fail(400, 'Unknown approval.');
+    if (!mgr && isManagerOnly(k)) fail(400, 'Manager screens are for managers only.');
     const cap = v && typeof v === 'object' ? (v as { cap?: unknown }).cap : undefined;
     const capPaise = cap === undefined || cap === null || cap === '' ? null : parsePaise(String(cap));
     if (cap !== undefined && cap !== null && cap !== '' && (capPaise === null || capPaise <= 0)) fail(400, 'A limit must be an amount in rupees above zero, or left empty.');
     keys[k] = { capPaise };
   }
-  const next = Object.keys(keys).length ? { keys, nightOnly: data.nightOnly === true } : null;
+  // A manager (1 Dec 2026): everything ticked, with no limit and any hours, is the default (stored as nothing); anything
+  // less is "limited" to the ticks. A cashier or captain: only the ticks.
+  const all = APPROVALS.every((a) => keys[a.key] && keys[a.key].capPaise === null);
+  const next = mgr ? (all && data.nightOnly !== true ? null : { keys, nightOnly: data.nightOnly === true, limited: true })
+    : Object.keys(keys).length ? { keys, nightOnly: data.nightOnly === true } : null;
   await c.env.DB.batch([
     stmt(c.env.DB, 'UPDATE staff SET approves = ? WHERE id = ? AND business_id = ?', next ? JSON.stringify(next) : null, id, bid),
     audit(c.env.DB, bid, c.get('staff').id, 'staff.approves', 'staff', id, { name: before.name, approves: readApproves(before.approves) }, { name: before.name, approves: next }),

@@ -137,6 +137,17 @@ export async function insightsData(db: DB, b: Business, bid: string, from: strin
 reportRoutes.get(`${B}/reports/daily-check`, requireAction('reports.view'), async (c) =>
   c.json(await dailyCheckData(c.env.DB, bizOf(c), c.get('businessId'), date({ d: c.req.query('day') ?? '' }, 'd', 'Shift'))));
 
+/** Approvals of one shift day from the audit log: who approved, what, the amount, and who asked (1 Dec 2026). */
+async function approvalsOn(db: DB, b: Business, bid: string, day: string, action: string) {
+  const rows = await all<{ created_at: number; after: string; name: string | null }>(db, `SELECT a.created_at, a.after, s.name FROM audit_log a LEFT JOIN staff s ON s.id = a.staff_id
+    WHERE a.business_id = ? AND a.action = ? AND a.created_at BETWEEN ? AND ? ORDER BY a.created_at`, bid, action, Date.parse(day) - 86_400_000, Date.parse(day) + 2 * 86_400_000);
+  return rows.filter((r) => shiftDayAt(r.created_at, b.shift_start_hour) === day).map((r) => {
+    let x: { what?: string; needs?: { paise?: number }[]; askedBy?: string } = {};
+    try { x = JSON.parse(r.after); } catch { /* keep */ }
+    return { at: r.created_at, by: r.name, what: x.what ?? '', paise: (x.needs ?? []).reduce((t, n) => t + (n.paise ?? 0), 0) || null, askedBy: x.askedBy && x.askedBy !== r.name ? x.askedBy : null };
+  });
+}
+
 /** The Daily check of one shift (also sent to the owner as a PDF each morning, through a one-time link). */
 export async function dailyCheckData(db: DB, b: Business, bid: string, day: string) {
   const { t } = clock(b);
@@ -212,11 +223,9 @@ export async function dailyCheckData(db: DB, b: Business, bid: string, day: stri
     dupes: await doubleBookings(db, b, day),
     // Djubo money reception marked this day that POS receipts on the room bill cover (28 Nov 2026): not asked about, listed.
     // Steps a cashier approved with their own PIN, as the owner ticked them (1 Dec 2026): each one, for the manager to see.
-    selfApprovals: (await all<{ created_at: number; after: string; name: string | null }>(db, `SELECT a.created_at, a.after, s.name FROM audit_log a LEFT JOIN staff s ON s.id = a.staff_id
-        WHERE a.business_id = ? AND a.action = 'approval.self' AND a.created_at BETWEEN ? AND ? ORDER BY a.created_at`, bid, Date.parse(day) - 86_400_000, Date.parse(day) + 2 * 86_400_000))
-      .filter((r) => shiftDayAt(r.created_at, b.shift_start_hour) === day)
-      .map((r) => { let x: { what?: string; needs?: { paise?: number }[] } = {}; try { x = JSON.parse(r.after); } catch { /* keep */ }
-        return { at: r.created_at, by: r.name, what: x.what ?? '', paise: (x.needs ?? []).reduce((t, n) => t + (n.paise ?? 0), 0) || null }; }),
+    selfApprovals: await approvalsOn(db, b, bid, day, 'approval.self'),
+    // Every step a manager approved (owner, 1 Dec 2026): with their own PIN, or for a cashier who asked.
+    managerApprovals: await approvalsOn(db, b, bid, day, 'approval.manager'),
     djuboCovered: (await deskAll(db, bid)).filter((r) => r.coveredBy.length && r.deskPaidAt && shiftDayAt(r.deskPaidAt, b.shift_start_hour) === day)
       .map((r) => ({ extRef: r.extRef, guestName: r.guestName, enteredBy: r.enteredBy, deskPaidPaise: r.deskPaidPaise, coveredBy: r.coveredBy })),
     sales: { bills: sales!.bills ?? 0, netPaise: sales!.net, totalPaise: sales!.total, voids: sales!.voids ?? 0, ncBills: sales!.nc ?? 0, ncMenuPaise: sales!.ncMenu }, byMode,

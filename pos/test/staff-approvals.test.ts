@@ -3,14 +3,14 @@
 // such approval is on the Daily check. Names and amounts invented.
 import { afterAll, describe, expect, it } from 'vitest';
 import { covers, isNight, readApproves } from '../src/approvals';
-import { billed, dispose, q, setupBusiness } from './helpers';
+import { billed, Client, dispose, q, setupBusiness } from './helpers';
 
 afterAll(dispose);
 
 describe('staff approvals', () => {
   it('lets a ticked cashier void a bill and cancel a KOT line with their own PIN, within the limit, and lists it on the Daily check', async () => {
     const s = await setupBusiness();
-    const { B, owner, counter, ok, cashierId, managerId, businessId } = s;
+    const { B, owner, counter, ok, cashierId, businessId } = s;
     const small = await billed(s, [['Beer 650 ml', 1]]);
     const big = await billed(s, [['Beer 650 ml', 4]]);
     // Not ticked: a cashier may not void at all.
@@ -20,7 +20,9 @@ describe('staff approvals', () => {
     // The owner ticks void, up to a limit between the two bills, and cancelling a KOT line.
     const cap = (small.bill.totalPaise + big.bill.totalPaise) / 2 / 100;
     await ok(owner.put(`${B}/staff/${cashierId}/approves`, { keys: { bill_void: { cap: String(cap) }, kot_line: {} } }));
-    expect((await owner.put(`${B}/staff/${managerId}/approves`, { keys: { bill_void: {} } })).status).toBe(409);   // a manager approves everything already
+    const ownerId = (await ok(owner.get(`${B}/staff`))).staff.find((x: any) => x.role === 'owner').id;
+    expect((await owner.put(`${B}/staff/${ownerId}/approves`, { keys: {} })).status).toBe(409);   // the owner is never restricted
+    expect((await owner.put(`${B}/staff/${cashierId}/approves`, { keys: { reports_view: {} } })).status).toBe(400);   // manager screens are for managers
     expect((await owner.put(`${B}/staff/${cashierId}/approves`, { keys: { nonsense: {} } })).status).toBe(400);
     expect((await ok(counter.get('/me'))).actions).toContain('bills.void');
     const staff = (await ok(owner.get(`${B}/staff`))).staff.find((x: any) => x.id === cashierId);
@@ -48,6 +50,50 @@ describe('staff approvals', () => {
     // Untick all: back to the manager.
     await ok(owner.put(`${B}/staff/${cashierId}/approves`, { keys: {} }));
     expect((await ok(counter.get('/me'))).actions).not.toContain('bills.void');
+  });
+
+  it('lets the owner restrict a manager, and lists every manager approval on the Daily check', async () => {
+    const s = await setupBusiness();
+    const { B, owner, counter, ok, managerId } = s;
+    const email = (await ok(owner.get(`${B}/staff`))).staff.find((x: any) => x.id === managerId).email;
+    const manager = new Client();
+    await ok(manager.post('/auth/login', { email, password: 'manager-password-1' }));
+    const keys = Object.fromEntries((await ok(owner.get(`${B}/staff`))).approvals.map((a: any) => [a.key, {}]));
+    // Nothing set: a manager does everything. Untick void and reports, and limit discounts to ₹500.
+    expect((await ok(manager.get('/me'))).actions).toEqual(expect.arrayContaining(['bills.void', 'reports.view']));
+    const { bill_void: _v, reports_view: _r, ...rest } = keys;
+    await ok(owner.put(`${B}/staff/${managerId}/approves`, { keys: { ...rest, discount: { cap: '500' } } }));
+    const me = await ok(manager.get('/me'));
+    expect(me.actions).not.toContain('bills.void'); expect(me.actions).not.toContain('reports.view'); expect(me.actions).toContain('stock.edit');
+    const b = await billed(s, [['Beer 650 ml', 1]]);
+    expect((await manager.post(`${B}/bills/${b.bill.id}/void`, { reasonId: s.reasons.void, approverId: managerId, approverPin: '9753' })).json.error).toBe('The owner has not given you this.');
+    const day = (await ok(owner.get('/me'))).business.shiftDay;
+    expect((await manager.get(`${B}/reports/daily-check?day=${day}`)).status).toBe(403);
+    // A cashier asks the manager to void: refused, the manager is not given it; the owner's PIN still works.
+    const asked = await counter.post(`${B}/bills/${b.bill.id}/void`, { reasonId: s.reasons.void, ...s.mgr });
+    expect(asked.status).toBe(403);
+    // Cancelling an item the kitchen has: still the manager's, and on the Daily check with who asked.
+    const order = (await ok(counter.post(`${B}/orders`, { kind: 'table', place: 'T90' }))).id;
+    await ok(counter.post(`${B}/orders/${order}/items`, { itemId: s.items['Masala Dosa'], delta: 2 }));
+    await ok(counter.post(`${B}/orders/${order}/kot`));
+    await ok(counter.post(`${B}/orders/${order}/items`, { itemId: s.items['Masala Dosa'], delta: -1, reasonId: s.reasons.kot_cancel, ...s.mgr }));
+    const dc = await ok(owner.get(`${B}/reports/daily-check?day=${day}`));
+    expect(dc.managerApprovals).toEqual([expect.objectContaining({ by: 'Sample Manager', what: 'Cancelling an item already sent to the kitchen', askedBy: 'Ravi' })]);
+    // A step not given to the manager: the owner (or another manager) approves it, with their own PIN.
+    const { kot_order: _o, bill_void: _v2, reports_view: _r2, ...rest2 } = keys;
+    await ok(owner.put(`${B}/staff/${managerId}/approves`, { keys: rest2 }));
+    const o2 = (await ok(manager.post(`${B}/orders`, { kind: 'table', place: 'T91' }))).id;
+    await ok(manager.post(`${B}/orders/${o2}/items`, { itemId: s.items['Masala Dosa'], delta: 1 }));
+    await ok(manager.post(`${B}/orders/${o2}/kot`));
+    const ask = await manager.post(`${B}/orders/${o2}/cancel`, { reasonId: s.reasons.kot_cancel });
+    expect(ask.status).toBe(403); expect(ask.json).toMatchObject({ code: 'approval', other: '1' });
+    expect((await manager.post(`${B}/orders/${o2}/cancel`, { reasonId: s.reasons.kot_cancel, approverId: managerId, approverPin: '9753' })).status).toBe(403);
+    const ownerId = (await ok(owner.get(`${B}/staff`))).staff.find((x: any) => x.role === 'owner').id;
+    await ok(manager.post(`${B}/orders/${o2}/cancel`, { reasonId: s.reasons.kot_cancel, approverId: ownerId, approverPin: '8642' }));
+    // Everything ticked again: back to the default, stored as nothing.
+    const r = await ok(owner.put(`${B}/staff/${managerId}/approves`, { keys }));
+    expect(r.approves).toBeNull();
+    expect((await ok(manager.get('/me'))).actions).toContain('bills.void');
   });
 
   it('keeps night-only ticks to night hours and checks each step and limit', () => {
