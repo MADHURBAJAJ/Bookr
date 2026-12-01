@@ -11,6 +11,7 @@ import { can, isRole } from '../permissions';
 import { basePrice, priceKey, readPrices, type Prices } from '../addons';
 import { isOnline, syncItemStations } from '../stations';
 import { doubleBookings } from './frontdesk';
+import { bookingEvents, groupBeds, stayBookings } from '../stay-bookings';
 import { audit, clock, bizOf, dormWhole, loadBusiness, placeOf, SECTION_KINDS, sectionTables, tableLayout, tableList, type SectionKind } from '../util';
 import type { AppEnv } from '../types';
 
@@ -1178,7 +1179,10 @@ async function invoiceOut(c: Context<AppEnv>, stayId: string) {
 export async function stayBill(c: Context<AppEnv>, id: string) {
   const db = c.env.DB;
   const s = await openStay(c, id);
-  const [rawLines, booking, invoice, group] = await Promise.all([
+  // The whole group as one guest (1 Dec 2026): every bed's money lines and bookings, the first room's first.
+  const beds = await groupBeds(db, s.id);
+  const bedLines = await Promise.all(beds.filter((b) => b.accountId && !b.head).map(async (b) => (await folioLines(db, b.accountId!)).map((l) => ({ ...l, bed: b.room }))));
+  const [headLines, booking, invoice, group] = await Promise.all([
     folioLines(db, s.account_id),
     one(db, `SELECT id, ext_ref AS extRef, source, guest_name AS guestName, channel, room_type AS roomType, room_labels AS roomLabels, rooms, guests, check_in AS checkIn, check_out AS checkOut,
         amount_paise AS amountPaise, paid_paise AS paidPaise, booked_at AS bookedAt, changed_at AS changedAt, meal_plan AS mealPlan, requests, ota_ref AS otaRef, pnr,
@@ -1187,6 +1191,10 @@ export async function stayBill(c: Context<AppEnv>, id: string) {
     invoiceOut(c, s.id),
     groupOf(db, s.id),
   ]);
+  const rawLines = [...headLines.map((l) => ({ ...l, bed: null as string | null })), ...bedLines.flat()];
+  const bookings = await stayBookings(db, c.get('businessId'), beds);
+  const events = await bookingEvents(db, c.get('businessId'), bookings, beds);
+  const groupIds = new Set(beds.map((b) => b.id));
   // The booking team's advances waiting for Bookr (owner, 1 Dec 2026): one line, gone once confirmed (its receipt shows instead).
   const PENDING = 'Advance (booking team), pending confirmation';
   const pend = rawLines.filter((l) => l.kind === 'prepaid' && l.note === PENDING);
@@ -1199,9 +1207,9 @@ export async function stayBill(c: Context<AppEnv>, id: string) {
     FROM stays s LEFT JOIN reservations r ON r.id = s.reservation_id WHERE s.id = ?`, s.id);
   return { stay: { id: s.id, room: s.room, guestName: s.guest_name, phone: s.phone, checkIn: s.check_in, checkedOutAt: s.checked_out_at, accountId: s.account_id,
       checkOutPlan: extra?.plan ?? null, foreign: !!extra?.foreign_info, formCAt: extra?.form_c_at ?? null, company: extra?.company ?? null, gstin: extra?.gstin ?? null, group },
-    booking, lines, invoice, balancePaise: lines.reduce((t, l) => t + l.amountPaise, 0), teamPendingPaise: -pendSum,
+    booking, bookings, events, lines, invoice, balancePaise: lines.reduce((t, l) => t + l.amountPaise, 0), teamPendingPaise: -pendSum,
     // Money reception marked in Djubo for this stay, waiting for how it was paid (26 Nov 2026).
-    djubo: (await djuboPays(db, c.get('businessId'), bizOf(c).shift_start_hour)).pays.filter((x) => x.stayId === s.id && !x.settlementId),
+    djubo: (await djuboPays(db, c.get('businessId'), bizOf(c).shift_start_hour)).pays.filter((x) => x.stayId && groupIds.has(x.stayId) && !x.settlementId),
     // Djubo money covered by POS receipts on this bill (28 Nov 2026): shown with the bill's balance to take, not asked about.
     djuboCovered: (await deskAll(db, c.get('businessId'))).filter((r) => r.coveredBy.length && r.stayId && (r.stayId === s.id || group.some((g: { id: string }) => g.id === r.stayId)))
       .map((r) => ({ extRef: r.extRef, deskPaidPaise: r.deskPaidPaise, coveredPaise: r.coveredPaise, coveredBy: r.coveredBy })),
@@ -1432,14 +1440,15 @@ settingsRoutes.put(`${B}/credit-accounts/:id`, requireAction('reports.view'), as
 export async function missingBeds(db: DB, bid: string, today: string) {
   const rows = await all<{ id: string; room: string; guest_name: string; booked: number; have: number; sharing: number; labels: string | null; ext_ref: string }>(db, `
     SELECT s.id, s.room, s.guest_name, s.sharing_beds AS sharing,
+      -- Every bed of the group (1 Dec 2026): Continue once joined a booking to a bed inside the group, not its first room.
       -- Djubo splits an OTA booking per room or bed (27 Nov 2026): when the stay has a Djubo booking for tonight, count Djubo's rooms, not the OTA's.
-      (SELECT sum(coalesce(k.rooms, 1)) FROM bookings k WHERE k.stay_id = s.id AND k.status = 'checked_in' AND k.check_in <= ?2 AND k.check_out > ?2
-        AND (k.source = 'djubo' OR NOT EXISTS (SELECT 1 FROM bookings d WHERE d.stay_id = s.id AND d.status = 'checked_in' AND d.source = 'djubo'
+      (SELECT sum(coalesce(k.rooms, 1)) FROM bookings k WHERE k.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND k.status = 'checked_in' AND k.check_in <= ?2 AND k.check_out > ?2
+        AND (k.source = 'djubo' OR NOT EXISTS (SELECT 1 FROM bookings d WHERE d.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND d.status = 'checked_in' AND d.source = 'djubo'
           AND d.check_in <= ?2 AND d.check_out > ?2))) AS booked,
       1 + (SELECT count(*) FROM stays m WHERE m.group_stay_id = s.id AND m.checked_out_at IS NULL) AS have,
-      (SELECT group_concat(k.room_labels, ', ') FROM bookings k WHERE k.stay_id = s.id AND k.source = 'djubo' AND k.status = 'checked_in' AND k.check_in <= ?2 AND k.check_out > ?2) AS labels,
-      (SELECT group_concat(k.ext_ref, ', ') FROM bookings k WHERE k.stay_id = s.id AND k.status = 'checked_in' AND k.check_in <= ?2 AND k.check_out > ?2
-        AND (k.source = 'djubo' OR NOT EXISTS (SELECT 1 FROM bookings d WHERE d.stay_id = s.id AND d.status = 'checked_in' AND d.source = 'djubo' AND d.check_in <= ?2 AND d.check_out > ?2))) AS ext_ref
+      (SELECT group_concat(k.room_labels, ', ') FROM bookings k WHERE k.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND k.source = 'djubo' AND k.status = 'checked_in' AND k.check_in <= ?2 AND k.check_out > ?2) AS labels,
+      (SELECT group_concat(k.ext_ref, ', ') FROM bookings k WHERE k.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND k.status = 'checked_in' AND k.check_in <= ?2 AND k.check_out > ?2
+        AND (k.source = 'djubo' OR NOT EXISTS (SELECT 1 FROM bookings d WHERE d.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND d.status = 'checked_in' AND d.source = 'djubo' AND d.check_in <= ?2 AND d.check_out > ?2))) AS ext_ref
     FROM stays s WHERE s.business_id = ?1 AND s.checked_out_at IS NULL AND s.group_stay_id IS NULL`, bid, today);
   // No booking for tonight (leaving today, or an extension not joined yet): nothing to compare.
   return rows.filter((r) => r.booked != null && r.booked > r.have + r.sharing).map((r) => ({ stayId: r.id, room: r.room, guestName: r.guest_name, extRef: r.ext_ref,

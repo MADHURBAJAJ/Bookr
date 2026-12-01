@@ -3159,6 +3159,131 @@ actions.djPanel = () => {
   rerender();
 };
 
+// ---------- the room bill's booking box and money (1 Dec 2026, the owner's layout): the booking box is shut by default and
+// shows one line (booking, dates, guests) and any room Djubo has that differs from here; opened, its facts, one row per booking
+// by night, the money, and what changed email by email. The bill: Charges, Paid, each with its total, then To collect. A
+// group is one guest: every bed's bookings and money lines show, marked when kept on a bed other than the first room.
+const bkNights = (k) => (k.checkIn && k.checkOut ? Math.max(1, Math.round((Date.parse(k.checkOut) - Date.parse(k.checkIn)) / 86400000)) : null);
+const bkSpan = (k) => (bkNights(k) === 1 ? dayName(k.checkIn) : k.checkIn ? `${dayName(k.checkIn)} → ${dayName(k.checkOut)}` : '');
+const bkLabels = (k) => (k.roomLabels ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+const bkLive = (k) => k.status !== 'cancelled' && !k.noShowAt;
+const bkOta = (k) => /make ?my ?trip|goibibo|booking\.com|agoda|expedia|airbnb|yatra|cleartrip|easemytrip|hostelworld/i.test(k.channel ?? '') || k.source === 'mmt';
+const bkChannel = (k) => (k.source === 'mmt' ? 'MakeMyTrip' : /make ?my ?trip/i.test(k.channel ?? '') ? 'MakeMyTrip' : /goibibo/i.test(k.channel ?? '') ? 'Goibibo' : k.channel ?? 'Djubo');
+const bkRef = (k) => `${k.source === 'mmt' ? 'MakeMyTrip' : 'Djubo'} ${k.extRef}`;
+/** Rent so low it must be a mistake (₹1 for two nights): under ₹100 a night. */
+const bkLow = (k) => k.amountPaise != null && k.amountPaise > 0 && bkNights(k) && k.amountPaise < 10000 * bkNights(k);
+const chgDates = (t) => String(t).split(' → ').map((d) => dayName(d)).join(' → ');
+const CHG_WORD = { room: 'room', dates: 'dates', guests: 'guests', total: 'total', paid: 'paid', type: 'room type', name: 'name' };
+function bkEvent(e, many) {
+  const ref = many ? html` · ${e.extRef}` : '';
+  if (e.kind === 'booked') { const b = e.booked;
+    return html`<b>Booked</b>${e.by ? ` by ${e.by}` : ''}${ref}${b.rooms ? ` · ${b.rooms}` : ''}${b.checkIn ? ` · ${dayName(b.checkIn)} → ${dayName(b.checkOut)}` : ''}${b.guests ? ` · ${plural(b.guests, 'guest')}` : ''}${b.amountPaise != null ? ` · ${rs(b.amountPaise)}` : ''}${b.paidPaise ? ` · ${rs(b.paidPaise)} paid` : ''}`; }
+  if (e.kind === 'cancelled') return html`<b>Cancelled</b>${e.by ? ` by ${e.by}` : ''}${ref}`;
+  if (e.kind === 'joined') return html`<b>${e.auto ? 'Joined this stay by itself' : 'Joined this stay'}</b>${ref}${e.beds?.length ? ` · ${e.beds.map(roomShow).join(', ')}` : ''}`;
+  return html`${e.by ?? 'Changed'}${ref} · ${e.changes.map((c, i) => html`${i ? ' · ' : ''}${CHG_WORD[c.what] ?? c.what} <span class="chg">${c.what === 'dates' ? `${chgDates(c.from)} → ${chgDates(c.to)}` : `${c.from} → ${c.to}`}</span>`)}`;
+}
+/** Tonight's rooms in Djubo against the rooms here, when they differ. */
+function bkMismatch(r, here) {
+  const today = me.business.shiftDay;
+  const tonight = (r.bookings ?? []).filter((k) => bkLive(k) && k.checkIn <= today && k.checkOut > today);
+  const dj = [...new Set(tonight.flatMap(bkLabels))];
+  if (!dj.length) return null;
+  const hereK = new Set(here.map(roomKeyOf)); const djK = new Set(dj.map(roomKeyOf));
+  if (dj.every((t) => hereK.has(roomKeyOf(t))) && here.every((t) => djK.has(roomKeyOf(t)))) return null;
+  const last = [...(r.events ?? [])].reverse().find((e) => e.kind === 'changed' && e.changes.some((c) => c.what === 'room') && tonight.some((k) => k.extRef === e.extRef));
+  return { dj, here, missing: dj.filter((t) => !hereK.has(roomKeyOf(t))), extra: here.filter((t) => !djK.has(roomKeyOf(t))), last };
+}
+function roomBookingBox(r, here) {
+  const list = (r.bookings ?? []).filter(bkLive);
+  if (!list.length) return '';
+  const st = r.stay;
+  const open = ui.bkOpen === st.id;
+  const many = list.length > 1;
+  const today = me.business.shiftDay;
+  const first = list[0]; const lastK = list[list.length - 1];
+  const from = list.map((k) => k.checkIn).filter(Boolean).sort()[0]; const to = list.map((k) => k.checkOut).filter(Boolean).sort().reverse()[0];
+  const span = { checkIn: from, checkOut: to };
+  const tonight = list.filter((k) => k.checkIn <= today && k.checkOut > today);
+  const guests = (tonight.length ? tonight : [lastK]).reduce((t, k) => t + (k.guests ?? 0), 0);
+  const chans = [...new Set(list.map(bkChannel))].join(', ');
+  const mm = bkMismatch(r, here);
+  const low = list.filter(bkLow);
+  const cur = tonight[0] ?? lastK;
+  // Rooms night after night (extensions), only when the bookings follow one another; a party's bookings overlap.
+  const chain = list.every((k, i) => i === 0 || (k.checkIn && list[i - 1].checkOut && k.checkIn >= list[i - 1].checkOut));
+  const seq = []; if (chain) for (const k of list) { const x = bkLabels(k).join(', '); if (x && seq[seq.length - 1] !== x) seq.push(x); }
+  const booked = (r.events ?? []).find((e) => e.kind === 'booked');
+  return html`<div class="bkbox">
+    <button type="button" class="bkhd" data-act="bkOpen" data-id="${st.id}" aria-expanded="${open}">
+      <span class="grow"><strong>${many ? `${list.length} bookings` : bkRef(first)}</strong> · ${chans} · ${bkSpan(span)} · ${plural(bkNights(span) ?? 0, 'night')}${guests ? ` · ${plural(guests, 'guest')}` : ''}</span>
+      <span class="bkmore">${open ? 'Hide details ▴' : 'Details ▾'}</span></button>
+    ${mm ? html`<div class="bkwarn"><strong>Tonight Djubo has ${compactRooms(mm.dj)}; here: ${compactRooms(mm.here.map(roomShow))}.</strong>${mm.last ? ` Changed in Djubo ${dateTime(mm.last.at)}${mm.last.by ? ` by ${mm.last.by}` : ''}.` : ''}
+      ${mm.missing.length ? ` Not here: ${mm.missing.join(', ')}.` : ''}${mm.extra.length && mm.missing.length ? ` Here but not in Djubo: ${mm.extra.map(roomShow).join(', ')}.` : ''} Change Djubo, or move the guest.</div>` : ''}
+    ${low.map((k) => html`<div class="bkwarn"><strong>${bkRef(k)} has a total of ${rs(k.amountPaise)} for ${plural(bkNights(k), 'night')}.</strong> Put the real rent in Djubo, or add it here (Add charge, "Room rent").</div>`)}
+    ${open ? html`<div class="bkbody">
+      <div class="bkfacts">
+        <div><span>Stay</span><b>${bkSpan(span)}</b><small>${plural(bkNights(span) ?? 0, 'night')}${guests ? ` · ${plural(guests, 'guest')}` : ''}</small></div>
+        <div><span>${here.length > 1 ? 'Rooms here' : 'Room here'}</span><b>${compactRooms(here.map(roomShow))}</b><small>${[cur.roomType, cur.mealPlan].filter(Boolean).join(' · ')}</small></div>
+        ${many && seq.length > 1 ? html`<div><span>Rooms so far</span><b>${seq.join(' → ')}</b><small>by booking, as Djubo has them</small></div>`
+          : html`<div><span>Booked</span><b>${first.bookedAt ? stampText(first.bookedAt) : booked ? dateTime(booked.at) : '—'}</b><small>${booked?.by ? `by ${booked.by}` : bkChannel(first)}</small></div>`}
+      </div>
+      ${many ? html`<div class="scroll"><table class="t bktab"><thead><tr><th>Nights</th><th>Booking</th><th>Room</th><th class="num">Total</th><th>Paid before</th></tr></thead><tbody>
+        ${list.map((k) => html`<tr class="${bkLow(k) ? 'flag' : k.checkIn <= today && k.checkOut > today ? 'now' : ''}"><td>${bkSpan(k)}${k.checkIn <= today && k.checkOut > today ? html` <span class="small quiet">tonight</span>` : ''}</td>
+          <td>${bkRef(k)}<div class="small quiet">${bkChannel(k)}</div></td><td>${bkLabels(k).join(', ') || '—'}${k.roomType ? html`<div class="small quiet">${k.roomType}${k.guests ? ` · ${plural(k.guests, 'guest')}` : ''}${k.bed ? ` · kept on ${k.bed}` : ''}</div>` : ''}</td>
+          <td class="num">${k.amountPaise == null ? '—' : rs(k.amountPaise)}${bkLow(k) ? html` <span class="status warn">check</span>` : ''}</td>
+          <td>${bkOta(k) ? `Paid to ${bkChannel(k)}` : prepaidOf(k) ? rs(prepaidOf(k)) : 'nothing'}${k.deskPaidPaise ? ` · + ${rs(k.deskPaidPaise)} at reception` : ''}</td></tr>`)}</tbody></table></div>`
+      : html`<div class="bkmoney"><div><span>Total</span><b>${first.amountPaise == null ? '—' : rs(first.amountPaise)}</b></div>
+          <div><span>Paid before arrival</span><b>${bkOta(first) ? rs(first.paidPaise ?? 0) : rs(prepaidOf(first))}</b><small>${bkOta(first) ? `to ${bkChannel(first)}` : 'booking team'}</small></div>
+          <div><span>Taken at reception, in Djubo</span><b>${rs(first.deskPaidPaise ?? 0)}</b></div></div>`}
+      ${first.requests ? html`<div class="small">Requests: ${first.requests}</div>` : ''}
+      ${(r.events ?? []).length ? html`<div class="bktl"><div class="bkh">What changed</div>${r.events.map((e) => html`<div class="bkev"><span>${dateTime(e.at)}</span><span>${bkEvent(e, many)}</span></div>`)}</div>` : ''}
+      <div class="row"><button class="btn sm ghost" type="button" data-act="bkHist" data-id="${first.id}" data-stay="${st.id}">${ui.bkHist?.id === first.id ? 'Hide emails' : 'Djubo\'s emails'}</button></div>
+      ${ui.bkHist?.id === first.id ? (ui.bkHist.stay ? stayHistList(ui.bkHist) : histList(ui.bkHist.list)) : ''}
+    </div>` : ''}
+  </div>`;
+}
+actions.bkOpen = (d) => { ui.bkOpen = ui.bkOpen === d.id ? null : d.id; rerender(); };
+const PAID_KINDS = ['prepaid', 'receipt', 'advance', 'deposit', 'refund'];
+/** The money on a room bill: Charges and Paid, each with its total, then what is left. */
+function roomBillMoney(r, djWait) {
+  const byRef = new Map((r.bookings ?? []).map((k) => [k.extRef, k]));
+  const covered = new Map(); for (const x of r.djuboCovered ?? []) for (const n of x.coveredBy ?? []) covered.set(n, x.extRef);
+  const cancelledIds = new Set(r.lines.filter((l) => l.settlementId && l.cancelled && l.amountPaise < 0).map((l) => l.settlementId));
+  const shown = r.lines.filter((l) => !(['receipt', 'advance', 'deposit'].includes(l.kind) && l.amountPaise > 0 && cancelledIds.has(l.settlementId)));
+  const charges = shown.filter((l) => !PAID_KINDS.includes(l.kind));
+  const paid = shown.filter((l) => PAID_KINDS.includes(l.kind));
+  const cSum = r.lines.filter((l) => !PAID_KINDS.includes(l.kind)).reduce((t, l) => t + l.amountPaise, 0);
+  const djSum = djWait.reduce((t, x) => t + x.amountPaise, 0);
+  const pSum = -r.lines.filter((l) => PAID_KINDS.includes(l.kind)).reduce((t, l) => t + l.amountPaise, 0) + djSum;
+  const bed = (l) => (l.bed ? html` <span class="small quiet">· kept on ${roomShow(l.bed)}</span>` : '');
+  const when = (l) => html`<span class="small quiet"> · ${dateTime(l.at)}</span>`;
+  const rent = (l) => { const k = l.bookingRef ? byRef.get(l.bookingRef) : null;
+    if (!k || l.amountPaise < 0) return l.bookingRef ? `Room rent (Djubo ${l.bookingRef})${l.amountPaise < 0 && l.note ? ` · ${l.note}` : ''}` : l.note ?? 'Room charge';
+    const n = bkNights(k);
+    return html`Room rent · ${bkLabels(k).join(', ') || k.roomType || ''} · ${bkSpan(k)}${n > 1 && k.amountPaise ? html` <span class="small quiet">(${n} nights × ${rs(Math.round(k.amountPaise / n))})</span>` : ''} <span class="small quiet">· ${bkRef(k)}</span>${bkLow(k) ? html` <span class="status warn">check</span>` : ''}`; };
+  const chargeRow = (l) => html`<div class="blrow"><span>${l.kind === 'room_rent' ? rent(l)
+      : l.kind === 'charge' ? html`Food · ${l.billNo ? html`<a href="#/billno/${l.billNo}">${l.billNo}</a>` : ''}${when(l)}`
+      : l.billNo && ['advance_used', 'credit_note'].includes(l.kind) ? html`<a href="#/billno/${l.billNo}">${folioLabel(l)}</a>${when(l)}` : html`${folioLabel(l)}${when(l)}`}${bed(l)}</span><span class="num">${rs(l.amountPaise)}</span></div>`;
+  const paidRow = (l) => {
+    const rc = ['receipt', 'advance', 'deposit'].includes(l.kind) && l.settlementId;
+    const off = rc && l.cancelled;
+    const label = l.kind === 'prepaid' ? html`Before arrival · ${/^Paid to /.test(l.note ?? '') ? l.note.replace(/^Paid to /, 'paid to ') : 'booking team'}${l.bookingRef ? html` <span class="small quiet">· Djubo ${l.bookingRef}</span>` : ''}`
+      : l.kind === 'refund' ? html`Refunded${when(l)}`
+      : html`${l.kind === 'deposit' ? 'Deposit' : l.kind === 'advance' ? (l.source === 'djubo' ? 'Advance (booking team)' : 'Advance') : 'At reception'}${l.mode ? ` · ${MODE_NAME[l.mode] ?? l.mode}` : l.source === 'djubo' ? ` · ${l.via === 'bank' ? 'bank transfer' : 'UPI'}` : ''}${l.receiptNo ? ` · ${l.receiptNo}` : ''}${when(l)}${l.receiptNo && covered.has(l.receiptNo) ? html` <span class="small quiet">· also in Djubo (${covered.get(l.receiptNo)})</span>` : ''}${off ? html` <span class="small quiet">· ${l.note ?? 'cancelled'}</span>` : ''}`;
+    return html`<div class="blrow ${off ? 'off' : ''}"><span><span class="${off ? 'strike' : ''}">${label}</span>${bed(l)}${rc ? rcTag(l.cancelled) : ''}${rc && l.amountPaise < 0 ? rcBtn(l.settlementId, l.cancelled) : ''}</span><span class="num ${off ? 'strike' : ''}">${rs(-l.amountPaise)}</span></div>`;
+  };
+  const due = r.balancePaise;
+  return html`<div class="blsum"><div><span>Charges</span><b>${rs(cSum)}</b></div><div><span>Paid</span><b>${rs(pSum)}</b></div>
+      <div class="${due > 0 ? 'due' : due === 0 ? 'zero' : 'held'}"><span>${due > 0 ? 'To collect' : due < 0 ? 'Held for the guest' : 'To collect'}</span><b>${rs(Math.abs(due))}</b></div></div>
+    <div class="blsec"><div class="bkh">Charges</div>${charges.length ? charges.map(chargeRow) : html`<div class="blrow"><span class="quiet">Nothing yet</span><span></span></div>`}
+      ${charges.some((l) => l.kind === 'charge') ? '' : html`<div class="blrow"><span class="quiet">Food on the room: none</span><span></span></div>`}
+      <div class="blrow tot"><span>Total charges</span><span class="num">${rs(cSum)}</span></div></div>
+    <div class="blsec"><div class="bkh">Paid</div>${paid.length || djWait.length ? '' : html`<div class="blrow"><span class="quiet">Nothing yet</span><span></span></div>`}${paid.map(paidRow)}
+      ${djWait.map((x) => html`<div class="blrow wait"><span>Taken at reception, in Djubo <span class="small quiet">· ${dateTime(x.at)} · ${x.by ?? ''} · pick how it was paid, below</span></span><span class="num">${rs(x.amountPaise)}</span></div>`)}
+      <div class="blrow tot"><span>Total paid</span><span class="num">${rs(pSum)}</span></div>
+      <div class="blrow tot"><span>${due < 0 ? 'Held for the guest (deposit or advance)' : 'To collect'}</span><span class="num">${rs(Math.abs(due))}</span></div></div>`;
+}
+
 function roomBillPanel(r) {
   // Money reception marked in Djubo for this stay, waiting for its mode (26 Nov 2026): already taken, so not to collect.
   const djWait = r.djubo ?? [];
@@ -3247,47 +3372,39 @@ function roomBillPanel(r) {
     ${(r.dupes ?? []).map((x) => { const other = [x.a, x.b].find((y) => y.stayId !== st.id && !(st.group ?? []).some((g) => g.id === y.stayId)) ?? x.b;
       return html`<div class="msg bad" role="alert" style="display:block;margin-bottom:8px"><strong>Room ${compactRooms(x.rooms.map(roomShow))} is booked twice for ${dayName(x.night)}</strong> (${x.a.extRef} and ${x.b.extRef}).
         <div class="small">${other.stayId ? 'Both are on bills here: check which is right.' : `${other.extRef} is not on this bill. Cancel it in Djubo, with its payment.`}${x.paidBoth || other.deskPaidPaise ? ' Until then, don\'t pick how its Djubo money was paid.' : ''}</div></div>`; })}
-    ${r.booking ? html`${bookingCard(r.booking, true)}<div class="row" style="margin:4px 0 8px"><button class="btn sm ghost" type="button" data-act="bkHist" data-id="${r.booking.id}" data-stay="${st.id}">${ui.bkHist?.id === r.booking.id ? 'Hide email history' : 'Email history'}</button></div>
-      ${ui.bkHist?.id === r.booking.id ? (ui.bkHist.stay ? stayHistList(ui.bkHist) : histList(ui.bkHist.list)) : ''}` : html`<p class="small quiet">${st.checkOutPlan ? `Staying till ${dayName(st.checkOutPlan)}. ` : ''}No booking from Djubo on this room: add the room rent by hand (Add charge, "Room rent").</p>`}
-    <table class="t" style="margin-top:10px"><tbody>
-      ${r.lines.map((l) => { const rcpt = ['receipt', 'advance', 'deposit'].includes(l.kind) && l.settlementId; const undo = rcpt && l.amountPaise > 0;
-        return html`<tr><td>${undo ? html`<span class="quiet">${l.note ?? 'Receipt cancelled'}</span>` : html`<span style="${rcpt && l.cancelled ? 'text-decoration:line-through' : ''}">${l.billNo && ['charge', 'advance_used', 'credit_note'].includes(l.kind) ? html`<a href="#/billno/${l.billNo}">${folioLabel(l)}</a>` : folioLabel(l)}</span>${rcpt ? rcTag(l.cancelled) : ''}${rcpt && l.amountPaise < 0 ? rcBtn(l.settlementId, l.cancelled) : ''}`}<div class="small quiet">${dateTime(l.at)}</div></td><td class="num">${rs(l.amountPaise)}</td></tr>`; })}
-      ${djWait.map((x) => html`<tr><td>Paid at reception, in Djubo<div class="small quiet">${dateTime(x.at)} · ${x.by ?? ''} · pick how it was paid, below</div></td><td class="num">${rs(-x.amountPaise)}</td></tr>`)}
-      <tr><td><strong>${r.balancePaise > 0 ? 'To collect' : r.balancePaise < 0 ? 'Held for the guest (deposit or advance)' : 'Nothing to collect'}</strong></td><td class="num"><strong>${rs(Math.abs(r.balancePaise))}</strong></td></tr>
-    </tbody></table>
+    ${r.booking && (r.bookings ?? []).some(bkLive) ? roomBookingBox(r, [st.room, ...grp.map((g) => g.room)]) : r.booking ? html`${bookingCard(r.booking, true)}` : html`<p class="small quiet">${st.checkOutPlan ? `Staying till ${dayName(st.checkOutPlan)}. ` : ''}No booking from Djubo on this room: add the room rent by hand (Add charge, "Room rent").</p>`}
+    ${roomBillMoney(r, djWait)}
     ${inv ? html`<div class="msg ok" style="margin-top:8px;display:block">Invoice <strong>${inv.invoiceNo}</strong> · ${rs(inv.totalPaise)}${inv.billToName ? ` · to ${inv.billToName}${inv.billToGstin ? ` (${inv.billToGstin})` : ''}` : ''}
       ${(inv.creditNotes ?? []).map((n) => html`<div class="small">Credit note ${n.cnNo} · ${n.reason} · ${rs(-n.totalPaise)}</div>`)}
       <div class="row" style="margin-top:6px"><button class="btn" type="button" data-act="rbReprint">Reprint invoice</button><button class="btn" type="button" data-act="rbGrc" data-id="${st.id}">Reprint registration card</button>
         ${can('bills.refund') ? html`<button class="btn ghost" type="button" data-act="rbForm" data-f="cn">Credit note</button>` : ''}</div></div>` : ''}
-    ${f ? form() : out ? '' : html`
-    <div class="row" style="margin-top:10px;flex-wrap:wrap">
-      ${r.balancePaise > 0 ? html`<button class="btn pri" type="button" data-act="recv" data-id="${st.accountId}" data-n="${name}" data-room="1" data-amount="${rupees(r.balancePaise)}">Take payment ${rs(r.balancePaise)}</button>` : ''}
-      <button class="btn" type="button" data-act="recv" data-id="${st.accountId}" data-n="${name}" data-room="1" data-kind="deposit">Take deposit</button>
-      <button class="btn" type="button" data-act="rbForm" data-f="charge">Add charge</button>
-      ${r.rentPaise > 0 ? html`<button class="btn ghost" type="button" data-act="rbForm" data-f="lower">Take rent off</button>` : ''}
-      ${r.balancePaise > 0 ? html`<button class="btn" type="button" data-act="rbForm" data-f="transfer">Bill to company / another room</button>` : ''}
-      <button class="btn" type="button" data-act="rbForm" data-f="move">Move room</button>
-      ${String(st.room).endsWith(' (left room)') ? '' : html`<button class="btn" type="button" data-act="lrOpen">Left the room, bill still open</button>`}
-      <button class="btn" type="button" data-act="rbForm" data-f="${f === 'djuboExt' ? '' : 'djuboExt'}">Extend in Djubo</button>
-      <button class="btn ghost" type="button" data-act="rbGrc" data-id="${st.id}">Registration card</button>
-      ${r.balancePaise < 0 ? html`<button class="btn" type="button" data-act="refundAsk" data-id="${st.accountId}" data-n="${name}" data-max="${-r.balancePaise}">Refund ${rs(-r.balancePaise)}</button>` : ''}
-      ${djWait.length ? html`<div class="msg warn" style="display:block;width:100%"><strong>Paid at reception, in Djubo: pick how</strong>${djWait.map(djRow)}<div class="small">Check-out waits for this.</div></div>` : ''}
-      ${(r.djuboCovered ?? []).length && !out ? (() => {
-        // Djubo money covered by POS receipts on this bill (28 Nov 2026): nothing to pick; what is left is the bill's balance.
-        const due = r.lines.filter((l) => l.amountPaise > 0).reduce((t, l) => t + l.amountPaise, 0);
-        return html`<div class="msg ok" style="display:block;width:100%">${r.djuboCovered.map((x) => html`<div><strong>Djubo ${rs(x.deskPaidPaise)} (${x.extRef}) · covered by ${x.coveredBy.join(', ')}</strong></div>`)}
-          <div class="small">Total due ${rs(due)} · received ${rs(due - Math.max(0, r.balancePaise))} · <strong>balance to take ${rs(Math.max(0, r.balancePaise))}</strong></div></div>`;
-      })() : ''}
-      ${r.teamPendingPaise > 0 ? html`<div class="msg warn" style="display:block;width:100%"><strong>${rs(r.teamPendingPaise)} booking team advance not yet confirmed by Bookr.</strong> Varun to add the proof. Check-out goes ahead.</div>` : ''}
-      ${r.balancePaise === 0 && !djWait.length ? (() => {
+    ${f ? form() : out ? '' : (() => {
+      // Buttons by job (1 Dec 2026): the main one first (take payment, refund or check out), then Money, Room, Papers.
+      const rentUnknown = !!(r.booking?.fromReport && r.booking.amountPaise == null);
+      const main = r.balancePaise > 0 ? html`<button class="btn pri" type="button" data-act="recv" data-id="${st.accountId}" data-n="${name}" data-room="1" data-amount="${rupees(r.balancePaise)}">Take payment ${rs(r.balancePaise)}</button>`
+        : r.balancePaise < 0 ? html`<button class="btn pri" type="button" data-act="refundAsk" data-id="${st.accountId}" data-n="${name}" data-max="${-r.balancePaise}">Refund ${rs(-r.balancePaise)}</button>`
+        : djWait.length ? ''
         // One click (25 Nov 2026): the form opens only for a company invoice, or when a manager must approve (no room rent).
-        const rentUnknown = !!(r.booking?.fromReport && r.booking.amountPaise == null);
-        return r.rentPaise <= 0 && !rentUnknown && !isMgr()
-          ? html`<button class="btn pri" type="button" data-act="rbForm" data-f="checkout">Check out</button>`
-          : html`<button class="btn pri" type="button" data-act="checkOut" data-id="${st.id}">Check out${r.rentPaise > 0 ? ' and print invoice' : ''}</button>
-            ${r.rentPaise > 0 ? html`<button class="btn ghost" type="button" data-act="rbForm" data-f="checkout">Company invoice (GST)…</button>` : ''}`;
-      })() : ''}
-    </div>`}
+        : r.rentPaise <= 0 && !rentUnknown && !isMgr() ? html`<button class="btn pri" type="button" data-act="rbForm" data-f="checkout">Check out</button>`
+        : html`<button class="btn pri" type="button" data-act="checkOut" data-id="${st.id}">Check out${r.rentPaise > 0 ? ' and print invoice' : ''}</button>
+          ${r.rentPaise > 0 ? html`<button class="btn ghost" type="button" data-act="rbForm" data-f="checkout">Company invoice (GST)…</button>` : ''}`;
+      return html`
+      ${djWait.length ? html`<div class="msg warn" style="display:block;margin-top:10px"><strong>Taken at reception, in Djubo: pick how</strong>${djWait.map(djRow)}<div class="small">Check-out waits for this.</div></div>` : ''}
+      ${r.teamPendingPaise > 0 ? html`<div class="msg warn" style="display:block;margin-top:10px"><strong>${rs(r.teamPendingPaise)} booking team advance not yet confirmed by Bookr.</strong> Varun to add the proof. Check-out goes ahead.</div>` : ''}
+      <div class="blact">
+        ${main ? html`<div class="row" style="flex-wrap:wrap">${main}</div>` : ''}
+        <div class="blgrp"><span>Money</span><div class="row" style="flex-wrap:wrap">
+          <button class="btn" type="button" data-act="recv" data-id="${st.accountId}" data-n="${name}" data-room="1" data-kind="deposit">Take deposit</button>
+          <button class="btn" type="button" data-act="rbForm" data-f="charge">Add charge</button>
+          ${r.rentPaise > 0 ? html`<button class="btn ghost" type="button" data-act="rbForm" data-f="lower">Take rent off</button>` : ''}
+          ${r.balancePaise > 0 ? html`<button class="btn" type="button" data-act="rbForm" data-f="transfer">Bill to company / another room</button>` : ''}</div></div>
+        <div class="blgrp"><span>Room</span><div class="row" style="flex-wrap:wrap">
+          <button class="btn" type="button" data-act="rbForm" data-f="move">Move room</button>
+          <button class="btn" type="button" data-act="rbForm" data-f="${f === 'djuboExt' ? '' : 'djuboExt'}">Extend in Djubo</button>
+          ${String(st.room).endsWith(' (left room)') ? '' : html`<button class="btn" type="button" data-act="lrOpen">Left the room, bill still open</button>`}</div></div>
+        <div class="blgrp"><span>Papers</span><div class="row" style="flex-wrap:wrap"><button class="btn ghost" type="button" data-act="rbGrc" data-id="${st.id}">Registration card</button></div></div>
+      </div>`;
+    })()}
     <p class="small quiet" style="margin-top:8px">Room rent comes from Djubo's booking (GST included). Food bills are invoiced on their own; the room invoice prints at check-out.</p>
   </section>`;
 }
