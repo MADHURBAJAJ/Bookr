@@ -8025,6 +8025,7 @@ const pfFilter = (list, q) => {
 };
 /** Who uploaded it and when (1 Dec 2026): Bookr sends the phone's person as `by`, the upload time as `at`. */
 const pfBy = (u) => (u.by ? `by ${u.by}${u.at ? ` · ${time(u.at)}` : ''}` : '');
+const PF_SHOW = 8;
 const pfChip = (it) => (it.mode === 'card' ? html` <span class="pf-card">CARD</span>` : '');
 const pfDay = (d) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '');
 const pfStay = (a) => [pfDay(a.stayFrom), pfDay(a.stayTo)].filter(Boolean).join('–');
@@ -8112,8 +8113,10 @@ function proofDesk(sv, d) {
         <button type="button" class="pf-link" data-act="pfTickAll" data-refs="${its.filter((it) => !off(it)).map(pfRef).join(',')}" data-on="${all2 ? '' : '1'}">${its.length === 2 ? (all2 ? 'Untick both' : 'Tick both') : all2 ? 'Untick all' : 'Tick all'}</button></div>${its.map(row)}`; });
   };
   const waitingBody = () => {
-    const w = d.waiting ?? []; const cut = Date.now() - 2 * 3_600_000;
-    const recent = w.filter((it) => !it.at || it.at >= cut || sv.sel.has(pfRef(it))); const older = w.filter((it) => !recent.includes(it));
+    // The 8 newest show; more than that fold (owner, 1 Dec 2026: by count, not by the last 2 hours). Ticked ones always show.
+    const w = [...(d.waiting ?? [])].sort((x, y) => (y.at ?? 0) - (x.at ?? 0));
+    const top = new Set(w.slice(0, PF_SHOW));
+    const recent = w.filter((it) => top.has(it) || sv.sel.has(pfRef(it))); const older = w.filter((it) => !recent.includes(it));
     if (!older.length || sv.showOlder) return grouped(w);
     return html`${grouped(recent)}<button type="button" class="pf-fold" data-act="pfOlder">Earlier this shift · ${older.length} more ▾</button>`;
   };
