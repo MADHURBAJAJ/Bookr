@@ -11783,7 +11783,7 @@ function ownerBadge(biz, known) {
 }
 
 // Getting Bookr onto a cashier's phone (approved 23 Nov 2026). A phone never installs by itself: the cashier taps once.
-// The first time on Today, a full install screen; after Later, a slim line once a day (✕ hides it for the day). Not when
+// A slim line on Today (the full install screen went on 1 Dec 2026); ✕ hides it for the day. Not when
 // opened from the home-screen icon, and not on a PC. Android: the phone's own Install box; if it is not offered (e.g.
 // opened inside WhatsApp), how to open it in Chrome. iPhone: Share, then Add to Home Screen.
 const LS = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } } };
@@ -11802,12 +11802,8 @@ function cbInstall(body) {
       ${installPrompt ? '' : html`<div class="cb-box wait inst-late" data-noinstall><b>Open this in Chrome to install Bookr</b>
         <span>Opened inside WhatsApp? Tap <span class="inst-sym">⋮</span> at the top right, then <b>Open in Chrome</b>.</span>
         <span class="tiny" style="color:inherit">Already installed? Open Bookr from its icon on your home screen.</span></div>`}`;
-  if (LS.get('bookr.installSeen') !== '1') {
-    return html`<section class="card inst-full"><div class="inst-icon">B</div><b style="font-size:16px">Put Bookr on your home screen</b>
-      <span class="tiny">Opens straight to your cash book, like any app. No Play Store needed. You stay signed in.</span>
-      ${how}<button type="button" class="linkbtn" data-instlater>${isIPhone() ? 'Done' : 'Later'}</button></section>`;
-  }
-  return html`${isIPhone() ? html`<details class="inst-slim"><summary><span>Install Bookr on this phone</span><button type="button" class="linkbtn" data-instlater aria-label="Hide for today">✕</button></summary>${how}</details>`
+  // A thin bar from the first day (approved 1 Dec 2026): the book is never hidden behind the install card.
+  return html`${isIPhone() || !installPrompt ? html`<details class="inst-slim"><summary><span>Install Bookr on this phone</span><button type="button" class="linkbtn" data-instlater aria-label="Hide for today">✕</button></summary>${how}</details>`
     : installPrompt ? html`<div class="inst-slim"><span>Install Bookr on this phone</span><span style="display:flex;gap:12px;align-items:center"><button type="button" class="linkbtn" data-install><b>Install</b></button>
         <button type="button" class="linkbtn" data-instlater aria-label="Hide for today">✕</button></span></div>` : ''}${body}`;
 }
@@ -11837,6 +11833,10 @@ function cbFrame(biz, b, tab, body) {
   </div>`;
 }
 
+/** "What for · paid to Gupta" as the two parts the expense form takes them in (1 Dec 2026). */
+const CB_PAID = ' · paid to ';
+const cbSplitPaid = (n) => { const t = n ?? ''; const i = t.lastIndexOf(CB_PAID); return i < 0 ? [t, ''] : [t.slice(0, i), t.slice(i + CB_PAID.length)]; };
+const cbJoinPaid = (what, paid) => `${(what ?? '').trim()}${paid?.trim() ? `${CB_PAID}${paid.trim()}` : ''}`;
 const cbReviewChip = (e) => (e.kind === 'other_in' && e.cashDiff !== 'extra'
   ? html`<span class="chip info">extra</span>${e.headName ? html` <span class="tiny">${e.headName}</span>` : ''}`
   : e.reviewStatus === 'approved' ? html`<span class="chip ok">approved</span>`
@@ -11905,9 +11905,6 @@ async function cashBookDayView(biz, accountId, dayIn) {
     && !(e.kind === 'handover_out' && e.handover?.status !== 'sent') && (d.can.approve || (!e.reviewStatus && e.day >= yest));
   // "Ask owner to fix" (30 Nov 2026): the cashier, on a line the Owner already approved or rejected.
   const askable = (e) => ow && !d.can.approve && e.reviewStatus && e.kind !== 'fee' && !e.feeReportId;
-  const del = (e) => (changeable(e) ? html`${e.kind !== 'handover_in' ? html`<button type="button" class="linkbtn tiny" data-cbedit="${e.id}" aria-label="Change this line">✎</button>` : ''}
-    ${e.reviewStatus ? '' : html`<button type="button" class="linkbtn tiny" data-cbdel="${e.id}" aria-label="Remove this line">✕</button>`}`
-    : askable(e) ? html`<button type="button" class="linkbtn tiny" data-cbask="${e.id}">Ask owner to fix</button>` : '');
   // Which school an expense is for (28 Nov 2026): a chip on every expense, marked when it is another school's.
   // Owner and Accountant change it any time; the cashier while the line can still be changed.
   const branchChip = (e) => {
@@ -11919,19 +11916,60 @@ async function cashBookDayView(biz, accountId, dayIn) {
       : html` <span class="chip ${other ? 'wait' : 'info'}">${other ? 'for ' : ''}${label}</span>`;
   };
   // Bill photos (28 Nov 2026): the cashier adds them while the line can be changed; Owner and Accountant any time.
-  const canBill = (e) => e.kind === 'expense' && !e.fromSettle && (d.can.approve || (w && !e.reviewStatus && e.day >= yest));
+  const canBill = (e) => e.kind === 'expense' && !e.fromSettle && e.reviewStatus !== 'rejected' && (d.can.approve || (w && !e.reviewStatus && e.day >= yest));
   const billChip = (e) => {
     if (e.kind !== 'expense') return '';
     const n = billIdsOf(e).length;
     return n ? html` <button type="button" class="chip info cb-chipbtn" data-cbbills="${e.id}" title="See the bill photo">📎 ${n === 1 ? 'bill' : `${n} bills`}</button>`
       : canBill(e) ? html` <button type="button" class="chip wait cb-chipbtn" data-cbaddbill="${e.id}" title="Add a photo of the bill">+ bill photo</button>` : '';
   };
-  // The head (30 Nov 2026): Owner and Accountant tap it to change it, before or after approval; not on a rejected line.
-  // A line with no head yet has its own Set head; this chip changes a head already set, approved or not.
-  const headChip = (e) => ((e.kind === 'expense' || e.kind === 'other_in') && d.can.approve && e.reviewStatus !== 'rejected' && e.headId
-    ? html` <button type="button" class="chip info cb-chipbtn" data-cbhead="${e.id}" title="Change the head">${e.headName} ▾</button>` : '');
-  const cashChip = (e) => (e.cashDiff === 'short' ? html` <span class="chip bad">cash short</span>` : e.cashDiff === 'extra' ? html` <span class="chip ok">cash extra</span>` : '');
-  const marks = (e) => html`${cashChip(e)}${headChip(e)}${branchChip(e)}${billChip(e)}${e.editedAt ? html` <button type="button" class="chip info cb-chipbtn" data-cbhist="${e.id}" title="See what changed">edited</button>` : ''}${cbChangeMarks(e)}`;
+  // One short line per entry (approved 1 Dec 2026): what it was, a small state word and the amount. Tap it for its card,
+  // which holds everything else: paid to, head, school, bill, history, and Edit, Remove, Ask owner to fix, Approve.
+  const stWord = (e) => (e.kind !== 'expense' && e.cashDiff !== 'extra' ? '' : e.reviewStatus === 'approved' ? html`<span class="cb-st ok" title="approved">✓</span>`
+    : e.reviewStatus === 'rejected' ? html`<span class="cb-st bad">rejected</span>` : html`<span class="cb-st wait">${!e.headId && d.can.approve ? 'head to set' : 'waiting'}</span>`);
+  const shortName = (e) => (e.kind === 'handover_out' ? html`To ${e.handover ? cbWhere(e.handover) : 'someone'}` : e.kind === 'handover_in' ? e.narration || 'Cash received'
+    : e.cashDiff ? cbLineName(e) : cbSplitPaid(e.narration)[0] || e.headName || CB_KIND[e.kind]);
+  const smallChips = (e) => html`${e.kind === 'expense' && !e.cashDiff && e.forBranchId !== b.branchId ? html` <span class="chip wait">for ${e.forBranchName ?? 'no school'}</span>` : ''}${billIdsOf(e).length ? html` <span class="tiny" title="Bill photo">📎</span>` : ''}${e.kind === 'handover_out' && e.handover ? html` ${cbStatus(e.handover)}` : ''}${e.editedAt ? html` <span class="tiny" title="Changed">✎</span>` : ''}`;
+  const signed = (e) => html`${CB_IN.includes(e.kind) ? '+' : '−'}${e.reviewStatus === 'rejected' ? html`<span class="cb-rej">₹ ${rs(e.amountPaise)}</span>` : `₹ ${rs(e.amountPaise)}`}`;
+  const tapRow = (e) => html`<div class="list-row cb-line cb-tap" data-cbline="${e.id}" data-cbtap="${e.id}" role="button" tabindex="0"><span>${shortName(e)}${smallChips(e)}</span>
+    <span class="cb-amt ${CB_IN.includes(e.kind) ? 'in' : 'out'}">${signed(e)}${stWord(e)}</span></div>`;
+  const sheet = (e) => {
+    const [what, paid] = cbSplitPaid(e.narration);
+    const can2 = changeable(e);
+    const kv = (k, v) => html`<div class="cb-kv"><span>${k}</span><span>${v}</span></div>`;
+    const plain = e.kind === 'expense' && !e.cashDiff;
+    const headed = (e.kind === 'expense' || e.kind === 'other_in') && !e.cashDiff;
+    const reviewable = owner && (e.kind === 'expense' || e.cashDiff === 'extra') && !e.fromSettle;
+    const lock = !can2 && !askable(e) && !d.can.approve && d.can.write
+      ? (e.reviewStatus ? 'Only the owner can change this now.' : 'Only today\'s and yesterday\'s lines can be changed. Ask the owner.') : '';
+    return html`<section class="cb-sheet" data-cbsheet="${e.id}" hidden aria-label="${cbLineName(e)}">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b style="font-size:16px">${shortName(e)}</b>
+        <span>${e.kind === 'expense' || e.kind === 'other_in' ? cbReviewChip(e) : ''}</span></div>
+      <div class="tiny">${b.branchName ? `${b.cashierName ?? b.name} · ${b.branchName}` : b.name} · ${shortDay(e.day)}${e.enteredByName ? ` · written by ${e.enteredByName}` : ''}</div>
+      <div>
+        ${kv('Amount', html`<b>${signed(e)}</b>`)}
+        ${plain && what && paid ? kv('What for', what) : ''}
+        ${plain ? kv('Paid to', paid || html`<span class="tiny">—</span>`) : ''}
+        ${headed ? kv('Head', d.can.approve && e.reviewStatus !== 'rejected'
+          ? html`<button type="button" class="chip ${e.headId ? 'info' : 'wait'} cb-chipbtn" data-cbhead="${e.id}" title="Change the head">${e.headName ?? 'Set head'} ▾</button>`
+          : e.headName ?? html`<span class="chip wait">not set yet</span>`) : ''}
+        ${plain ? kv('Expense for', branchChip(e)) : ''}
+        ${e.kind === 'expense' ? kv('Bill', billChip(e) || html`<span class="tiny">none</span>`) : ''}
+        ${e.kind === 'handover_out' && e.narration ? kv('Note', e.narration) : ''}
+        ${e.reviewStatus === 'rejected' ? kv('Rejected', html`${e.reviewNote ? `"${e.reviewNote}" · ` : ''}not counted, back in the balance`) : ''}
+      </div>
+      ${cbChangeMarks(e).length ? html`<div style="display:grid;gap:2px">${cbChangeMarks(e)}</div>` : ''}
+      ${e.editedAt ? html`<div><button type="button" class="linkbtn tiny" data-cbhist="${e.id}">See what changed</button><div data-cbhistslot></div></div>` : ''}
+      ${lock ? html`<div class="cb-lock">🔒 ${lock}</div>` : ''}
+      <div class="cb-acts">
+        ${reviewable && !e.reviewStatus && e.headId ? html`<button type="button" class="btn" data-oapprove="${e.id}">✓ Approve</button><button type="button" class="btn plain" data-oreject="${e.id}">✗ Reject</button>` : ''}
+        ${can2 && e.kind !== 'handover_in' ? html`<button type="button" class="btn ${reviewable && !e.reviewStatus ? 'plain' : ''}" data-cbedit="${e.id}">Edit</button>` : ''}
+        ${can2 && !e.reviewStatus ? html`<button type="button" class="btn plain" data-cbdel="${e.id}" style="color:var(--danger)">Remove</button>` : ''}
+        ${askable(e) ? html`<button type="button" class="btn plain" data-cbask="${e.id}">Ask owner to fix</button>` : ''}
+        ${reviewable && e.reviewStatus ? html`<button type="button" class="btn plain" data-oreopen="${e.id}">Reopen</button>` : ''}
+        <button type="button" class="btn plain" data-cbclose>Close</button>
+      </div></section>`;
+  };
   const reopen = (e) => (owner && e.kind === 'expense' && e.reviewStatus && !e.fromSettle
     ? html` <button type="button" class="linkbtn tiny" data-oreopen="${e.id}">Reopen</button>` : '');
   const row = (label, sub, amt, sign, cls = '', extra = '') => html`<div class="list-row cb-line ${cls}"><span>${label}${sub ? html`<div class="tiny">${sub}</div>` : ''}</span>
@@ -11947,16 +11985,14 @@ async function cashBookDayView(biz, accountId, dayIn) {
         f?.receipts ? `${f.receipts} receipts${f.first ? ` · ${f.first}–${f.last}` : ''}` : '', `₹ ${rs(e.amountPaise)}`, '+'))),
     ...(f?.state === 'kept' ? [row(html`Fee not in sheet <span class="chip bad">kept</span>`, f.missing.join(', '), `₹ ${rs(f.diffPaise)}`, '+')] : []),
   ];
-  const others = d.entries.filter((e) => e.kind !== 'fee').map((e) => {
-    const inn = CB_IN.includes(e.kind);
-    const label = e.kind === 'handover_out' ? html`To ${e.handover ? cbWhere(e.handover) : 'someone'} ${e.handover ? cbStatus(e.handover) : ''}`
-      : e.kind === 'handover_in' ? html`${e.narration || 'Cash received'}`
-        : html`${e.cashDiff ? e.narration || '' : e.narration || e.headName || CB_KIND[e.kind]} ${e.kind === 'expense' || e.kind === 'other_in' ? cbReviewChip(e) : ''}${reopen(e)}`;
-    const sub = e.kind === 'handover_out' ? e.narration : e.reviewStatus === 'rejected' ? `${e.reviewNote ? `Owner: ${e.reviewNote} · ` : ''}not counted, back in the balance`
-      : e.kind === 'expense' && e.headName && !d.can.approve && !e.cashDiff ? e.headName : '';
-    const amt = e.reviewStatus === 'rejected' ? html`<span class="cb-rej">₹ ${rs(e.amountPaise)}</span>` : `₹ ${rs(e.amountPaise)}`;
-    return html`<div data-cbline="${e.id}">${row(html`${label}${marks(e)}`, sub, amt, inn ? '+' : '−', '', del(e))}</div>`;
-  });
+  const liveL = d.entries.filter((e) => e.kind !== 'fee' && e.reviewStatus !== 'rejected');
+  const rejL = d.entries.filter((e) => e.kind !== 'fee' && e.reviewStatus === 'rejected');
+  const insL = liveL.filter((e) => CB_IN.includes(e.kind));
+  const outsL = liveL.filter((e) => !CB_IN.includes(e.kind));
+  const sum0 = (xs) => xs.reduce((t, e) => t + e.amountPaise, 0);
+  const compact = html`${insL.length ? html`<div class="cb-grp">Money in</div>${insL.map(tapRow)}` : ''}
+    ${outsL.length ? html`<div class="cb-grp">Expenses and cash out · ${outsL.length}</div>${outsL.map(tapRow)}` : ''}
+    ${rejL.length ? html`<details class="cb-rejfold"><summary class="list-row cb-line"><span>${rejL.length} rejected · ₹ ${rs(sum0(rejL))} back in the balance</span><span>›</span></summary>${rejL.map(tapRow)}</details>` : ''}`;
   const waiting = d.waiting.map((h) => html`<div class="cb-box wait cb-wait"><span><b>${h.fromBookName}</b> sent you ₹ ${rs(h.amountPaise)}
       <span class="tiny">· ${shortDay(h.day)}${h.narration ? ` · ${h.narration}` : ''}</span></span>
     ${d.can.write && h.day <= day ? html`<button type="button" class="btn" style="min-height:36px" data-cbaccept="${h.id}">Got it</button>` : ''}</div>`);
@@ -11969,10 +12005,10 @@ async function cashBookDayView(biz, accountId, dayIn) {
     : e.headId ? html`<span style="display:flex;gap:6px;margin-top:4px"><button type="button" class="btn" style="min-height:32px" data-oapprove="${e.id}">Approve</button>
         <button type="button" class="btn plain" style="min-height:32px" data-oreject="${e.id}">Reject</button></span>`
       : html`<span style="display:block;margin-top:4px" data-oheadbox="${e.id}"><button type="button" class="btn plain" style="min-height:32px" data-ohead="${e.id}">Set head</button></span>`);
-  const subRow = (e) => html`<div class="list-row cb-line cb-sub" data-cbline="${e.id}"><span>${e.kind === 'handover_out' ? html`To ${e.handover ? cbWhere(e.handover) : 'someone'}` : e.cashDiff ? e.narration || '' : e.narration || e.headName || CB_KIND[e.kind]}${marks(e)}
+  const subRow = (e) => html`<div class="list-row cb-line cb-sub cb-tap" data-cbline="${e.id}" data-cbtap="${e.id}"><span>${shortName(e)}${smallChips(e)}
       <div class="tiny">${e.kind === 'handover_out' ? (e.handover ? cbStatus(e.handover) : '') : e.kind === 'expense' || e.kind === 'other_in' ? cbReviewChip(e) : ''}
         ${e.reviewStatus === 'rejected' ? ` · ${e.reviewNote ? `"${e.reviewNote}" · ` : ''}not counted` : ''}</div>${reviewBtns(e)}</span>
-    <span class="cb-amt ${CB_IN.includes(e.kind) ? 'in' : 'out'}">${e.reviewStatus === 'rejected' ? html`<span class="cb-rej">₹ ${rs(e.amountPaise)}</span>` : `₹ ${rs(e.amountPaise)}`}${del(e)}</span></div>`;
+    <span class="cb-amt ${CB_IN.includes(e.kind) ? 'in' : 'out'}">${e.reviewStatus === 'rejected' ? html`<span class="cb-rej">₹ ${rs(e.amountPaise)}</span>` : `₹ ${rs(e.amountPaise)}`}</span></div>`;
   const group = (label, sub, total, sign, rows, open = false) => (rows.length ? html`<details class="cb-fold" ${open ? 'open' : ''}>
       <summary class="list-row cb-line"><span><span class="cb-tw"></span>${label}<div class="tiny">${sub}</div></span>
         <span class="cb-amt ${sign === '+' ? 'in' : 'out'}">${sign}₹ ${rs(total)}</span></summary>${rows}</details>` : '');
@@ -11992,17 +12028,32 @@ async function cashBookDayView(biz, accountId, dayIn) {
     ${group('Expenses', html`${exps.length} line${exps.length === 1 ? '' : 's'}${toApprove ? html` · <span class="chip info">${toApprove} to approve</span>` : ''}`, sum(exps), '−', exps.map(subRow), toApprove > 0)}
     ${group('Handed over', `${outs.length}${outs.some((e) => e.handover?.status === 'sent') ? ' · waiting' : ''}`, sum(outs), '−', outs.map(subRow))}` : '';
   const feeLabel = holder || f?.sheetIn ? '' : typed.length ? 'Change today\'s fee cash' : 'Enter today\'s fee cash';
+  // In / Out / Rejected (approved 1 Dec 2026), under the balance.
+  const okL = d.entries.filter((e) => e.reviewStatus !== 'rejected');
+  const inP = feeCash + sum0(okL.filter((e) => e.kind === 'other_in' || e.kind === 'handover_in'));
+  const outP = sum0(okL.filter((e) => e.kind === 'expense' || e.kind === 'other_out' || e.kind === 'handover_out'));
+  const rejP = sum0(rejL);
+  const strip = html`<div class="cb-strip"><div><span class="tiny">In</span><b class="in">+${rs(inP)}</b></div><div><span class="tiny">Out</span><b>−${rs(outP)}</b></div>
+    <div><span class="tiny">Rejected</span><b>${rejP ? `${rs(rejP)} back` : '—'}</b></div></div>`;
   const opts = (list) => list.map((x) => html`<option value="${x}">${x}</option>`);
   const forms = w ? html`
-    <div class="cb-btns">
-      ${feeLabel ? html`<button type="button" class="btn wide ${typed.length ? 'plain' : ''}" data-cbopen="fee">${feeLabel}</button>` : ''}
-      <button type="button" class="btn plain" data-cbopen="receipt">${holder ? '+ Money in' : '+ Receipt'}</button>
-      <button type="button" class="btn plain" data-cbopen="expense">+ Expense</button>
-      <button type="button" class="btn plain" data-cbopen="handover">Hand over</button>
-      <button type="button" class="btn plain cb-short" data-cbopen="short">Cash short</button>
-      <button type="button" class="btn plain cb-extra" data-cbopen="extra">Cash extra</button>
+    <div class="cb-actbar">
+      <button type="button" class="btn" data-cbopen="expense">+ Expense</button>
+      <div class="cb-act2"><button type="button" class="btn plain" data-cbopen="receipt">${holder ? '+ Money in' : '+ Receipt'}</button>
+        <button type="button" class="btn plain" data-cbopen="handover">Hand over</button>
+        <button type="button" class="btn plain" data-cbopen="more">More ▾</button></div>
     </div>
-    <form class="card cb-form" data-cbform="fee" hidden>
+    <section class="card cb-form cb-sheet" data-cbform="more" hidden>
+      <div style="font-weight:500">More</div>
+      <div class="cb-menu">
+        ${feeLabel ? html`<button type="button" class="btn plain" data-cbopen="fee">${feeLabel}</button>` : ''}
+        <button type="button" class="btn plain cb-short" data-cbopen="short">Cash short <span class="tiny">· less cash than the balance</span></button>
+        <button type="button" class="btn plain cb-extra" data-cbopen="extra">Cash extra <span class="tiny">· more cash than the balance</span></button>
+        <button type="button" class="btn plain" data-pdfshare>Share this day (PDF)</button>
+        <button type="button" class="btn plain" data-pdfprint>Print this day</button>
+        <button type="button" class="btn plain" data-cbclose>Close</button></div>
+    </section>
+    <form class="card cb-form cb-sheet" data-cbform="fee" hidden>
       <div style="font-weight:500">Today's fee cash · ${shortDay(day)}</div>
       <div class="field"><label for="cbf-a">Total cash fees collected today (₹)</label><input id="cbf-a" name="amount" class="mono" inputmode="decimal" required value="${typed.length ? rsIn(typed.reduce((t, e) => t + e.amountPaise, 0)) : ''}" placeholder="25,000"></div>
       <div class="field"><label for="cbf-r">Receipts (optional)</label><input id="cbf-r" name="receipts" class="mono" inputmode="numeric" value="${f?.receipts ?? ''}" placeholder="8"></div>
@@ -12012,7 +12063,7 @@ async function cashBookDayView(biz, accountId, dayIn) {
       <div class="tiny">Only cash. UPI and card fees come from the sheet and the bank. You can change this until the sheet comes in.</div>
       <div class="form-msg"></div><div class="form-row"><button class="btn" type="submit">Save</button><button class="btn plain" type="button" data-cbclose>Cancel</button></div>
     </form>
-    <form class="card cb-form" data-cbform="receipt" hidden>
+    <form class="card cb-form cb-sheet" data-cbform="receipt" hidden>
       <div style="font-weight:500">${holder ? '+ Money in' : html`+ Receipt <span class="tiny">· cash not in the fee software</span>`}</div>
       <div class="field"><label for="cbr-a">Amount (₹)</label><input id="cbr-a" name="amount" class="mono" inputmode="decimal" required placeholder="600"></div>
       <div class="field"><label for="cbr-w">What for</label><select id="cbr-w" name="what">${holder ? '' : opts(CB_WHAT_IN)}<option value="">${holder ? 'Write what it was' : 'Something else…'}</option></select></div>
@@ -12021,21 +12072,22 @@ async function cashBookDayView(biz, accountId, dayIn) {
       <div class="tiny">${holder ? 'For cash from outside, e.g. a gift or a refund. Cash from a cashier comes in with Got it.' : 'The fee sheet never replaces it.'} The accountant sets its head.</div>
       <div class="form-msg"></div><div class="form-row"><button class="btn" type="submit">Save receipt</button><button class="btn plain" type="button" data-cbclose>Cancel</button></div>
     </form>
-    <form class="card cb-form" data-cbform="expense" hidden>
+    <form class="card cb-form cb-sheet" data-cbform="expense" hidden>
       <div style="font-weight:500">+ Expense</div>
       <div class="field"><label for="cbe-a">Amount (₹)</label><input id="cbe-a" name="amount" class="mono" inputmode="decimal" required placeholder="450"></div>
       <div class="field"><label for="cbe-w">What for</label><input id="cbe-w" name="what" required placeholder="Registers and chalk"></div>
-      ${d.branches.length ? html`<div class="field"><label for="cbe-b">Expense for</label><select id="cbe-b" name="forBranchId">
+      <div class="field"><label for="cbe-p">Paid to — person or shop (optional)</label><input id="cbe-p" name="paidTo" placeholder="Gupta Stationers"></div>
+      ${d.branches.length ? html`<div class="field" data-cbforb ${b.branchId ? 'hidden' : ''}><label for="cbe-b">Expense for</label><select id="cbe-b" name="forBranchId">
         ${b.branchId ? '' : html`<option value="">Not for a school</option>`}
         ${branchOptions(d.branches, b.branchId, b.branchId)}</select>
-        <span class="tiny">Change it only if the expense is for another school, or common to the group.</span></div>` : ''}
-      <div class="field"><label for="cbe-p">Paid to (optional)</label><input id="cbe-p" name="paidTo" placeholder="Gupta Stationers"></div>
-      <div class="field"><label for="cbe-f">Bill photo (optional, up to ${MAX_BILLS})</label><input id="cbe-f" name="bills" type="file" accept="image/*,application/pdf" multiple>
-        <span class="tiny">Take a photo or pick one. It can also be added later from the line.</span></div>
-      <div class="tiny">The cash leaves your book now. The accountant sets the head and the owner approves.</div>
-      <div class="form-msg"></div><div class="form-row"><button class="btn" type="submit">Save expense</button><button class="btn plain" type="button" data-cbclose>Cancel</button></div>
+        <span class="tiny">Only if the expense is for another school, or common to the group.</span></div>` : ''}
+      <div class="cb-cam"><label class="btn plain" for="cbe-f" data-cbcamlabel>📷 Bill photo</label>
+        ${d.branches.length && b.branchId ? html`<button type="button" class="btn plain" data-cbforbtn>For another school?</button>` : ''}</div>
+      <input id="cbe-f" name="bills" type="file" accept="image/*,application/pdf" multiple hidden>
+      <div class="form-msg"></div><button class="btn" type="submit" style="justify-content:center">Save · cash leaves your book</button>
+      <div class="tiny" style="text-align:center">The accountant sets the head and the owner approves.</div>
     </form>
-    <form class="card cb-form" data-cbform="handover" hidden>
+    <form class="card cb-form cb-sheet" data-cbform="handover" hidden>
       <div style="font-weight:500">Hand over cash</div>
       <div class="field"><label for="cbh-a">Amount (₹)</label><input id="cbh-a" name="amount" class="mono" inputmode="decimal" required placeholder="20,000"></div>
       <div class="field"><label for="cbh-t">To</label><select id="cbh-t" name="to">
@@ -12048,14 +12100,14 @@ async function cashBookDayView(biz, accountId, dayIn) {
       <div class="tiny">Leaves your book now; waits until the other side shows it.</div>
       <div class="form-msg"></div><div class="form-row"><button class="btn" type="submit">Hand over</button><button class="btn plain" type="button" data-cbclose>Cancel</button></div>
     </form>
-    <form class="card cb-form" data-cbform="short" hidden>
+    <form class="card cb-form cb-sheet" data-cbform="short" hidden>
       <div style="font-weight:500">Cash short <span class="tiny">· you have less cash than your balance ₹ ${rs(d.shouldPaise)}</span></div>
       <div class="field"><label for="cbs-a">How much less (₹)</label><input id="cbs-a" name="amount" class="mono" inputmode="decimal" required placeholder="260"></div>
       <div class="field"><label for="cbs-w">Why</label><input id="cbs-w" name="why" required maxlength="200" placeholder="Tea rejected, money was spent"></div>
       <div class="tiny">Leaves your balance now. The owner approves it, or rejects it and it comes back to your balance.</div>
       <div class="form-msg"></div><div class="form-row"><button class="btn" type="submit">Save cash short</button><button class="btn plain" type="button" data-cbclose>Cancel</button></div>
     </form>
-    <form class="card cb-form" data-cbform="extra" hidden>
+    <form class="card cb-form cb-sheet" data-cbform="extra" hidden>
       <div style="font-weight:500">Cash extra <span class="tiny">· you have more cash than your balance ₹ ${rs(d.shouldPaise)}</span></div>
       <div class="field"><label for="cbx2-a">How much more (₹)</label><input id="cbx2-a" name="amount" class="mono" inputmode="decimal" required placeholder="40"></div>
       <div class="field"><label for="cbx2-w">Why</label><input id="cbx2-w" name="why" required maxlength="200" placeholder="Found in the fee drawer"></div>
@@ -12064,12 +12116,14 @@ async function cashBookDayView(biz, accountId, dayIn) {
     </form>` : '';
   // Changing a line (✎): its own box, also on the Owner's folded view.
   const editForm = ow ? html`
-    <form class="card cb-form" data-cbform="edit" hidden>
+    <form class="card cb-form cb-sheet" data-cbform="edit" hidden>
       <input type="hidden" name="id">
       <div style="font-weight:500" data-cbedittitle>Change line</div>
-      <div class="field"><label for="cbx-a">Amount (₹)</label><input id="cbx-a" name="amount" class="mono" inputmode="decimal" required ${acct ? 'readonly' : ''}>
+      <div class="field"><label for="cbx-a">Amount (₹)${acct ? ' 🔒' : ''}</label><input id="cbx-a" name="amount" class="mono" inputmode="decimal" required ${acct ? 'readonly' : ''}>
         ${acct ? html`<span class="tiny">Only the owner changes an amount. <button type="button" class="linkbtn" data-cbaskamt>Ask owner to fix amount</button></span>` : ''}</div>
       <div class="field"><label for="cbx-n">What for</label><input id="cbx-n" name="narration" maxlength="200"></div>
+      <div class="field" data-cbxpaid hidden><label for="cbx-p">Paid to — person or shop</label><input id="cbx-p" name="paidTo" maxlength="120" placeholder="Gupta Stationers"></div>
+      ${d.can.approve ? html`<div class="field" data-cbxhead hidden><label for="cbx-h">Head</label><select id="cbx-h" name="headId"></select></div>` : ''}
       <div class="field"><label for="cbx-d">Day</label><input id="cbx-d" name="day" type="date" required min="${d.can.approve || yest < b.openingDate ? b.openingDate : yest}" max="${d.today}"></div>
       ${d.branches.length ? html`<div class="field" data-cbxbranch hidden><label for="cbx-b">Expense for</label><select id="cbx-b" name="forBranchId">${branchOptions(d.branches, b.branchId, b.branchId)}</select></div>` : ''}
       <div class="tiny">${owner ? 'The old figures stay in the line\'s history. An approved line stays approved.' : acct ? 'The old figures stay in the line\'s history. A line already approved stays approved, and the owner gets a notice.' : 'You can change today\'s and yesterday\'s lines. The old amount stays in the line\'s history.'}</div>
@@ -12084,7 +12138,8 @@ async function cashBookDayView(biz, accountId, dayIn) {
       </nav>
       ${d.before ? html`<div class="note">This book starts on ${dayLabel(b.openingDate)}.</div>` : html`
       <div><div class="cb-big">₹ ${rs(d.shouldPaise)}</div><div class="tiny">balance${f?.sheetIn ? html` · <span class="chip ok">sheet in</span>` : typed.length ? html` · <span class="chip wait">sheet not in yet</span>` : ''}</div>
-        ${(d.rejected ?? []).map((r) => html`<div class="tiny" style="color:#854F0B">includes ₹ ${rs(r.amountPaise)} rejected: ${r.narration || 'expense'} (${shortDay(r.day)})</div>`)}</div>`}
+        ${(d.rejected ?? []).filter((r) => r.day === day).map((r) => html`<div class="tiny" style="color:#854F0B">includes ₹ ${rs(r.amountPaise)} rejected: ${r.narration || 'expense'}</div>`)}
+        ${strip}</div>`}
       ${b.closedAt ? html`<div class="cb-box info">This book is closed: read only. Reopen it on Schools and cashiers.</div>` : ''}
       ${waiting}
       ${(d.notices ?? []).map((n) => html`<div class="cb-box bad cb-notice"><span><b>${n.byName ?? 'The owner'} removed an expense</b><br>
@@ -12093,15 +12148,19 @@ async function cashBookDayView(biz, accountId, dayIn) {
       ${cbFeeBox(f, d.can.write, { bring: `#/b/${biz.id}/cbmore/${b.id}`, view: `#/b/${biz.id}/fees/${day}` })}
       <section class="card cb-card">
         ${row('Opening', '', `₹ ${rs(d.openingPaise)}`, '')}
-        ${fold ? folded : html`${feeRows.length ? feeRows : !d.before && !holder ? row(html`Today's fee cash <span class="chip wait">not entered</span>`, '', '—', '') : ''}
-        ${others}`}
+        ${fold ? folded : html`${holder || d.before ? '' : html`<div class="cb-grp">Fee cash</div>`}${feeRows.length ? feeRows : !d.before && !holder
+          ? row(html`Today's fee cash <span class="chip wait">not entered</span>`, '', w && feeLabel ? html`<button type="button" class="linkbtn" data-cbopen="fee">Enter ›</button>` : '—', '') : ''}
+        ${compact}`}
         ${(d.removed ?? []).map((r) => html`<div class="list-row cb-line cb-removed"><span><s>${r.narration || 'Expense'}</s>
             <div class="tiny">removed by ${r.removedByName ?? 'the owner'}${r.note ? ` · ${r.note}` : ''} · not in the total</div></span><span class="cb-amt"><s>₹ ${rs(r.amountPaise)}</s></span></div>`)}
         <div class="list-row cb-total"><span>Balance</span><span class="amount">₹ ${rs(d.shouldPaise)}</span></div>
         ${d.oldCount ? html`<div class="tiny">Counted ₹ ${rs(d.oldCount.countedPaise)}${d.oldCount.countedByName ? ` by ${d.oldCount.countedByName}` : ''} (counting stopped on 30 Nov)${d.oldCount.note ? ` · "${d.oldCount.note}"` : ''}</div>` : ''}
       </section>
-      ${d.before ? '' : pdfButtons(!d.can.approve)}
+      ${d.before || w ? '' : pdfButtons(!d.can.approve)}
+      ${w ? html`<div class="tiny" data-pdfmsg></div>` : ''}
       ${forms}${editForm}
+      ${d.entries.filter((e) => e.kind !== 'fee').map(sheet)}
+      <div class="cb-scrim" data-cbscrim hidden></div>
       ${oPhone ? html`<div class="form-row" style="justify-content:space-between"><a class="tiny" href="#/b/${biz.id}/cbdays/${b.id}">All days of ${b.name} ›</a>
           ${!fold ? html`<a class="tiny" href="#/b/${biz.id}/cbhanded/${b.id}">Handed over ›</a>` : ''}</div>`
         : !cbIsCashier(biz) && biz.role !== 'entry_staff' ? html`<a class="tiny" href="#/b/${biz.id}/cashbooks">All cash books</a>` : ''}
@@ -12163,8 +12222,9 @@ async function cashBookDayView(biz, accountId, dayIn) {
   // "edited": what the line was, one tap away (from the audit log).
   app.querySelectorAll('[data-cbhist]').forEach((x) => x.addEventListener('click', async (ev) => {
     ev.preventDefault();
+    const slot = x.closest('[data-cbsheet]')?.querySelector('[data-cbhistslot]');
     const line = x.closest('[data-cbline]');
-    const open = line.nextElementSibling?.matches('[data-cbhistbox]') ? line.nextElementSibling : null;
+    const open = slot ? slot.firstElementChild : line?.nextElementSibling?.matches('[data-cbhistbox]') ? line.nextElementSibling : null;
     if (open) { open.remove(); return; }
     try {
       const { history } = await api('GET', `${base}/entries/${x.dataset.cbhist}/history`);
@@ -12175,7 +12235,7 @@ async function cashBookDayView(biz, accountId, dayIn) {
       box.dataset.cbhistbox = '';
       box.innerHTML = html`<div style="display:grid;gap:4px">${history.map((h) => html`<div class="tiny">${h.action === 'added' ? html`Written: <b>${what(h.after)}</b>`
         : html`Changed <b>${what(h.before)}</b> → <b>${what(h.after)}</b>`} · ${h.byName ?? ''}, ${when(h.at)}</div>`)}</div>`.__html;
-      line.after(box);
+      if (slot) slot.append(box); else line.after(box);
     } catch (err) { alert(err.message); }
   }));
   // The head chip (30 Nov 2026): Owner and Accountant pick another head in place.
@@ -12211,15 +12271,29 @@ async function cashBookDayView(biz, accountId, dayIn) {
   }));
   pdfWire(() => cbDayDoc(biz, d), () => pdfName(`Cash book ${b.name} ${day}`));
   if (oPhone) ownerBadge(biz);
+  // Forms and a line's card slide up from the bottom (approved 1 Dec 2026); tap outside, Close or Esc to put them away.
   const forms$ = [...app.querySelectorAll('[data-cbform]')];
-  const open = (k) => {
-    forms$.forEach((fm) => { fm.hidden = fm.dataset.cbform !== k; });
-    const fm = forms$.find((x) => x.dataset.cbform === k);
-    fm?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    fm?.querySelector('input,select')?.focus({ preventScroll: true });
+  const scrim = app.querySelector('[data-cbscrim]');
+  const closeAll = () => { app.querySelectorAll('.cb-sheet').forEach((x) => { x.hidden = true; }); if (scrim) scrim.hidden = true; };
+  const show = (el, focus = true) => {
+    closeAll();
+    if (!el) return;
+    el.hidden = false;
+    if (scrim) scrim.hidden = false;
+    if (focus) el.querySelector('input:not([type=hidden]):not([type=file]):not([readonly]),select')?.focus({ preventScroll: true });
   };
+  const open = (k) => show(forms$.find((x) => x.dataset.cbform === k), k !== 'more');
+  scrim?.addEventListener('click', closeAll);
+  const onEsc = (ev) => { if (ev.key === 'Escape') closeAll(); };
+  document.addEventListener('keydown', onEsc);
+  addEventListener('hashchange', () => document.removeEventListener('keydown', onEsc), { once: true });
   app.querySelectorAll('[data-cbopen]').forEach((x) => x.addEventListener('click', () => open(x.dataset.cbopen)));
-  app.querySelectorAll('[data-cbclose]').forEach((x) => x.addEventListener('click', () => { forms$.forEach((fm) => { fm.hidden = true; }); }));
+  app.querySelectorAll('[data-cbclose]').forEach((x) => x.addEventListener('click', closeAll));
+  app.querySelectorAll('[data-cbtap]').forEach((x) => {
+    const go2 = (ev) => { if (ev.target.closest('button,a,select,input,label')) return; show(app.querySelector(`[data-cbsheet="${x.dataset.cbtap}"]`), false); };
+    x.addEventListener('click', go2);
+    x.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') go2(ev); });
+  });
   const fm = (k) => forms$.find((x) => x.dataset.cbform === k);
   const ef = fm('edit');
   if (ef) {
@@ -12229,7 +12303,19 @@ async function cashBookDayView(biz, accountId, dayIn) {
       editing = e;
       ef.elements.id.value = e.id;
       ef.elements.amount.value = rsIn(e.amountPaise);
-      ef.elements.narration.value = e.narration ?? '';
+      // Paid to is its own box (1 Dec 2026): the line keeps "what for · paid to …" as one text, as it always did.
+      const plain = e.kind === 'expense' && !e.cashDiff;
+      const [what0, paid0] = plain ? cbSplitPaid(e.narration) : [e.narration ?? '', ''];
+      ef.elements.narration.value = what0;
+      ef.querySelector('[data-cbxpaid]').hidden = !plain;
+      ef.elements.paidTo.value = paid0;
+      const hb = ef.querySelector('[data-cbxhead]');
+      if (hb) {
+        const headed = (e.kind === 'expense' || e.kind === 'other_in') && !e.cashDiff && e.reviewStatus !== 'rejected';
+        hb.hidden = !headed;
+        const type = e.kind === 'expense' ? 'expense' : 'income';
+        ef.elements.headId.innerHTML = html`<option value="">${e.headId ? '' : 'Pick a head…'}</option>${d.heads.filter((h) => h.type === type).map((h) => html`<option value="${h.id}" ${h.id === e.headId ? 'selected' : ''}>${h.name}</option>`)}`.__html;
+      }
       ef.elements.day.value = e.day;
       const br = ef.querySelector('[data-cbxbranch]');
       if (br) { br.hidden = e.kind !== 'expense'; if (e.kind === 'expense') ef.elements.forBranchId.value = e.forBranchId ?? ''; }
@@ -12240,8 +12326,10 @@ async function cashBookDayView(biz, accountId, dayIn) {
     ef.querySelector('[data-cbaskamt]')?.addEventListener('click', () => editing && askFix(editing.id, `${cbLineName(editing)} · ₹ ${rs(editing.amountPaise)}`));
     onSubmit(ef, async (x) => {
       const e = d.entries.find((y) => y.id === x.id);
-      const r = await api('PATCH', `${base}/entries/${x.id}`, { ...(acct ? {} : { amount: x.amount }), narration: x.narration, day: x.day,
+      const plain = e?.kind === 'expense' && !e.cashDiff;
+      const r = await api('PATCH', `${base}/entries/${x.id}`, { ...(acct ? {} : { amount: x.amount }), narration: plain ? cbJoinPaid(x.narration, x.paidTo) : x.narration, day: x.day,
         ...(e?.kind === 'expense' && x.forBranchId ? { forBranchId: x.forBranchId } : {}) });
+      if (x.headId && e && x.headId !== e.headId && !ef.querySelector('[data-cbxhead]')?.hidden) await api('PUT', `/businesses/${biz.id}/cashbook-lines/${e.id}/head`, { headId: x.headId });
       if (r.changed && x.day !== day) doneToast(`Moved to ${shortDay(x.day)}`);
       await reload();
     });
@@ -12270,10 +12358,15 @@ async function cashBookDayView(biz, accountId, dayIn) {
     await api('POST', `${base}/entries`, { day, kind: 'other_in', amount: x.amount, narration: `${w2}${x.slip?.trim() ? ` · slip ${x.slip.trim()}` : ''}` });
     await reload();
   });
+  fm('expense').querySelector('[data-cbforbtn]')?.addEventListener('click', (ev) => { fm('expense').querySelector('[data-cbforb]').hidden = false; ev.target.hidden = true; });
+  fm('expense').querySelector('[name=bills]')?.addEventListener('change', (ev) => {
+    const n = ev.target.files?.length ?? 0;
+    fm('expense').querySelector('[data-cbcamlabel]').textContent = n ? `📷 ${n} photo${n === 1 ? '' : 's'} ✓` : '📷 Bill photo';
+  });
   onSubmit(fm('expense'), async (x) => {
     const files = fm('expense').querySelector('[name=bills]')?.files ?? [];
     if (files.length > MAX_BILLS) throw new Error(`Choose up to ${MAX_BILLS} photos.`);
-    const { id } = await api('POST', `${base}/entries`, { day, kind: 'expense', amount: x.amount, forBranchId: x.forBranchId || null, narration: `${x.what.trim()}${x.paidTo?.trim() ? ` · paid to ${x.paidTo.trim()}` : ''}` });
+    const { id } = await api('POST', `${base}/entries`, { day, kind: 'expense', amount: x.amount, forBranchId: x.forBranchId || null, narration: cbJoinPaid(x.what, x.paidTo) });
     if (files.length) {
       try { await addBills(biz, b.id, id, files); } catch (err) { alert(`The expense is saved, but the bill photo was not added: ${err.message}\n\nAdd it again from the line.`); }
     }
@@ -12300,13 +12393,13 @@ async function cbDaysView(biz, accountId) {
   const rows = d.days.map((x) => {
     const note = feeNote(x.fee);
     return html`<a class="list-row cb-book" href="#/b/${biz.id}/cashbook/${b.id}/${x.day}">
-      <span><span style="font-weight:500">${cbDayName(x.day)}</span>${x.day === d.today ? html` <span class="tiny">today</span>` : ''}
+      <span><span style="font-weight:500">${cbDayName(x.day)}</span>${x.day === d.today ? html` <span class="tiny">today</span>` : ''}${x.waiting ? html`<span class="cb-dot wait" title="${x.waiting} waiting"></span>` : ''}${x.rejected ? html`<span class="cb-dot bad" title="${x.rejected} rejected"></span>` : ''}
         ${note ? html`<div class="tiny">${note}</div>` : ''}</span>
       <span class="amount">₹ ${rs(x.shouldPaise)}</span></a>`;
   });
   render(cbFrame(biz, b, 'days', html`<div class="cb"><h2 style="margin:0;font-size:16px">Your days</h2>
     <section class="card cb-card">${rows.length ? rows : html`<div class="note">This book starts on ${dayLabel(b.openingDate)}.</div>`}</section>
-    <div class="tiny">The amount is the balance at the end of the day. Tap a day to open it.</div></div>`));
+    <div class="tiny">The amount is the balance at the end of the day. Tap a day to open it. <span class="cb-dot wait"></span> waiting for the owner · <span class="cb-dot bad"></span> rejected</div></div>`));
   wireShell();
 }
 
@@ -12559,6 +12652,18 @@ function cbDayDoc(biz, d) {
     sub: `${biz.name} · Cash book ${cbDayName(d.day)} ${d.day.slice(0, 4)}`, made: pdfMade(), cols: [260], blocks };
 }
 
+/** Days with nothing written, next to each other, as one line (approved 1 Dec 2026): "Fri 27 Nov – Sun 29 Nov: nothing written". */
+function cbFoldEmpty(days) {
+  const out = [];
+  for (const d of days) {
+    const empty = !d.lines.length && !d.feeAdjPaise;
+    const last = out[out.length - 1];
+    if (empty && last?.empty) { last.to = d.day; last.shouldPaise = d.shouldPaise; } else out.push(empty ? { empty: true, from: d.day, to: d.day, shouldPaise: d.shouldPaise } : d);
+  }
+  return out;
+}
+const cbEmptyLabel = (x) => (x.from === x.to ? cbDayName(x.from) : `${cbDayName(x.from)} – ${cbDayName(x.to)}`);
+
 /** The report (one cashier or all) as a document: a summary page for all, then each cashier's days. */
 function cbReportDoc(r, period) {
   const blocks = [];
@@ -12587,7 +12692,8 @@ function cbReportDoc(r, period) {
       { t: 'p', text: `${period}${x.book.cashierName && x.book.cashierName.toLowerCase() !== x.book.name.toLowerCase() ? ` · ${x.book.cashierName}` : ''} · balance on ${shortDay(r.through)}` });
     if (!x.totals) { blocks.push({ t: 'p', text: `This book starts on ${shortDay(x.book.openingDate)}, after these dates.` }); continue; }
     if (x.headsChanged) blocks.push({ t: 'p', text: `${x.headsChanged} head${x.headsChanged === 1 ? '' : 's'} changed after approval in these dates` });
-    for (const d of x.days) {
+    for (const d of cbFoldEmpty(x.days)) {
+      if (d.empty) { blocks.push({ t: 'band', text: cbEmptyLabel(d), cols: ['', '', 'Balance'], w }, { t: 'row', text: 'Nothing written', w, cols: ['', '', rs(d.shouldPaise)] }); continue; }
       blocks.push({ t: 'band', text: cbDayName(d.day), cols: ['In', 'Out', 'Balance'], w }, { t: 'row', text: 'Opening', w, cols: ['', '', rs(d.openingPaise)] });
       for (const l of d.lines) {
         const sub = [l.kind === 'fee' || l.kind.startsWith('handover') || l.cashDiff ? '' : l.headName ?? 'no head', cbStateText(l), l.bills ? `📎 ${l.bills}` : '',
@@ -12638,7 +12744,7 @@ async function cbReportView(biz, query) {
         <div class="field"><label for="rp-t">To</label><input id="rp-t" name="to" type="date" value="${to}" max="${t}" required></div>
         <button class="btn plain" type="submit">Show</button></form>` : ''}
       ${pdfButtons(true)}
-      ${innerWidth < 700 ? html`<div class="tiny">The pages below scroll sideways.</div>` : ''}
+
       <div class="form-msg" id="rp-msg"></div></section>`;
   let r;
   try { r = await api('GET', `/businesses/${biz.id}/cashbook-report?${new URLSearchParams({ book, from, to })}`); }
@@ -12662,7 +12768,9 @@ async function cbReportView(biz, query) {
         <div style="text-align:right"><div class="rp-mute">In hand on ${shortDay(r.through)}</div><div class="rp-big ${neg(x.totals?.inHandPaise ?? 0)}">${x.totals ? `₹ ${rs(x.totals.inHandPaise)}` : '—'}</div></div></div>
       ${!x.totals ? html`<div class="rp-mute">This book starts on ${shortDay(x.book.openingDate)}, after these dates.</div>` : html`
       <table class="rp-t"><colgroup><col style="width:46%"><col style="width:20%"><col><col></colgroup>
-        ${x.days.map((d) => html`<tr class="rp-day"><th>${cbDayName(d.day)}</th><th>Head</th><th>In</th><th>Out</th></tr>
+        ${cbFoldEmpty(x.days).map((d) => (d.empty ? html`<tr class="rp-day"><th colspan="4">${cbEmptyLabel(d)}</th></tr>
+          <tr><td class="rp-mute">Nothing written</td><td></td><td colspan="2" class="${neg(d.shouldPaise)}">${rs(d.shouldPaise)}</td></tr>`
+          : html`<tr class="rp-day"><th>${cbDayName(d.day)}</th><th>Head</th><th>In</th><th>Out</th></tr>
           <tr><td class="rp-mute">Opening</td><td></td><td colspan="2" class="${neg(d.openingPaise)}">${rs(d.openingPaise)}</td></tr>
           ${d.lines.map((l) => { const rej = l.reviewStatus === 'rejected'; const amt = (v) => (rej ? html`<s class="rp-mute">${rs(v)}</s>` : rs(v));
             const head = l.kind === 'fee' || l.kind.startsWith('handover') || rej ? '' : l.headName ?? 'no head';
@@ -12672,7 +12780,7 @@ async function cbReportView(biz, query) {
             <td>${IN.includes(l.kind) ? amt(l.amountPaise) : ''}</td><td>${IN.includes(l.kind) ? '' : amt(l.amountPaise)}</td></tr>`; })}
           ${d.feeAdjPaise ? html`<tr><td>Fee sheet difference</td><td></td><td>${d.feeAdjPaise > 0 ? rs(d.feeAdjPaise) : ''}</td><td>${d.feeAdjPaise < 0 ? rs(-d.feeAdjPaise) : ''}</td></tr>` : ''}
           ${!d.lines.length && !d.feeAdjPaise ? html`<tr><td class="rp-mute" colspan="4">Nothing written</td></tr>` : ''}
-          <tr class="rp-sum"><td>Balance</td><td></td><td colspan="2" class="${neg(d.shouldPaise)}">${rs(d.shouldPaise)}</td></tr>`)}
+          <tr class="rp-sum"><td>Balance</td><td></td><td colspan="2" class="${neg(d.shouldPaise)}">${rs(d.shouldPaise)}</td></tr>`))}
       </table>
       <table class="rp-t" style="margin-top:12px"><tr><th>Totals</th><th>Fee cash</th><th>Receipts</th><th>Expenses</th><th>Handed over</th></tr>
         <tr class="rp-sum"><td>₹</td><td>${rs(x.totals.feePaise)}</td><td>${rs(x.totals.receiptsPaise)}</td><td>${rs(x.totals.expensesPaise)}</td><td>${rs(x.totals.handedPaise)}</td></tr></table>
@@ -12709,7 +12817,17 @@ async function cbReportView(biz, query) {
           ${byCommon.map(([name, v]) => bbRow(`Common · ${name}`, v))}` : ''}
         <tr class="rp-sum"><td>${byCommon.length ? 'All expenses' : 'Total'}</td><td>${rs(bbSum(byBranch) + bbSum(byCommon))}</td><td></td></tr></table>` : ''}
       <div class="rp-mute" style="margin-top:8px">Each cashier's days follow, one page each.</div></section>`;
-  render(html`<div class="rp">${ctl}<div class="rp-scroll">${r.all ? summary : ''}${r.reports.map(bookPage)}</div></div>`);
+  // On a phone (approved 1 Dec 2026): one card per book; the pages as printed open below, they scroll sideways.
+  const phone = innerWidth < 700;
+  const cards = html`<section class="card cb-card rp-cards">
+    ${r.reports.map((x) => html`<div class="list-row"><span><b>${who(x)}</b>
+      <div class="tiny">${x.totals ? `Opening ${rs(x.openingPaise)} · fee +${rs(x.totals.feePaise)}${x.totals.receiptsPaise ? ` · receipts +${rs(x.totals.receiptsPaise)}` : ''} · spent −${rs(x.totals.expensesPaise)}${x.totals.handedPaise ? ` · handed −${rs(x.totals.handedPaise)}` : ''}` : `starts ${shortDay(x.book.openingDate)}`}</div>
+      ${x.totals && (x.expenses.waiting.n || x.expenses.rejected.n) ? html`<div class="tiny">${x.expenses.waiting.n ? html`<span class="chip wait">${x.expenses.waiting.n} waiting ₹ ${rs(x.expenses.waiting.paise)}</span> ` : ''}${x.expenses.rejected.n ? html`<span class="chip bad">${x.expenses.rejected.n} rejected</span>` : ''}</div>` : ''}</span>
+      <span style="text-align:right"><span class="tiny">in hand</span><br><span class="amount">${x.totals ? `₹ ${rs(x.totals.inHandPaise)}` : '—'}</span></span></div>`)}
+    ${r.all ? html`<div class="list-row cb-total"><span>All books</span><span class="amount">₹ ${rs(sum((x) => x.totals.inHandPaise))}</span></div>` : ''}</section>`;
+  const pages = html`<div class="rp-scroll">${r.all ? summary : ''}${r.reports.map(bookPage)}</div>`;
+  render(html`<div class="rp">${ctl}${phone ? html`${cards}<details class="rp-more"><summary class="btn plain" style="justify-content:center">See every day (pages as printed)</summary>
+    <div class="tiny" style="margin:6px 0">The pages scroll sideways.</div>${pages}</details>` : pages}</div>`);
   document.title = `Bookr ${r.all ? 'all cashiers' : r.reports[0]?.book.name ?? ''} ${from}${from === to ? '' : ` to ${to}`}`;
   // The title names the PDF file; back to plain Bookr on the next screen.
   addEventListener('hashchange', () => { document.title = 'Bookr'; }, { once: true });
@@ -12818,7 +12936,11 @@ async function ownerHeadPicker(biz, entryId, after) {
 
 /** Owner phone, Cash: cash in hand in every book today, by cashier, then cash holders; what needs a look. */
 async function ownerCashView(biz) {
-  const [d, l] = await Promise.all([api('GET', `/businesses/${biz.id}/cashbooks`), api('GET', `/businesses/${biz.id}/owner-look`)]);
+  // A day at a glance (approved 1 Dec 2026): Today, Yesterday or a picked day; each school's fee, spending and lines.
+  const qd = new URLSearchParams(location.hash.split('?')[1] ?? '').get('day');
+  const t0 = todayIst();
+  const dd = isDay(qd) && qd <= t0 ? qd : t0;
+  const [d, l] = await Promise.all([api('GET', `/businesses/${biz.id}/cashbooks?day=${dd}`), api('GET', `/businesses/${biz.id}/owner-look`)]);
   const inHand = d.books.reduce((t, b) => t + b.inHandPaise, 0);
   // Cash on the way (approved 21 Nov 2026): handed over and not yet accepted, ticked or found in the bank. It has left
   // one book and is in no other yet, so it is shown on its own and in the total.
@@ -12831,14 +12953,28 @@ async function ownerCashView(biz) {
   const line = (b) => {
     const fee = feeOf.get(b.id);
     const coming = toBook.get(b.id);
-    const chip = fee ? html` · <span class="chip wait">sheet ${fee.state} ₹ ${rs(Math.abs(fee.diffPaise))}</span>` : '';
-    return html`<a class="list-row cb-book" href="#/b/${biz.id}/cashbook/${b.id}/${fee ? fee.day : d.today}" style="color:inherit">
-      <span><span class="cb-name">${b.name}</span>
-        <div class="tiny">${b.branchName ?? (b.cashierUserId === me.user.id ? 'your book' : 'cash holder')}${chip}${coming ? html` <span class="chip info">+ ₹ ${rs(coming)} on the way</span>` : ''}</div></span>
-      <span class="amount">₹ ${rs(b.inHandPaise)}</span></a>`;
+    const st = d.dayStats?.[b.id];
+    const chip = fee ? html` <span class="chip wait">sheet ${fee.state} ₹ ${rs(Math.abs(fee.diffPaise))}</span>` : '';
+    const feeChip = !b.branchId || !st ? '' : st.fee ? html`<span class="chip ok">fee ✓</span>` : html`<span class="chip wait">fee not entered</span>`;
+    const inDay = (st?.feePaise ?? 0) + (st?.inPaise ?? 0);
+    return html`<a class="list-row cb-book" href="#/b/${biz.id}/cashbook/${b.id}/${dd}" style="color:inherit">
+      <span><span class="cb-name">${b.branchName ?? b.name}</span> <span class="tiny">${b.branchName ? b.cashierName ?? b.name : b.cashierUserId === me.user.id ? 'your book' : 'cash holder'}</span>
+        <div class="tiny">${feeChip}${st ? ` ${st.lines} line${st.lines === 1 ? '' : 's'}` : ''}${st?.waiting ? html` · <span class="chip info">${st.waiting} waiting</span>` : ''}${chip}${coming ? html` <span class="chip info">+ ₹ ${rs(coming)} on the way</span>` : ''}</div>
+        <div class="tiny">in hand ₹ ${rs(b.inHandPaise)}</div></span>
+      <span style="text-align:right"><span class="amount" style="color:var(--ok)">${inDay ? `+${rs(inDay)}` : '—'}</span><br><span class="tiny">${st?.spentPaise ? `−${rs(st.spentPaise)}` : ''}</span></span></a>`;
   };
-  const schools = d.books.filter((b) => b.branchId);
-  const holders = d.books.filter((b) => !b.branchId);
+  // Books never written in sit in one row (1 Dec 2026), apart from the working ones.
+  const usedB = d.books.filter((b) => b.used !== false);
+  const unused = d.books.filter((b) => b.used === false);
+  const schools = usedB.filter((b) => b.branchId);
+  const holders = usedB.filter((b) => !b.branchId);
+  const written = d.books.filter((b) => (d.dayStats?.[b.id]?.lines ?? 0) + (d.dayStats?.[b.id]?.fee ? 1 : 0) > 0).length;
+  const yd = addDaysIso(t0, -1);
+  const seg = html`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <span class="cb-seg"><a class="${dd === t0 ? 'on' : ''}" href="#/b/${biz.id}/ocash">Today</a><a class="${dd === yd ? 'on' : ''}" href="#/b/${biz.id}/ocash?day=${yd}">Yesterday</a>
+      <label class="${dd !== t0 && dd !== yd ? 'on' : ''}" style="position:relative;cursor:pointer">${dd !== t0 && dd !== yd ? shortDay(dd) : 'Pick day'}
+        <input type="date" id="o-day" value="${dd}" max="${t0}" style="position:absolute;inset:0;opacity:0;cursor:pointer" aria-label="Pick a day"></label></span>
+    <span class="tiny">${cbDayName(dd)} · ${written} of ${d.books.length} written</span></div>`;
   const wayRows = way.map((h) => html`<div class="list-row cb-book"><span><span class="cb-name">${h.fromBookName} → ${cbWhere(h)}</span>
       <div class="tiny">sent ${shortDay(h.day)} · ${h.toKind === 'bank' ? 'not in the bank statement yet' : h.toKind === 'person' ? 'not ticked yet' : 'not accepted yet'}</div></span>
     <span class="amount">₹ ${rs(h.amountPaise)}</span></div>`);
@@ -12846,13 +12982,17 @@ async function ownerCashView(biz) {
     <div><div class="tiny">${wayTotal ? 'All cash' : 'Cash in hand, all books'}</div><div class="cb-big">₹ ${rs(inHand + wayTotal)}</div>
       ${wayTotal ? html`<div class="tiny">₹ ${rs(inHand)} in hand · ₹ ${rs(wayTotal)} on the way</div>` : ''}</div>
     ${n ? html`<a class="cb-box wait" href="#/b/${biz.id}/olook" style="text-decoration:none">${n} need${n === 1 ? 's' : ''} a look ›</a>` : html`<div class="cb-box ok">Nothing waits on you.</div>`}
-    ${schools.length ? html`<section class="card cb-card"><div class="cb-hd" style="margin-top:0">Schools</div>${schools.map(line)}</section>` : ''}
+    ${seg}
+    ${schools.length ? html`<section class="card cb-card"><div class="cb-hd" style="margin-top:0;display:flex;justify-content:space-between"><span>Schools</span><span>In · Spent</span></div>${schools.map(line)}</section>` : ''}
     ${holders.length ? html`<section class="card cb-card"><div class="cb-hd" style="margin-top:0">Cash holders</div>${holders.map(line)}</section>` : ''}
+    ${unused.length ? html`<details class="card cb-card cb-fold"><summary class="list-row"><span><span class="cb-tw"></span>${unused.length} book${unused.length === 1 ? '' : 's'} not used yet</span><span></span></summary>
+      ${unused.map((b) => html`<a class="list-row cb-book" href="#/b/${biz.id}/cashbook/${b.id}/${dd}" style="color:inherit"><span>${b.cashierName ?? b.name} <span class="tiny">· ${b.branchName ?? 'cash holder'}</span></span><span class="amount">₹ ${rs(b.inHandPaise)}</span></a>`)}</details>` : ''}
     ${way.length ? html`<section class="card cb-card"><div class="cb-hd" style="margin-top:0">On the way</div>${wayRows}</section>` : ''}
     ${!d.books.length ? html`<div class="note">No cash books yet. Add schools and cashiers on the PC.</div>` : ''}
   </div>`));
   wireShell();
   ownerBadge(biz, l);
+  document.getElementById('o-day')?.addEventListener('change', (e) => { if (isDay(e.target.value)) go(`#/b/${biz.id}/ocash${e.target.value === t0 ? '' : `?day=${e.target.value}`}`); });
 }
 
 /** Owner phone, Approve: everything that waits on the Owner. Each line acts here or opens that day of the book. */
@@ -12868,7 +13008,6 @@ function cbExpList(biz, lines, heads, owner) {
     ${heads.filter((h) => h.type === (e.kind === 'expense' ? 'expense' : 'income')).map((h) => html`<option value="${h.id}" ${h.id === e.headId ? 'selected' : ''}>${h.name}</option>`)}</select>`;
   // Cash short and cash extra (30 Nov 2026) are marked, and a cash short names expenses of that book rejected in the 30 days before it.
   const cashChip = (e) => (e.cashDiff === 'short' ? html` <span class="chip bad">cash short</span>` : e.cashDiff === 'extra' ? html` <span class="chip ok">cash extra</span>` : '');
-  const rejChips = (e) => (e.rejectedBefore ?? []).map((r) => html`<div><span class="chip wait">${r.narration || 'expense'} ₹ ${rs(r.amountPaise)} rejected ${shortDay(r.day)}</span></div>`);
   const groups = new Map();
   for (const e of exp) { const k = `${e.branchName ?? 'Cash holder'} · ${e.bookName}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
   const noHead = exp.filter((e) => !e.headId).length;
@@ -12881,7 +13020,7 @@ function cbExpList(biz, lines, heads, owner) {
       ${thumb(e)}
       <span style="flex:1;min-width:0"><a href="#/b/${biz.id}/cashbook/${e.accountId}/${e.day}" style="color:inherit">${e.narration || 'Expense'}</a>${cashChip(e)}${e.forBranchName && e.forBranchName !== e.branchName ? html` <span class="chip wait">for ${e.forBranchName}</span>` : ''}
         <div class="tiny">${shortDay(e.day)} · ${e.headName ? html`<button type="button" class="chip info" data-xmore="${e.id}" style="border:0;cursor:pointer" title="Change head">${e.headName}</button>${e.headLearnt ? html` <span class="chip ok">learnt</span>` : ''}` : html`<span class="chip wait">head needed</span>`}</div>
-        ${rejChips(e)}${cbChangeMarks(e)}
+        ${cbChangeMarks(e)}
         ${e.headId ? '' : html`<div style="margin-top:4px">${pick(e, 'Pick head…')}</div>`}
         <div class="form-row" data-xm="${e.id}" hidden style="margin-top:6px;gap:6px;flex-wrap:wrap">
           <a class="btn plain" style="min-height:30px" href="#/b/${biz.id}/cashbook/${e.accountId}/${e.day}">Edit</a>
@@ -12891,9 +13030,12 @@ function cbExpList(biz, lines, heads, owner) {
           ${owner ? html`<button type="button" class="btn plain" style="min-height:30px" data-xkeep="${e.id}">Keep pending</button>
             <button type="button" class="btn plain" style="min-height:30px" data-xreject="${e.id}">Reject</button>
             <button type="button" class="btn plain" style="min-height:30px;color:var(--bad,#B91C1C)" data-xdel="${e.id}" data-acc="${e.accountId}">Delete</button>` : ''}</div></span>
-      <span style="text-align:right;flex:none"><span class="amount">₹ ${rs(e.amountPaise)}</span><br><button type="button" class="linkbtn" data-xmore="${e.id}" aria-label="More for ${e.narration ?? 'expense'}" style="font-size:18px">⋯</button></span></div>`;
+      <span style="text-align:right;flex:none"><span class="amount">₹ ${rs(e.amountPaise)}</span>
+        ${owner && e.headId ? html`<span style="display:flex;gap:4px;margin-top:4px;justify-content:flex-end"><button type="button" class="btn cb-ok1" data-xok="${e.id}" aria-label="Approve ${e.narration ?? 'expense'}">✓</button>
+          <button type="button" class="btn plain cb-ok1" data-xreject="${e.id}" aria-label="Reject ${e.narration ?? 'expense'}">✗</button></span>` : ''}
+        <button type="button" class="linkbtn" data-xmore="${e.id}" aria-label="More for ${e.narration ?? 'expense'}" style="font-size:18px">⋯</button></span></div>`;
   return html`<div class="list-row"><span><b>${exp.length}</b> waiting${noHead ? html` · <span class="chip wait">${noHead} need a head</span>` : ''}${noBill ? html` · <span class="chip wait">${noBill} no bill</span>` : ''}</span>
-      <label class="tiny" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-xall ${owner ? 'checked' : ''}> All</label></div>
+      <label class="tiny" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-xall> All</label></div>
     ${[...groups].map(([k, xs]) => html`<div class="cb-branch"><span>${k}</span><span class="amount">₹ ${rs(xs.reduce((t, e) => t + e.amountPaise, 0))}</span></div>${xs.map(line)}`)}
     <div class="xbar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding-top:10px">
       ${owner ? html`<button type="button" class="btn" data-xapprove style="flex:1;justify-content:center">Approve ticked</button>`
@@ -12918,6 +13060,10 @@ function cbExpWire(biz, owner, again, lines = []) {
     if (ap) ap.textContent = t.length ? `Approve ${t.length} ticked · ₹ ${rs(total)}` : 'Tick expenses to approve';
     const sh = app.querySelector('[data-xsethead]');
     if (sh) sh.textContent = t.length ? `Set head for ${t.length} ticked` : 'Tick lines to set a head';
+    // "All" shows ticked only when every line that can be ticked is (1 Dec 2026).
+    const all2 = app.querySelector('[data-xall]');
+    const can3 = [...app.querySelectorAll('[data-xt]')].filter((x) => !x.disabled);
+    if (all2) { all2.checked = can3.length > 0 && can3.every((x) => x.checked); all2.indeterminate = t.length > 0 && !all2.checked; }
   };
   const msg = (m) => { const x = app.querySelector('[data-xmsg]'); if (x) { x.textContent = m; x.className = 'form-msg error'; } };
   app.querySelectorAll('[data-xt]').forEach((x) => x.addEventListener('change', update));
@@ -12938,6 +13084,15 @@ function cbExpWire(biz, owner, again, lines = []) {
     if (!x.value) return;
     x.disabled = true;
     try { await api('PUT', `/businesses/${biz.id}/cashbook-lines/${x.dataset.xh}/head`, { headId: x.value }); await again(); } catch (err) { msg(err.message); x.disabled = false; }
+  }));
+  app.querySelectorAll('[data-xok]').forEach((x) => x.addEventListener('click', async () => {
+    x.disabled = true;
+    const id = x.dataset.xok;
+    try {
+      await api('POST', `/businesses/${biz.id}/cashbook-lines/${id}/review`, { status: 'approved' });
+      await again();
+      doneToast('Approved.', () => api('POST', `/businesses/${biz.id}/cashbook-lines/${id}/review`, { status: null }), again);
+    } catch (err) { msg(err.message); x.disabled = false; }
   }));
   app.querySelectorAll('[data-xreject]').forEach((x) => x.addEventListener('click', async () => {
     const note = prompt('Why is it rejected? The cashier sees this.');
@@ -13054,10 +13209,14 @@ async function ownerLookView(biz) {
     <span class="chip ${f.state === 'kept' ? 'info' : 'wait'}">${f.state === 'kept' ? 'kept' : `sheet ${f.state}`}</span></a>`);
   const sec = (title, rows) => (rows.length ? html`<section class="card cb-card"><div class="cb-hd" style="margin-top:0">${title}</div>${rows}</section>` : '');
   const notes = cbNotices(l.notices ?? []);
-  render(ownerFrame(biz, 'look', html`<b>Needs a look</b>`, html`<div class="cb">
-    ${sec('Notices', notes)}
+  // One count (approved 1 Dec 2026): the tab's number is the sum of what is listed here, money first, notices last and folded.
+  const parts = [[exp.length, 'to approve'], [hand.length, 'cash not accepted'], [l.fees.filter((f) => f.state !== 'kept').length, 'fee check'], [notes.length, `notice${notes.length === 1 ? '' : 's'}`]].filter(([k]) => k);
+  const total = parts.reduce((t2, [k]) => t2 + k, 0);
+  render(ownerFrame(biz, 'look', html`<b>Approve</b>`, html`<div class="cb">
+    ${total ? html`<div class="tiny"><b style="font-size:14px;color:var(--ink)">${total} need${total === 1 ? 's' : ''} you</b> · ${parts.map(([k, t2]) => `${k} ${t2}`).join(' · ')}</div>` : ''}
     ${exp.length ? html`<section class="card cb-card"><div class="cb-hd" style="margin-top:0">To approve</div>${cbExpList(biz, l.expenses, l.heads, true)}</section>` : ''}
     ${sec('Cash not accepted', hand)}${sec('Fee check', fees)}
+    ${notes.length ? html`<details class="card cb-card cb-fold"><summary class="list-row"><span><span class="cb-tw"></span>Notices · ${notes.length}</span><span></span></summary>${notes}</details>` : ''}
     ${notes.length + hand.length + exp.length + fees.length ? html`<div class="tiny">Tap a line to open that day of the book.</div>` : html`<div class="cb-box ok">Nothing waits on you.</div>`}
   </div>`));
   wireShell();
@@ -13100,7 +13259,8 @@ function ownerMoreView(biz) {
       <div class="tiny">Reports, settings, Schools and cashiers and the rest are on the PC screens. You can come back to this from their menu.</div>
       ${installButton()}
     </section>
-    ${myPhoneCard()}
+    <details class="card cb-fold"><summary class="list-row"><span><span class="cb-tw"></span>Password and sign-in</span><span></span></summary>
+      <div style="display:grid;gap:12px;padding:8px 0">${myPhoneCard()}</div></details>
     <section class="card" style="gap:8px">
       <button type="button" class="btn plain" id="signout">Sign out</button>
       <div class="tiny">Signed in as ${me.user.name} · ${me.user.email}</div>
