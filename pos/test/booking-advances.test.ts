@@ -171,5 +171,11 @@ describe('booking team advances', () => {
     expect((await desk.call('POST', '/serve/proof/uploads/12345678-aaaa/thread?text=Sample', 'x', jpg)).status).toBe(409);   // a photo gets through to the route
     expect((await desk.get('/serve/proof/advances/12345678-aaaa/thread')).status).toBe(403);   // an advance's thread: the booking team's
     expect((await waiter.get('/serve/proof/uploads/12345678-aaaa/thread')).status).toBe(403);
+    // Another screenshot for the same payment (1 Dec 2026): a photo or PDF gets through to the route; Bookr not ready says so.
+    expect((await desk.call('POST', '/serve/proof/uploads/12345678-aaaa/shots?how=upload', 'x', jpg)).status).toBe(409);
+    expect((await desk.call('POST', '/serve/proof/uploads/12345678-aaaa/shots?how=upload', 'x', { 'Content-Type': 'application/pdf' })).status).toBe(409);
+    expect([400, 415]).toContain((await desk.call('POST', '/serve/proof/uploads/12345678-aaaa/shots', 'x', { 'Content-Type': 'text/plain' })).status);
+    expect((await desk.call('POST', '/serve/proof/uploads/bad!/shots', 'x', jpg)).status).toBe(404);
+    expect((await waiter.call('POST', '/serve/proof/uploads/12345678-aaaa/shots', 'x', jpg)).status).toBe(403);
   });
 });

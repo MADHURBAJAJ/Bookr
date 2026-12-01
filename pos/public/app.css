@@ -1527,3 +1527,13 @@ button.pf-row { cursor: pointer; }
 .blact { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .blgrp { display: grid; grid-template-columns: 64px 1fr; gap: 8px; align-items: center; } .blgrp > span { font-size: 13px; color: var(--quiet); font-weight: 700; }
 @media (max-width: 560px) { .blgrp { grid-template-columns: 1fr; gap: 4px; } }
+/* One payment in several screenshots (1 Dec 2026): each one read, their sum, and "+ Add another". */
+.pf-shots { display: grid; gap: 6px; }
+.pf-shot { display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 7px; background: var(--panel); color: var(--ink); font: inherit; min-height: 44px; }
+.pf-shot .grow { flex: 1; } .pf-shot .amt { font-weight: 800; font-variant-numeric: tabular-nums; }
+.pf-thumb { width: 30px; height: 40px; border-radius: 5px; background: var(--stay-tint); color: var(--stay); display: grid; place-items: center; font-weight: 800; font-size: 12px; flex: none; }
+.pf-shsum { display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 6px; font-weight: 800; }
+.pf-add { border: 2px dashed var(--pri); background: var(--pri-tint); border-radius: 12px; padding: 10px; display: grid; gap: 8px; color: var(--pri); font-weight: 800; }
+.pf-add small { display: block; font-weight: 600; font-size: 12.5px; color: var(--quiet); }
+.pf-addb { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.pf-addb button { min-height: 44px; border-radius: 10px; border: 1px solid var(--pri); background: var(--panel); color: var(--pri); font: 700 14px/1 var(--font); }

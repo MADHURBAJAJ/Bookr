@@ -45,7 +45,8 @@ app.use('*', async (c, next) => {
     // A served photo from a server's phone (28 Nov 2026).
     const servedPhoto = c.req.method === 'POST' && /^\/api\/serve\/photo\/[^/]+$/.test(c.req.path);
     // A payment screenshot from the Staff app (30 Nov 2026), passed on to Bookr.
-    const proofPhoto = c.req.method === 'POST' && c.req.path === '/api/serve/proof/uploads';
+    // More screenshots for the same payment (owner, 1 Dec 2026: one bill paid by two UPI payments).
+    const proofPhoto = c.req.method === 'POST' && /^\/api\/serve\/proof\/uploads(\/[^/]+\/shots)?$/.test(c.req.path);
     // A photo in a payment proof's thread (1 Dec 2026), passed on to Bookr.
     const threadPhoto = c.req.method === 'POST' && /^\/api\/serve\/proof\/(uploads|advances)\/[^/]+\/thread$/.test(c.req.path);
     if (type !== 'application/json' && !(photo && ['image/jpeg', 'image/png'].includes(type))

@@ -8237,6 +8237,19 @@ function paintProof() {
 const pfPlace = (it) => it.place ?? it.label ?? '';
 const pfGuest = (it) => (it.guest && it.guest !== pfPlace(it) ? it.guest : '');
 /** The bar with what is ticked, its total, Camera and Upload (30 Nov 2026): shown only once something is ticked. */
+/** The screenshots of one payment as Bookr read them, and their sum; or just how many were sent while Bookr reads. */
+function pfShots(u, sent = 0) {
+  const shots = Array.isArray(u?.shots) ? u.shots : [];
+  if (shots.length < 2 && sent < 2) return '';
+  if (!shots.length) return html`<div class="m">${sent} screenshots sent · reading…</div>`;
+  const sum = shots.reduce((t, x) => t + (x.amountPaise ?? 0), 0);
+  return html`<div class="pf-shots">${shots.map((x, i) => html`<button type="button" class="pf-shot" data-act="pfSeeShot" data-id="${u.id}" data-n="${i + 1}"><span class="pf-thumb">${i + 1}</span>
+      <span class="grow">${x.amountPaise == null ? html`<span class="m">${x.status === 'reading' ? 'reading…' : x.note ?? 'could not read'}</span>` : `UPI${x.at ? ` · ${time(x.at)}` : ''}`}</span><span class="amt">${x.amountPaise == null ? '' : rs(x.amountPaise)}</span></button>`)}
+    ${shots.every((x) => x.amountPaise != null) ? html`<div class="pf-shsum"><span>Together</span><span>${rs(sum)}</span></div>` : ''}</div>`;
+}
+const pfAddShot = (id, card) => html`<div class="pf-add"><span>+ Add another ${card ? 'slip' : 'screenshot'}<small>paid in more than one ${card ? 'card payment' : 'UPI payment'}</small></span>
+  <div class="pf-addb"><button type="button" data-act="pfShot" data-how="camera" data-add="${id}">📷 Camera</button><button type="button" data-act="pfShot" data-how="upload" data-add="${id}">⬆ Upload</button></div></div>`;
+const pfShotText = (u) => { const sh = Array.isArray(u?.shots) ? u.shots.filter((x) => x.amountPaise != null) : []; return sh.length > 1 ? `${sh.length} screenshots (${sh.map((x) => rs(x.amountPaise)).join(' + ')})` : ''; };
 const pfAct = (what, paise) => html`<div class="pf-act"><div class="l"><span>${what}</span><span class="big">${rs(paise)}</span></div>
   <div class="b"><button type="button" data-act="pfShot" data-how="camera">📷 Camera</button><button type="button" data-act="pfShot" data-how="upload">⬆ Upload</button></div></div>`;
 function proofDesk(sv, d) {
@@ -8248,6 +8261,9 @@ function proofDesk(sv, d) {
   if (sv.screen === 'sent') return html`${totBar}<div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? (slip ? 'Card slip photo taken' : 'Photo taken') : slip ? 'Card slip uploaded' : 'Screenshot uploaded'}. Carry on with your work.</div>
     ${sv.sentRes?.cardLast4 ? html`<div class="m">Card ••${sv.sentRes.cardLast4}${sv.sentRes.cardApproval ? ` · approval ${sv.sentRes.cardApproval}` : ''}</div>` : ''}
     <div class="pf-chk">${sv.sent.map((it) => html`<span class="y">✓ ${it.no} · ${rs(it.amountPaise)}</span>`)}</div>
+    ${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
+    ${pfShots(sv.sentRes, sv.added)}
+    ${sv.sentRes?.id ? pfAddShot(sv.sentRes.id, slip) : ''}
     ${pfNoteBox(sv, 'Next payment')}</div>`;
   if (sv.screen === 'thread') return pfThreadView(sv);
   if (sv.screen === 'why') {
@@ -8260,11 +8276,14 @@ function proofDesk(sv, d) {
       ${pfThreadButton('uploads', u)}<button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
     // A card slip for less than the bill may have the rest on another slip (other_slip, 1 Dec 2026).
     const opts = more ? [['tip', 'Tip'], ['other_receipt', `Also pays something else: take a receipt in the POS for ${rs(Math.abs(u.diffPaise))}, then tick it`], ['wrong', wrong]]
-      : card ? [['part_cash', `Rest in cash (${rs(Math.abs(u.diffPaise ?? 0))})`], ['discount', 'Discount'], ['other_slip', 'Rest on another slip'], ['wrong', wrong]]
+      : card ? [['part_cash', `Rest in cash (${rs(Math.abs(u.diffPaise ?? 0))})`], ['discount', 'Discount'], ['wrong', wrong]]
       : [['discount', 'Discount'], ['part_cash', `${rs(Math.abs(u.diffPaise ?? 0))} paid in cash`], ['wrong', wrong]];
-    return html`<div class="sv-body pf-body"><div class="pf-toast warn">In Needs you: ${card ? 'card slip' : 'screenshot'} ${rs(u.amountPaise ?? 0)}, ticked ${rs(u.tickedPaise ?? 0)}</div>
-      ${u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">${card ? 'See the slip' : 'See the screenshot'}</button>` : ''}
+    const many = Array.isArray(u.shots) && u.shots.length > 1;
+    return html`<div class="sv-body pf-body"><div class="pf-toast warn">In Needs you: ${many ? pfShotText(u) || `${u.shots.length} screenshots` : `${card ? 'card slip' : 'screenshot'} ${rs(u.amountPaise ?? 0)}`}${many ? ` = ${rs(u.amountPaise ?? 0)}` : ''}, ticked ${rs(u.tickedPaise ?? 0)}</div>
+      ${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
+      ${many ? pfShots(u) : u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">${card ? 'See the slip' : 'See the screenshot'}</button>` : ''}
       <div class="pf-ask">Why ${rs(Math.abs(u.diffPaise ?? 0))} ${more ? 'more' : 'less'}?</div>
+      ${!more && u.id ? pfAddShot(u.id, card) : ''}
       ${pfRemarkBox()}<div class="pf-opts">${opts.map(([k, t]) => html`<button class="pf-opt" type="button" data-act="pfWhy" data-r="${k}">${t}</button>`)}</div>
       ${pfThreadButton('uploads', u)}<button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
   }
@@ -8301,11 +8320,12 @@ function proofDesk(sv, d) {
   const q2 = sv.q.trim();
   const needs = pfFilter(d.needs ?? [], q2); const done = pfFilter(d.done ?? [], q2);
   const none = (empty) => html`<div class="pf-quiet">${q2.length >= 2 ? 'Nothing found.' : empty}</div>`;
-  if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}<br><span class="m">${u.note ?? ''}</span>${pfThreads() && u.threadCount ? html`<br><span class="m">Thread (${u.threadCount})</span>` : ''}${pfThreadTag(u)}</span></button>`)
+  if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}${pfShotText(u) ? html`<br><span class="m">${pfShotText(u)}</span>` : ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}<br><span class="m">${u.note ?? ''}</span>${pfThreads() && u.threadCount ? html`<br><span class="m">Thread (${u.threadCount})</span>` : ''}${pfThreadTag(u)}</span></button>`)
     : none('Nothing needs you.');
-  else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
+  else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfShotText(u) ? ` · ${pfShotText(u)}` : ''}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
       ${pfNoteLine(u)}
-      ${u.id ? html`<br><button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}">${u.mode === 'card' ? 'See the slip' : 'See the screenshot'}</button>
+      ${u.id ? html`<br>${Array.isArray(u.shots) && u.shots.length > 1 ? u.shots.map((x, i) => html`${i ? ' · ' : ''}<button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}" data-n="${i + 1}">See ${u.mode === 'card' ? 'slip' : 'screenshot'} ${i + 1}</button>`)
+        : html`<button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}">${u.mode === 'card' ? 'See the slip' : 'See the screenshot'}</button>`}
         ${pfThreads() ? html` · <button type="button" class="pf-link" data-act="pfThread" data-on="uploads" data-id="${u.id}" data-t="${(u.items ?? []).map((x) => x.no).join(' + ')}">${u.threadCount ? `Thread (${u.threadCount})` : 'Start a thread'}</button>${pfThreadTag(u)}` : ''}` : ''}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)
     : none('Nothing matched yet today.');
   else {
@@ -8384,7 +8404,7 @@ actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.dele
  * The screenshot inside the app (1 Dec 2026): a link opened a browser tab that does not carry the Staff app's sign-in, so
  * the photo is fetched here (with the sign-in) and shown over the screen.
  */
-actions.pfSeeShot = (d) => pfView(`/api/serve/proof/uploads/${encodeURIComponent(d.id)}/file`, 'Payment screenshot');
+actions.pfSeeShot = (d) => pfView(`/api/serve/proof/uploads/${encodeURIComponent(d.id)}/file${d.n ? `?n=${encodeURIComponent(d.n)}` : ''}`, 'Payment screenshot');
 async function pfView(path, alt) {
   const r = await fetch(path, { credentials: 'same-origin' });
   if (!r.ok) throw new ApiError(r.status === 401 ? 'Please sign in with your PIN.' : 'It could not be opened.', r.status);
@@ -8507,19 +8527,41 @@ async function pfShrink(file) {
   cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
   return { blob: await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.85)), type: 'image/jpeg' };
 }
+// One payment in several screenshots (owner, 1 Dec 2026): Upload takes several at once; "+ Add another screenshot" adds one
+// to a payment already sent (after it, or from Needs you). Bookr adds them up against what was ticked.
+async function pfMore(id, files, how) {
+  let res = null;
+  for (const f of files) { const { blob, type } = await pfShrink(f); res = await serveCall('POST', `/serve/proof/uploads/${encodeURIComponent(id)}/shots?how=${how}`, blob, type); }
+  return res;
+}
 actions.pfShot = (d) => {
   const sv = ui.sv;
   const input = Object.assign(document.createElement('input'), { type: 'file', accept: d.how === 'camera' ? 'image/*' : 'image/*,application/pdf' });
   if (d.how === 'camera') input.setAttribute('capture', 'environment');
+  else if (sv.job === 'proof') input.multiple = true;
   input.addEventListener('change', async () => {
     const f = input.files?.[0]; if (!f) return;
+    const rest = [...input.files].slice(1, 6);
     sv.msg = null;
+    if (d.add) {
+      try {
+        const res = await pfMore(d.add, [...input.files].slice(0, 6), d.how);
+        if (sv.screen === 'sent') { sv.sentRes = { ...(sv.sentRes ?? {}), ...(res ?? {}), id: d.add }; sv.added = (sv.added ?? 0) + input.files.length; }
+        else { Object.assign(sv, { screen: 'list', open: null, tab: 'w' }); sv.msg = null; }
+        paintProof(); proofLoad();
+      } catch (e) { sv.msg = e.message; paintProof(); }
+      return;
+    }
     try {
       const desk = sv.job === 'proof';
       const all = [...(sv.d.waiting ?? []), ...(sv.groups ?? []).flatMap((g) => g.items ?? [])];
       const items = desk ? [...sv.sel] : [`a:${sv.pick}`];
       const { blob, type } = await pfShrink(f);
-      const res = await serveCall('POST', `/serve/proof/uploads?items=${encodeURIComponent(items.join(','))}&how=${d.how}`, blob, type);
+      let res = await serveCall('POST', `/serve/proof/uploads?items=${encodeURIComponent(items.join(','))}&how=${d.how}`, blob, type);
+      sv.added = 1;
+      if (desk && rest.length && res?.id) {
+        try { res = { ...res, ...(await pfMore(res.id, rest, d.how)), id: res.id }; sv.added += rest.length; } catch (e) { sv.msg = e.message; }
+      }
       sv.sentRes = res ?? null; sv.sentMode = desk && items.some(pfCardRef) ? 'card' : 'upi';
       Object.assign(sv, { noteOpen: false, noteSaved: null }); ui.pfNote = '';
       if (desk) sv.sent = items.map((r) => all.find((it) => pfRef(it) === r)).filter((x, i, a) => x && a.indexOf(x) === i);
