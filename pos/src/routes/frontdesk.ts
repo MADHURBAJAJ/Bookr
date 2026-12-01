@@ -497,18 +497,15 @@ frontDeskRoutes.get(`${B}/frontdesk/alerts`, requireAction('stays.edit'), async 
 
 // ---------- a room booked twice (1 Dec 2026)
 
-type DupSide = { id: string; extRef: string; guestName: string | null; stayId: string | null; deskPaidPaise: number; rooms: string };
 /**
- * Djubo bookings that clash (owner, 1 Dec 2026), from tonight on:
- * - twice: two bookings, not cancelled, with the same room or bed on the same night (sure; clears only when one is cancelled
- *   in Djubo). A dorm counts by its beds, so several guests in one dorm are fine until a bed is taken twice.
- * - maybe: the same guest, the same check-in and check-out, different rooms, made within an hour of each other (could be a
- *   real second room; "Checked, keep both" stops it).
+ * A room booked twice in Djubo (owner, 1 Dec 2026), from tonight on: two bookings, not cancelled, with the same room or bed
+ * on the same night. A dorm counts by its beds, so several guests in one dorm are fine until a bed is taken twice. Clears
+ * only when one is cancelled in Djubo. (A softer "same guest, two rooms" note was tried and taken off the same day: groups
+ * book several rooms under one name.)
  */
 export async function doubleBookings(db: DB, b: Business, from: string) {
   const rows = await all<{ id: string; ext_ref: string; guest_name: string | null; room_labels: string | null; check_in: string; check_out: string; stay_id: string | null;
-    desk_paid_paise: number; created_at: number; dup_ok_at: number | null }>(db, `SELECT id, ext_ref, guest_name, room_labels, check_in, check_out, stay_id,
-    coalesce(desk_paid_paise, 0) AS desk_paid_paise, created_at, dup_ok_at FROM bookings
+    desk_paid_paise: number }>(db, `SELECT id, ext_ref, guest_name, room_labels, check_in, check_out, stay_id, coalesce(desk_paid_paise, 0) AS desk_paid_paise FROM bookings
     WHERE business_id = ? AND source = 'djubo' AND status IN ('new', 'approved', 'checked_in') AND check_in IS NOT NULL AND check_out IS NOT NULL AND check_out > ?
     ORDER BY check_in, created_at`, b.id, from);
   const secs = roomsOf(b);
@@ -521,40 +518,17 @@ export async function doubleBookings(db: DB, b: Business, from: string) {
     return r ? [r] : [];
   };
   const units = new Map(rows.map((r) => [r.id, new Set((r.room_labels ?? '').split(',').map((x) => x.trim()).filter(Boolean).flatMap(rowsFor))]));
-  const side = (r: (typeof rows)[number]): DupSide => ({ id: r.id, extRef: r.ext_ref, guestName: r.guest_name, stayId: r.stay_id, deskPaidPaise: r.desk_paid_paise, rooms: r.room_labels ?? '' });
-  const person = (n: string | null) => (n ?? '').toLowerCase().replace(/^(mr|mrs|ms|miss|dr)\.?\s*/, '').replace(/[^a-z]/g, '');
-  const twice: { rooms: string[]; night: string; a: DupSide; b: DupSide; paidBoth: boolean }[] = [];
-  const maybe: { guestName: string | null; checkIn: string; checkOut: string; minutes: number; a: DupSide; b: DupSide }[] = [];
+  const side = (r: (typeof rows)[number]) => ({ id: r.id, extRef: r.ext_ref, guestName: r.guest_name, stayId: r.stay_id, deskPaidPaise: r.desk_paid_paise, rooms: r.room_labels ?? '' });
+  const twice: { rooms: string[]; night: string; a: ReturnType<typeof side>; b: ReturnType<typeof side>; paidBoth: boolean }[] = [];
   for (let i = 0; i < rows.length; i++) for (let j = i + 1; j < rows.length; j++) {
     const x = rows[i]; const y = rows[j];
     if (!(x.check_in < y.check_out && y.check_in < x.check_out)) continue;
-    const ux = units.get(x.id)!; const uy = units.get(y.id)!;
-    const shared = [...ux].filter((r) => uy.has(r));
-    if (shared.length) {
-      twice.push({ rooms: shared, night: x.check_in > y.check_in ? x.check_in : y.check_in, a: side(x), b: side(y), paidBoth: x.desk_paid_paise > 0 && y.desk_paid_paise > 0 });
-      continue;
-    }
-    const minutes = Math.round(Math.abs(x.created_at - y.created_at) / 60_000);
-    if (person(x.guest_name) && person(x.guest_name) === person(y.guest_name) && x.check_in === y.check_in && x.check_out === y.check_out && minutes <= 60
-      && !(x.dup_ok_at && y.dup_ok_at)) maybe.push({ guestName: x.guest_name, checkIn: x.check_in, checkOut: x.check_out, minutes, a: side(x), b: side(y) });
+    const uy = units.get(y.id)!;
+    const shared = [...units.get(x.id)!].filter((r) => uy.has(r));
+    if (shared.length) twice.push({ rooms: shared, night: x.check_in > y.check_in ? x.check_in : y.check_in, a: side(x), b: side(y), paidBoth: x.desk_paid_paise > 0 && y.desk_paid_paise > 0 });
   }
-  return { twice, maybe };
+  return { twice };
 }
-
-frontDeskRoutes.post(`${B}/bookings/:id/dup-ok`, requireAction('stays.edit'), async (c) => {
-  const bid = c.get('businessId');
-  const data = await body(c);
-  const ids = [c.req.param('id'), typeof data.other === 'string' ? data.other : ''];
-  if (!ids.every(isUuid) || ids[0] === ids[1]) fail(400, 'Choose the two bookings.');
-  const found = await all<{ id: string }>(c.env.DB, 'SELECT id FROM bookings WHERE business_id = ? AND id IN (?, ?)', bid, ids[0], ids[1]);
-  if (found.length !== 2) fail(404, 'Booking not found.');
-  const t = now();
-  await c.env.DB.batch([
-    stmt(c.env.DB, 'UPDATE bookings SET dup_ok_at = ?, dup_ok_by = ? WHERE business_id = ? AND id IN (?, ?)', t, c.get('staff').id, bid, ids[0], ids[1]),
-    audit(c.env.DB, bid, c.get('staff').id, 'booking.dup_ok', 'bookings', ids[0], null, { other: ids[1] }),
-  ]);
-  return c.json({ ok: true });
-});
 
 // ---------- today's board
 
@@ -625,7 +599,7 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
     missingBeds: await missingBeds(db, b.id),
     // Nights a guest stays that no rent covers (26 Nov 2026: extensions are made in Djubo).
     nightsNotCharged: await nightsNotCharged(db, b.id),
-    // Djubo bookings that clash (1 Dec 2026): a room booked twice, or the same guest twice in two rooms.
+    // A room booked twice in Djubo (1 Dec 2026).
     dupes: await doubleBookings(db, b, today),
     stats: { arriving: arrivals.length + live.length, inHouse: stays.length, leaving: stays.filter((s) => s.plan && s.plan <= today).length, freeTonight: Math.max(0, rooms - busy), toCollectPaise: toCollect },
     alerts: { notInDjubo: alerts, formC: await formCPending(db, b.id, t), deskToTake: desk.filter((d) => d.status !== 'checked_in').length, unplaced: unplaced?.n ?? 0,

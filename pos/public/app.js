@@ -2058,17 +2058,13 @@ function todayView() {
   const a = ui.audit;
   const today = fd.today;
   // Needs attention: each item says what is wrong, where, and opens the place to fix it.
-  // Djubo bookings that clash (1 Dec 2026): red when a room is booked twice, amber for the same guest twice in two rooms.
-  const dup = fd.dupes ?? { twice: [], maybe: [] };
+  // A room booked twice in Djubo (1 Dec 2026).
+  const dup = fd.dupes ?? { twice: [] };
   const names = (x) => [...new Set([x.a.guestName, x.b.guestName].filter(Boolean))].join(' / ');
   const items = [
     ...dup.twice.map((x) => ({ tone: 'bad', icon: '2×', title: `Room ${compactRooms(x.rooms.map(roomShow))} booked twice for ${dayName(x.night)}`,
       sub: `${x.a.extRef} and ${x.b.extRef} · ${names(x)}. Cancel one in Djubo.${x.paidBoth ? ' Paid marked on both: check before picking how it was paid.' : ''}`,
       act: x.a.stayId || x.b.stayId ? 'roomBill' : 'goTo', id: x.a.stayId ?? x.b.stayId ?? '', href: '#/rooms/list' })),
-    ...dup.maybe.map((x) => { const k = `${x.a.id}|${x.b.id}`;
-      return { tone: 'warn', icon: '?', title: ui.dupAsk === k ? 'Tap again: checked, keep both' : `Check: ${x.guestName ?? 'No name'} booked twice?`,
-        sub: `${x.a.rooms || x.a.extRef} and ${x.b.rooms || x.b.extRef} · ${dayName(x.checkIn)} → ${dayName(x.checkOut)} · made ${x.minutes} min apart. If one is a mistake, cancel it in Djubo. If both are right, tap: Checked, keep both`,
-        act: 'dupOk', id: x.a.id, o: x.b.id }; }),
     ...fd.alerts.notInDjubo.map((x) => ({ tone: x.level === 'red' ? 'bad' : 'warn', icon: '!', title: `Not in Djubo yet: ${x.guestName}`, sub: `${x.rooms} · ${dayName(x.checkIn)} · made ${x.minutes >= 60 ? `${Math.floor(x.minutes / 60)} h` : `${x.minutes} min`} ago`, act: 'resOpen', id: x.id })),
     ...(fd.alerts.unplaced ? [{ tone: 'bad', icon: '!', title: `Djubo could not place ${plural(fd.alerts.unplaced, 'booking')}`, sub: 'Create it in Djubo by hand', act: 'goTo', href: '#/rooms/list' }] : []),
     ...(cache.stays ?? []).filter((x) => String(x.room).startsWith(WAITING_ROOM)).map((x) => ({ tone: 'warn', icon: '⌂', title: `Waiting for a room: ${x.guestName}`,
@@ -2100,15 +2096,14 @@ function todayView() {
   const outTiles = partyTiles(fd.leaving).filter(tileHit);
   const twiceBk = new Set(dup.twice.flatMap((x) => [x.a.id, x.b.id]));
   const twiceStay = new Set(dup.twice.flatMap((x) => [x.a.stayId, x.b.stayId]).filter(Boolean));
-  const maybeBk = new Set(dup.maybe.flatMap((x) => [x.a.id, x.b.id]));
-  const dupTag = (twice, maybe) => (twice ? html`<span class="status bad">Booked twice</span> ` : maybe ? html`<span class="status warn">Possible duplicate</span> ` : '');
+  const dupTag = (twice) => (twice ? html`<span class="status bad">Booked twice</span> ` : '');
   const tile = (t, kind) => {
     const all = t.bills.flatMap((b) => [b.head, ...b.members]);
     const first = t.bills[0].head;
     const dj = all.reduce((n, x) => n + (x.djuboPaise ?? 0), 0);
     const bal = all.reduce((n, x) => n + x.balancePaise, 0);
     const right = kind === 'out' ? (bal === 0 ? html`<span class="status ok">Ready to check out</span>` : owes(bal))
-      : html`${dupTag(all.some((x) => twiceStay.has(x.id)), false)}${dj ? html`<span class="status info">Paid in Djubo ${rs(dj)}</span> ` : ''}${owes(bal - dj)}`;
+      : html`${dupTag(all.some((x) => twiceStay.has(x.id)))}${dj ? html`<span class="status info">Paid in Djubo ${rs(dj)}</span> ` : ''}${owes(bal - dj)}`;
     // A guest who left the room with the bill open (27 Nov 2026): still in house, tagged, until checked out.
     const left = all.some((x) => String(x.room).endsWith(' (left room)'));
     const sub = left ? 'left the room · bill open, check out when paid' : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`;
@@ -2143,7 +2138,7 @@ function todayView() {
       <section class="dcol"><div class="dch"><h2>Arriving</h2><span class="faint">${arrivals.length}</span></div>
         ${arrivals.length ? arrivals.map((x) => row(html`data-act="todayArrival" data-kind="${x.kind}" data-id="${x.id}"`,
           html`<strong>${x.guestName ?? 'No name'}</strong><small>${x.kind === 'reservation' ? x.rooms : `${x.roomType ?? '?'}${x.roomLabels ? ` ${x.roomLabels}` : ''}`} · till ${dayName(x.checkOut)} · ${x.kind === 'reservation' ? `${x.source}, not in Djubo` : x.channel ?? (x.source === 'mmt' ? 'MakeMyTrip' : 'Djubo')}${(() => { const c = (ui.arrivals ?? []).find((y) => y.id === x.id)?.continues; return c ? ` · already in ${c.map((y) => y.room).join(', ')}: extension` : ''; })()}</small>`,
-          html`${dupTag(twiceBk.has(x.id), maybeBk.has(x.id))}${x.djuboPaise ? html`<span class="status info">Paid in Djubo ${rs(x.djuboPaise)}</span> ` : ''}${due(x.duePaise)}`)) : html`<p class="empty">${rq ? 'No arrival matches.' : 'No more arrivals today.'}</p>`}</section>
+          html`${dupTag(twiceBk.has(x.id))}${x.djuboPaise ? html`<span class="status info">Paid in Djubo ${rs(x.djuboPaise)}</span> ` : ''}${due(x.duePaise)}`)) : html`<p class="empty">${rq ? 'No arrival matches.' : 'No more arrivals today.'}</p>`}</section>
       <section class="dcol"><div class="dch"><h2>In house</h2><span class="faint">${inTiles.length}${!rq && inTiles.length !== fd.inHouse.length ? ` · ${fd.inHouse.length} rooms and beds` : ''}</span></div>
         ${inTiles.length ? inTiles.map((t) => tile(t, 'in')) : html`<p class="empty">${rq ? 'No guest in house matches.' : 'No guests in house.'}</p>`}</section>
       <section class="dcol"><div class="dch"><h2>Leaving today</h2><span class="faint">${outTiles.length}</span></div>
@@ -2152,15 +2147,6 @@ function todayView() {
 }
 actions.openFoodGo = (d) => { ui.openFood = null; ui.error = null; ui.roomBill = null; go(`#/order/${d.id}`); };
 actions.rmQClear = () => { ui.rmQ = ''; rerender(); };
-/** "Checked, keep both" (1 Dec 2026): two taps, so a stray tap does not clear the note. */
-actions.dupOk = async (d) => {
-  const k = `${d.id}|${d.o}`;
-  if (ui.dupAsk !== k) { ui.dupAsk = k; rerender(); return; }
-  ui.dupAsk = null;
-  await api('POST', `${B()}/bookings/${d.id}/dup-ok`, { other: d.o });
-  flash = { kind: 'ok', text: 'Checked: both bookings kept.' };
-  route();
-};
 actions.tileTog = (d) => { ui.tileOpen = { ...ui.tileOpen, [d.k]: !ui.tileOpen?.[d.k] }; rerender(); };
 /** A room name's Roman number (XIV A → 14), or null when it does not start with one. */
 function romanOf(room) {
@@ -5948,7 +5934,6 @@ async function exceptionsScreen(day = me.business.shiftDay) {
     d.serving?.timed ? `Served late: ${d.serving.late} of ${d.serving.timed} items${d.serving.notMarked ? ` · ${d.serving.notMarked} not marked` : ''}` : '',
     d.unpaid.length ? `Sent to kitchen, not paid: ${d.unpaid.length}${oldUnpaid ? ` (${oldUnpaid} overdue)` : ''}` : '',
     (d.dupes?.twice ?? []).length ? `Rooms booked twice in Djubo: ${d.dupes.twice.map((x) => `${x.rooms.join(', ')} ${dayName(x.night)} (${x.a.extRef}, ${x.b.extRef})`).join(' · ')}` : '',
-    (d.dupes?.maybe ?? []).length ? `Possible duplicate bookings: ${d.dupes.maybe.map((x) => `${x.guestName ?? ''} (${x.a.extRef}, ${x.b.extRef})`).join(' · ')}` : '',
     (d.teamNotReceived ?? []).length ? `Checked out with a booking team advance never received: ${d.teamNotReceived.map((x) => `${x.room} · ${x.guest} ${rs(x.amountPaise)}`).join(' · ')}` : '',
     (d.cancelledReceipts ?? []).length ? `Receipts cancelled: ${d.cancelledReceipts.map((x) => `${x.receiptNo} ${rs(x.totalPaise)} (${x.reason}, ${x.byName ?? ''})`).join(' · ')}` : '',
   ].filter(Boolean).join('\n');
@@ -6095,13 +6080,12 @@ async function exceptionsScreen(day = me.business.shiftDay) {
       <p class="quiet small">Bottles and other price-at-billing items, with the price typed and who typed it.</p>
       <div class="scroll"><table class="t"><thead><tr><th>Bill</th><th>Item</th><th class="num">Qty</th><th class="num">Price typed</th><th class="num">Lowest allowed</th><th>Typed by</th></tr></thead><tbody>
         ${d.typedPrices.map((x) => html`<tr><td>${x.billNo}</td><td>${x.name}</td><td class="num">${x.qty}</td><td class="num"><strong>${rs(x.pricePaise)}</strong></td><td class="num">${x.minPricePaise == null ? '—' : rs(x.minPricePaise)}</td><td>${x.byName ?? ''}</td></tr>`)}</tbody></table></div></section>` : ''}
-    ${(d.dupes?.twice ?? []).length || (d.dupes?.maybe ?? []).length ? html`<section class="panel" style="margin-top:16px;border-color:var(--bad)"><h2>Bookings to check</h2>
+    ${(d.dupes?.twice ?? []).length ? html`<section class="panel" style="margin-top:16px;border-color:var(--bad)"><h2>Bookings to check</h2>
       <div class="scroll"><table class="t"><thead><tr><th></th><th>Room</th><th>Guest</th><th>Djubo</th><th>Nights</th><th></th></tr></thead><tbody>
         ${d.dupes.twice.map((x) => html`<tr><td><span class="status bad">Booked twice</span></td><td>${x.rooms.join(', ')}</td><td>${[...new Set([x.a.guestName, x.b.guestName].filter(Boolean))].join(' / ')}</td>
           <td>${x.a.extRef}, ${x.b.extRef}</td><td>from ${dayName(x.night)}</td><td>${x.paidBoth ? 'paid marked on both' : ''}</td></tr>`)}
-        ${d.dupes.maybe.map((x) => html`<tr><td><span class="status warn">Possible duplicate</span></td><td>${x.a.rooms}, ${x.b.rooms}</td><td>${x.guestName ?? ''}</td>
-          <td>${x.a.extRef}, ${x.b.extRef}</td><td>${dayName(x.checkIn)} → ${dayName(x.checkOut)}</td><td>made ${x.minutes} min apart</td></tr>`)}</tbody></table></div>
-      <p class="small quiet">Cancel the wrong one in Djubo. Same guest in two real rooms: Rooms › Today, Checked, keep both.</p></section>` : ''}
+</tbody></table></div>
+      <p class="small quiet">Cancel the wrong one in Djubo; the warning goes by itself.</p></section>` : ''}
     ${(d.teamNotReceived ?? []).length ? html`<section class="panel" style="margin-top:16px;border-color:var(--bad)"><h2>Checked out with a booking team advance never received</h2>
       <p class="small quiet">The booking team entered an advance in Djubo, the guest checked out with it counted as paid, then Djubo took it off and Bookr never confirmed it. Decide: put it on the guest's credit account, or write it off.</p>
       <div class="scroll"><table class="t"><thead><tr><th>Room</th><th>Guest</th><th>Checked out</th><th class="num">Never received</th></tr></thead><tbody>
