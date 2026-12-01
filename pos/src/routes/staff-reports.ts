@@ -140,9 +140,13 @@ staffReportRoutes.get('/serve/reports/restaurant', async (c) => {
   const { db, b, bid, day, today, start } = await ctx(c);
   const [s, y, ins, bills, open] = await Promise.all([
     salesData(db, bid, day, day), salesData(db, bid, addDays(day, -1), addDays(day, -1)), insightsData(db, b, bid, day, day),
-    all<{ billNo: string; place: string; netPaise: number; totalPaise: number; pays: string | null }>(db, `SELECT b.bill_no AS billNo, o.place,
+    all<{ billNo: string; place: string; netPaise: number; totalPaise: number; pays: string | null; toName: string | null }>(db, `SELECT b.bill_no AS billNo, o.place,
         b.taxable_paise + b.nongst_paise AS netPaise, b.total_paise AS totalPaise,
-        (SELECT group_concat(p.id || ':' || p.mode || ':' || p.amount_paise) FROM payments p WHERE p.settlement_id = b.settlement_id) AS pays
+        (SELECT group_concat(p.id || ':' || p.mode || ':' || p.amount_paise) FROM payments p WHERE p.settlement_id = b.settlement_id) AS pays,
+        -- Who a bill was put on (room guest or credit account), for the Credit and Room bill lists (owner, 1 Dec 2026).
+        (SELECT group_concat(DISTINCT CASE WHEN p.mode = 'room' AND st.room IS NOT NULL THEN st.room || ' · ' || coalesce(st.guest_name, d.name) ELSE d.name END)
+          FROM payments p JOIN debtor_entries e ON e.payment_id = p.id AND e.kind = 'charge' JOIN debtor_accounts d ON d.id = e.account_id
+          LEFT JOIN stays st ON st.id = d.stay_id WHERE p.settlement_id = b.settlement_id AND p.mode IN ('room', 'credit')) AS toName
       FROM bills b JOIN orders o ON o.id = b.order_id WHERE b.business_id = ? AND b.shift_day = ? AND b.status <> 'void'
         AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.settlement_id = b.settlement_id AND p.mode = 'comp') ORDER BY b.bill_no`, bid, day),
     // Tables open now with food or drink sent (as the Daily check counts them).

@@ -7708,7 +7708,7 @@ const rpOcc = (day, r, b, u, av, label) => html`<div class="rp-oc"><div><b>${lab
 
 // ----- 3. Restaurant sales
 const RP_SEC = [['bar', 'Bar', 'tab'], ['bev', 'Beverages', 'pri'], ['smoke', 'Cigarettes and hookah', 'quiet'], ['kitchen', 'Kitchen', 'warn'], ['other', 'Other', 'stay']];
-const RP_MODE = { upi: ['UPI', 'pri'], cash: ['Cash', 'go'], card: ['Card', 'stay'], room: ['Room bill · not paid yet', 'warn'], credit: ['Credit · not paid yet', 'warn'], advance: ['From advance', 'quiet'] };
+const RP_MODE = { upi: ['UPI', 'pri'], cash: ['Cash', 'go'], card: ['Card', 'stay'], room: ['Posted to room', 'warn'], credit: ['Credit', 'warn'], advance: ['From advance', 'quiet'] };
 function rpRestaurant(d, sv, today) {
   const P = d.paid;
   const net = P.netAfterCreditNotesPaise;
@@ -7719,7 +7719,7 @@ function rpRestaurant(d, sv, today) {
       const m = sv.sub.startsWith('m:') ? sv.sub.slice(2) : null;
       const xs = [...billsOf(m)].sort((a, z) => z.netPaise - a.netPaise);
       return html`<div class="rp-card">${rpTot('Net sales', rpPl(xs.length, 'bill'), rr(rpSum(xs, (b) => b.netPaise)))}
-        ${xs.map((b) => rpLst(html`<b>${b.place}</b> · bill ${b.billNo}<div class="rp-chips">${(b.pays ?? '').split(',').filter(Boolean).map((x) => { const [mm, p] = x.split(':'); return html`<span class="rp-chip">${RP_MODE[mm]?.[0] ?? mm} ${rr(+p)}</span>`; })}</div>`, '', rr(b.netPaise)))}</div><p class="rp-small">Read only.</p>`;
+        ${xs.map((b) => rpLst(html`${(m === 'credit' || m === 'room') && b.toName ? html`<b>${b.toName}</b><div class="rp-small">${b.place} · bill ${b.billNo}</div>` : html`<b>${b.place}</b> · bill ${b.billNo}`}<div class="rp-chips">${(b.pays ?? '').split(',').filter(Boolean).map((x) => { const [mm, p] = x.split(':'); return html`<span class="rp-chip">${RP_MODE[mm]?.[0] ?? mm} ${rr(+p)}</span>`; })}</div>`, '', rr(b.netPaise)))}</div><p class="rp-small">Read only.</p>`;
     }
     if (sv.sub === 'open') {
       const xs = [...d.open].sort((a, z) => z.sentPaise - a.sentPaise);
@@ -7748,7 +7748,7 @@ function rpRestaurant(d, sv, today) {
     <p class="rp-small">At menu prices, before GST. Sections come from the menu categories; hookah counts with cigarettes.</p></div>
   <div class="rp-card"><div class="rp-h">Payment mode</div>${rpMeter(modes.map((m) => ({ v: m.paise, col: RP_MODE[m.mode]?.[1] ?? 'quiet' })), modeTot)}
     ${modes.map((m) => rpRow({ k: `m:${m.mode}`, col: RP_MODE[m.mode]?.[1] ?? 'quiet', lbl: RP_MODE[m.mode]?.[0] ?? m.mode, sub: rpPl(m.n, 'bill'), amt: rr(m.paise), pct: modeTot ? `${Math.round((m.paise * 100) / modeTot)}%` : '', cls: m.mode === 'room' || m.mode === 'credit' ? 'warn' : '' }))}
-    <p class="rp-small">Food put on a room or on credit and paid ${today ? 'today' : 'that day'} is in Cash, UPI or Card, by how it was paid (a room bill pays its rent first). Only what is still unpaid shows as Room bill or Credit.</p></div>
+    <p class="rp-small">Food put on a room or on credit and paid ${today ? 'today' : 'that day'} is in Cash, UPI or Card, by how it was paid (a room bill pays its rent first). Only what is still unpaid shows as Posted to room or Credit; tap either for the room and guest, or the credit account.</p></div>
   <div class="rp-card">${rpRow({ k: 'open', col: 'warn', lbl: 'Open tables now', sub: `${rpPl(d.open.length, 'table')} · not billed yet`, amt: rr(rpSum(d.open, (o) => o.sentPaise)), cls: d.open.length ? 'warn' : '' })}</div>
   <div class="rp-card"><div class="rp-h">Top items</div>${d.items.slice(0, 5).map((i) => rpKv(i.name, `${i.qty} · ${rr(i.amountPaise)}`))}
     ${rpRow({ k: 'items', col: 'quiet', lbl: 'All items', sub: rpPl(d.items.length, 'item') })}</div>

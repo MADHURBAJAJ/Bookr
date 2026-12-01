@@ -221,6 +221,10 @@ describe('Restaurant sales: food put on a room or on credit', () => {
     expect(mode('cash')).toBe(f3.bill.totalPaise);
     expect(mode('credit')).toBe(0);
     expect(r.bills.find((x: any) => x.billNo === f1.bill.billNo).pays).toBe(`upi:10000,room:${f1.bill.totalPaise - 10_000}`);
+    // Who each bill was put on, for the Credit and Room bill lists.
+    expect(r.bills.find((x: any) => x.billNo === f3.bill.billNo).toName).toBe('Sample Travels');
+    expect(r.bills.find((x: any) => x.billNo === f2.bill.billNo).toName).toBe('202 · Sample Unpaid Guest');
+    expect(r.bills.find((x: any) => x.billNo === f1.bill.billNo).toName).toBe('201 · Sample Room Guest');
     // The PC's Sales still shows how each bill was settled (room, credit); only the phone splits them.
     const pc = await ok(owner.get(`${B}/reports/sales?from=${r.day}&to=${r.day}`));
     expect(pc.byMode.map((m: any) => m.mode).sort()).toEqual(['credit', 'room']);
