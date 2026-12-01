@@ -1355,6 +1355,8 @@ tr.rr-on td { background: var(--pri-tint); }
 .pf-it { display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; font-size: 14px; cursor: pointer; }
 .pf-it:has(input:checked) { border-color: var(--pri); background: var(--pri-tint); }
 .pf-it input { width: 20px; height: 20px; accent-color: var(--pri); flex: none; }
+.pf-it.off { opacity: .45; cursor: not-allowed; }
+.pf-card { display: inline-block; font: 700 10.5px/1 var(--font); letter-spacing: .04em; color: var(--stay); background: var(--stay-tint); border: 1px solid var(--stay-line); border-radius: 999px; padding: 2px 6px; vertical-align: 1px; }
 .pf-it.grey { opacity: .6; cursor: default; }
 .pf-it .grow, .pf-row .grow { flex: 1; min-width: 0; }
 .pf .m { font-size: 12.5px; color: var(--quiet); } .pf .m.warn { color: var(--warn); font-weight: 600; }

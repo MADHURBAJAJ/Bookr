@@ -12,7 +12,8 @@ import type { AppEnv } from '../types';
 
 export const staffProofRoutes = new Hono<AppEnv>();
 const MAX_UPLOAD = 10 * 1024 * 1024;
-const REASONS = ['tip', 'other_receipt', 'discount', 'part_cash', 'wrong'];
+// other_slip (1 Dec 2026, card slips): the rest of the bill is on another card slip.
+const REASONS = ['tip', 'other_receipt', 'discount', 'part_cash', 'other_slip', 'wrong'];
 
 type Job = 'desk' | 'booking';
 type Who = Server & { phone: string | null; job: Job; jobs: Job[] };
@@ -67,14 +68,18 @@ staffProofRoutes.get('/serve/proof/search', async (c) => {
   return c.json(await relay(await fetch(b.url, { headers: b.headers })));
 });
 
-/** One screenshot for the ticked items: b:<billId>, r:<paymentId> (desk) or a:<advanceId> (booking team). */
+/**
+ * One screenshot for the ticked items: b:<billId>, r:<paymentId> for UPI, cb:<billId>, cr:<paymentId> for a card slip
+ * (1 Dec 2026; Bookr sends each item's key), or a:<advanceId> (booking team). UPI and card never go on one photo.
+ */
 staffProofRoutes.post('/serve/proof/uploads', async (c) => {
   const items = (c.req.query('items') ?? '').split(',').map((x) => x.trim()).filter(Boolean);
   if (!items.length || items.length > 40) fail(400, 'Tick what this payment covers.');
   // An advance is proved from Booking advances; bills and receipts from Payment proof.
   const w = await who(c, items.some((x) => x.startsWith('a:')) ? 'booking' : 'desk');
-  const ok = w.job === 'booking' ? items.length === 1 && /^a:[\w-]{8,64}$/.test(items[0]) : items.every((x) => /^[br]:[\w-]{8,64}$/.test(x));
+  const ok = w.job === 'booking' ? items.length === 1 && /^a:[\w-]{8,64}$/.test(items[0]) : items.every((x) => /^c?[br]:[\w-]{8,64}$/.test(x));
   if (!ok) fail(400, 'Only listed items can be ticked.');
+  if (w.job === 'desk' && new Set(items.map((x) => x.startsWith('c'))).size > 1) fail(400, 'Tick UPI and card apart.');
   const how = c.req.query('how') === 'camera' ? 'camera' : 'upload';
   const type = (c.req.header('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
   if (!['image/jpeg', 'image/png', 'application/pdf'].includes(type)) fail(400, 'Send a photo (JPEG or PNG) or a PDF.');

@@ -156,5 +156,11 @@ describe('booking team advances', () => {
     expect((await both.get('/serve/proof?job=desk')).json).toMatchObject({ job: 'desk' });
     expect((await both.get('/serve/proof?job=booking')).json).toMatchObject({ job: 'booking' });
     expect((await desk.get('/serve/proof?job=booking')).status).toBe(403);
+    // Card slips (1 Dec 2026): cb:/cr: keys are accepted, but never with UPI items on one photo.
+    const jpg = { 'Content-Type': 'image/jpeg' };
+    const mixed = await desk.call('POST', '/serve/proof/uploads?items=b:12345678-aaaa,cb:12345678-bbbb&how=upload', 'x', jpg);
+    expect(mixed.status).toBe(400); expect(mixed.json.error).toBe('Tick UPI and card apart.');
+    expect((await desk.call('POST', '/serve/proof/uploads?items=cb:12345678-aaaa,cr:12345678-bbbb&how=upload', 'x', jpg)).status).toBe(409);   // Bookr not ready
+    expect((await desk.call('POST', '/serve/proof/uploads?items=xb:12345678-aaaa&how=upload', 'x', jpg)).status).toBe(400);
   });
 });
