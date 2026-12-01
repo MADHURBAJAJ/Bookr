@@ -8,6 +8,7 @@ import { MAX_UPLOAD_BYTES, serveStored, sniffImage } from '../files';
 import { now, stmt } from '../db';
 import { shiftDayOf } from '../time';
 import { addUpload, advancesView, confirmedAdvances, deskView, giveReason, parseItems, ProofError, runProofQueue, search, type Adder } from '../proof';
+import { addMessage, messagePhoto, NOTE_MAX, readThread, setStaffNote, staffReader, userReader, type Reader, type ThreadKind } from '../proofThreads';
 
 /**
  * Payment proof (30 Nov 2026; see src/proof.ts). The screens are in the XOXO Staff app; the POS server calls the
@@ -21,11 +22,19 @@ import { addUpload, advancesView, confirmedAdvances, deskView, giveReason, parse
  * - POST /pos/staff-proof/uploads?items=b:<billId>,r:<paymentId>,a:<advanceId>&how=camera|upload   raw JPEG/PNG/PDF body
  *   Card (1 Dec 2026): items carry mode (upi|card) and key; card parts tick as cb:<billId> / cr:<paymentId>. One photo is all UPI or all card.
  * - GET  /pos/staff-proof/uploads/:uploadId/file
- * - POST /pos/staff-proof/uploads/:uploadId/reason  { reason: tip|other_receipt|discount|part_cash|wrong }
+ * - POST /pos/staff-proof/uploads/:uploadId/reason  { reason: tip|other_receipt|discount|part_cash|other_slip|wrong, remark? (≤200) }
+ * Notes and threads (1 Dec 2026, POS side fc8084e). The list has threads: true; each upload carries staffNote, remark,
+ * threadCount and unread (messages from Bookr this staffPhone has not seen); each advance staffNote, threadCount, unread.
+ * - POST /pos/staff-proof/uploads/:uploadId/note    { note } (≤200; replaces it, empty clears)
+ * - GET  /pos/staff-proof/(uploads/:uploadId|advances/:advanceId)/thread   { messages: [{ id, from: staff|bookr, by, at, text?, photo }] }
+ *   (reading marks it read for this staffPhone)
+ * - POST the same …/thread   JSON { text }, or a raw JPEG/PNG body (≤10 MB) with ?text=
+ * - GET  …/thread/:messageId/photo
  * - GET  /pos/advances/confirmed              { confirmed: [{ advanceId, amountPaise, mode, payee, utr, confirmedAt }] }
  * Bookr (signed in, proof.review):
  * - GET  /businesses/:id/proof, /proof/search?q=, POST /proof/uploads?items=…, GET /proof/uploads/:uploadId/file,
- *   POST /proof/uploads/:uploadId/reason, POST /proof/uploads/:uploadId/close { note? }
+ *   POST /proof/uploads/:uploadId/reason, POST /proof/uploads/:uploadId/close { note? },
+ *   and the same threads under /businesses/:id/proof/(uploads/:uploadId|advances/:advanceId)/thread (unread: staff replies).
  */
 export const proofRoutes = new Hono<AppEnv>();
 
@@ -68,9 +77,10 @@ async function posStaff(c: Context<AppEnv>) {
 const needStaff = (s: { staff: string }) => { if (!s.staff) fail(400, 'staff is missing.'); };
 
 proofRoutes.get('/pos/staff-proof', async (c) => {
-  const { bid } = await posStaff(c);
+  const s = await posStaff(c);
   const db = c.env.DB;
-  return c.json({ ...(await deskView(db, bid, shiftDayOf(now()), false)), advances: await advancesView(db, bid) });
+  const reader = staffReader(s.staff, s.staffPhone);
+  return c.json({ threads: true, ...(await deskView(db, s.bid, shiftDayOf(now()), false, reader)), advances: await advancesView(db, s.bid, reader) });
 });
 
 proofRoutes.get('/pos/staff-proof/search', async (c) => {
@@ -101,9 +111,72 @@ proofRoutes.post('/pos/staff-proof/uploads/:uploadId/reason', async (c) => {
   if (!isUuid(id)) fail(404, 'Screenshot not found.');
   const data = await body(c);
   const r = await act(() => giveReason(c.env.DB, s.bid, id, String(data.reason ?? ''), { userId: null, name: `Staff app · ${s.staff}` },
-    text(data, 'note', 'Note', { optional: true, max: 300 })));
+    text(data, 'note', 'Note', { optional: true, max: 300 }), text(data, 'remark', 'Remark', { optional: true, max: NOTE_MAX })));
   return c.json({ ok: true, ...r });
 });
+
+proofRoutes.post('/pos/staff-proof/uploads/:uploadId/note', async (c) => {
+  const s = await posStaff(c);
+  needStaff(s);
+  const id = c.req.param('uploadId');
+  if (!isUuid(id)) fail(404, 'Screenshot not found.');
+  const data = await body(c);
+  if (typeof data.note !== 'string') fail(400, 'note is missing.');
+  return c.json({ ok: true, ...(await act(() => setStaffNote(c.env.DB, s.bid, id, data.note as string, s.staff))) });
+});
+
+// ---------- threads: one screenshot (uploads/:id) or one booking advance (advances/:id)
+
+const THREADS: [string, ThreadKind, string][] = [['uploads', 'upload', 'uploadId'], ['advances', 'advance', 'advanceId']];
+/** The thread's target from the path; an advance id is the POS's own, so only its length is checked. */
+function target(c: Context<AppEnv>, param: string, kind: ThreadKind) {
+  const id = c.req.param(param) ?? '';
+  if (kind === 'upload' ? !isUuid(id) : !id || id.length > 100) fail(404, kind === 'upload' ? 'Screenshot not found.' : 'Booking advance not found.');
+  return id;
+}
+/** A message: JSON { text }, or a raw JPEG/PNG body with ?text=. */
+async function messageBody(c: Context<AppEnv>) {
+  if ((c.req.header('Content-Type') ?? '').includes('application/json')) {
+    const data = await body(c);
+    return { words: typeof data.text === 'string' ? data.text : null, photo: null };
+  }
+  const bytes = new Uint8Array(await c.req.arrayBuffer());
+  if (!bytes.length) return { words: c.req.query('text') ?? null, photo: null };
+  if (bytes.length > MAX_UPLOAD_BYTES) fail(400, 'The photo is larger than 10 MB.');
+  const type = sniffImage(bytes);
+  if (type !== 'image/jpeg' && type !== 'image/png') fail(400, 'Only a photo (JPG or PNG) can be added.');
+  return { words: c.req.query('text') ?? null, photo: { bytes, type } };
+}
+async function postMessage(c: Context<AppEnv>, bid: string, kind: ThreadKind, id: string, by: Parameters<typeof addMessage>[4]) {
+  const { words, photo } = await messageBody(c);
+  return c.json(await act(() => addMessage(c.env, bid, kind, id, by, words, photo)), 201);
+}
+
+for (const [path, kind, param] of THREADS) {
+  proofRoutes.get(`/pos/staff-proof/${path}/:${param}/thread`, async (c) => {
+    const s = await posStaff(c);
+    needStaff(s);
+    return c.json(await act(() => readThread(c.env.DB, s.bid, kind, target(c, param, kind), staffReader(s.staff, s.staffPhone))));
+  });
+  proofRoutes.post(`/pos/staff-proof/${path}/:${param}/thread`, async (c) => {
+    const s = await posStaff(c);
+    needStaff(s);
+    return postMessage(c, s.bid, kind, target(c, param, kind),
+      { side: 'staff', name: s.staff, phone: s.staffPhone, userId: null, reader: staffReader(s.staff, s.staffPhone) });
+  });
+  proofRoutes.get(`/pos/staff-proof/${path}/:${param}/thread/:messageId/photo`, async (c) => {
+    const { bid } = await posStaff(c);
+    return serveStored(c, await act(() => messagePhoto(c.env.DB, bid, kind, target(c, param, kind), c.req.param('messageId') ?? '')));
+  });
+  proofRoutes.get(`/businesses/:businessId/proof/${path}/:${param}/thread`, requireRole('proof.review'), async (c) =>
+    c.json(await act(() => readThread(c.env.DB, c.get('businessId'), kind, target(c, param, kind), userReader(c.get('user').id)))));
+  proofRoutes.post(`/businesses/:businessId/proof/${path}/:${param}/thread`, requireRole('proof.review'), async (c) => {
+    const u = c.get('user');
+    return postMessage(c, c.get('businessId'), kind, target(c, param, kind), { side: 'bookr', name: u.name, phone: null, userId: u.id, reader: userReader(u.id) as Reader });
+  });
+  proofRoutes.get(`/businesses/:businessId/proof/${path}/:${param}/thread/:messageId/photo`, requireRole('proof.review'), async (c) =>
+    serveStored(c, await act(() => messagePhoto(c.env.DB, c.get('businessId'), kind, target(c, param, kind), c.req.param('messageId') ?? ''))));
+}
 
 proofRoutes.get('/pos/advances/confirmed', async (c) => {
   const { bid } = await posStaff(c);
@@ -115,7 +188,8 @@ proofRoutes.get('/pos/advances/confirmed', async (c) => {
 proofRoutes.get('/businesses/:businessId/proof', requireRole('proof.review'), async (c) => {
   const db = c.env.DB;
   const bid = c.get('businessId');
-  return c.json({ ...(await deskView(db, bid, shiftDayOf(now()), true)), advances: await advancesView(db, bid) });
+  const reader = userReader(c.get('user').id);
+  return c.json({ threads: true, ...(await deskView(db, bid, shiftDayOf(now()), true, reader)), advances: await advancesView(db, bid, reader) });
 });
 
 proofRoutes.get('/businesses/:businessId/proof/search', requireRole('proof.review'), async (c) => {
@@ -137,7 +211,7 @@ proofRoutes.post('/businesses/:businessId/proof/uploads/:uploadId/reason', requi
   if (!isUuid(id)) fail(404, 'Screenshot not found.');
   const data = await body(c);
   const r = await act(() => giveReason(c.env.DB, c.get('businessId'), id, String(data.reason ?? ''), { userId: c.get('user').id, name: c.get('user').name },
-    text(data, 'note', 'Note', { optional: true, max: 300 })));
+    text(data, 'note', 'Note', { optional: true, max: 300 }), text(data, 'remark', 'Remark', { optional: true, max: NOTE_MAX })));
   return c.json({ ok: true, ...r });
 });
 

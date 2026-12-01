@@ -10816,7 +10816,8 @@ const pcOpen = new Set();
 // receipts still without proof, latest first; search (name, phone, room, bill or receipt no.) turns the list guest-wise
 // and also finds the last 7 days. Tick what one payment covers, the total shows, then Camera or Upload. Bookr reads it in
 // the background: the same or within ₹50 is done; more asks why. Credit and room bills are shown grey, never ticked.
-const proofState = { tab: 'waiting', q: '', ticks: new Map(), timer: null };
+// threads (1 Dec 2026): 'upload:<id>' / 'advance:<id>' → the open thread's messages.
+const proofState = { tab: 'waiting', q: '', ticks: new Map(), timer: null, threads: new Map() };
 const PROOF_REASONS = {
   more: [['tip', 'Tip'], ['other_receipt', 'Also pays something else'], ['wrong', 'Wrong screenshot']],
   less: [['part_cash', 'Rest in cash'], ['discount', 'Discount'], ['other_slip', 'Rest on another slip'], ['wrong', 'Wrong screenshot']],
@@ -10848,9 +10849,25 @@ async function proofView(biz) {
   };
   const items = (u) => u.items.map((i) => `${i.no ?? 'Receipt'}${i.label ? ` ${i.label}` : ''} ${R(i.amountPaise)}`).join(' + ');
   const photo = (u) => html`<a class="btn plain wa-b" href="/api${base}/uploads/${u.id}/file" target="_blank" rel="noopener">See screenshot</a>`;
-  const upTile = (u, body) => html`<div class="pc-t" data-pfu="${u.id}"><div class="r1">${body.chips}<span class="sp">${photo(u)}</span></div>
+  // Notes and threads (1 Dec 2026): the staff note, the remark given with a reason, and a thread with staff.
+  const tpath = (kind, id) => `${base}/${kind === 'upload' ? 'uploads' : 'advances'}/${encodeURIComponent(id)}/thread`;
+  const threadBtn = (kind, id, x) => html`<button type="button" class="btn plain wa-b" data-pfth="${kind}:${id}" aria-expanded="${st.threads.has(`${kind}:${id}`)}">💬 ${x.threadCount ? x.threadCount : 'Message'}</button>${x.unread ? html`<span class="chip bad">${x.unread} new</span>` : ''}`;
+  const threadPanel = (kind, id) => {
+    const k = `${kind}:${id}`;
+    if (!st.threads.has(k)) return '';
+    const msgs = st.threads.get(k);
+    return html`<div class="pf-th" data-pfthbox="${k}">
+      ${msgs.length ? msgs.map((m) => html`<div class="pf-m ${m.from === 'bookr' ? 'me' : ''}"><div class="tiny">${m.from === 'staff' ? `${m.by} (Staff app)` : m.by} · ${timeOf(m.at)}</div>
+        ${m.text ? html`<div>${m.text}</div>` : ''}${m.photo ? html`<a class="tiny" href="/api${tpath(kind, id)}/${m.id}/photo" target="_blank" rel="noopener">See photo</a>` : ''}</div>`)
+        : html`<div class="tiny">No messages yet.</div>`}
+      <textarea rows="2" maxlength="1000" placeholder="Write to staff" data-pfthtext="${k}" id="pfth-${k.replace(/[^a-z0-9]/gi, '')}"></textarea>
+      <div class="more"><label class="btn plain wa-b">📎 Photo<input type="file" accept="image/jpeg,image/png" hidden data-pfthfile="${k}"></label><span class="tiny" data-pfthname="${k}"></span>
+        <button type="button" class="btn wa-b" data-pfthsend="${k}">Send</button></div><div class="form-msg"></div></div>`;
+  };
+  const noteLines = (u) => html`${u.staffNote ? html`<div class="r2">Staff note: “${u.staffNote}”</div>` : ''}${u.remark ? html`<div class="r2">Remark: “${u.remark}”</div>` : ''}`;
+  const upTile = (u, body) => html`<div class="pc-t" data-pfu="${u.id}"><div class="r1">${body.chips}<span class="sp">${threadBtn('upload', u.id, u)}${photo(u)}</span></div>
     <div class="r2">${u.mode === 'card' ? `Card slip${u.cardLast4 ? ` ••${u.cardLast4}` : ''}${u.cardApproval ? ` · appr ${u.cardApproval}` : ''} · ` : ''}${items(u)} · ticked ${R(u.tickedPaise)}${u.amountPaise != null ? ` · read ${R(u.amountPaise)}` : ''} · ${u.by ?? ''} ${timeOf(u.at)}</div>
-    ${u.note ? html`<div class="r2">${u.note}</div>` : ''}${body.more ?? ''}<div class="form-msg"></div></div>`;
+    ${u.note ? html`<div class="r2">${u.note}</div>` : ''}${noteLines(u)}${body.more ?? ''}${threadPanel('upload', u.id)}<div class="form-msg"></div></div>`;
   const needTile = (u) => {
     const dir = u.diffPaise == null ? 'none' : u.diffPaise > 0 ? 'more' : 'less';
     const chip = u.status === 'explained' ? html`<span class="chip info">${PROOF_REASON_LABEL[u.reason] ?? u.reason}</span>`
@@ -10864,6 +10881,8 @@ async function proofView(biz) {
       : u.status === 'closed' ? html`<span class="chip ok">Closed${u.closedBy ? ` · ${u.closedBy}` : ''}</span>`
         : html`<span class="chip info">${PROOF_REASON_LABEL[u.reason] ?? 'Explained'}</span>`);
   const tabs = [['waiting', 'Waiting', d.waiting.length + d.reading.length], ['needs', 'Needs you', d.needs.length], ['done', 'Done', d.done.length]];
+  const unreadOf = (list) => list.reduce((n, x) => n + (x.unread ?? 0), 0);
+  const unread = { waiting: unreadOf(d.reading) + unreadOf(d.advances ?? []), needs: unreadOf(d.needs), done: unreadOf(d.done) };
   let body;
   if (found) {
     body = found.groups.length ? found.groups.map((g) => html`<div class="pc-h">${g.name}${g.phone ? html` <span class="tiny">${g.phone}</span>` : ''}</div>
@@ -10875,8 +10894,9 @@ async function proofView(biz) {
     body = html`${d.waiting.length ? d.waiting.map(itemRow) : html`<div class="tiny" style="padding:12px 0">Nothing waiting this shift.</div>`}
       ${d.reading.length ? html`<div class="pc-h">Reading <span class="chip">${d.reading.length}</span></div>${d.reading.map((u) => upTile(u, { chips: html`<span class="chip mute">Reading…</span>` }))}` : ''}
       ${d.advances?.length ? html`<div class="pc-h">Booking advances (Staff app) <span class="chip">${d.advances.length}</span></div>${d.advances.map((a) => html`<div class="pc-t">
-        <div class="r1"><span class="mono">${a.bookingNo}</span><span class="chip ${a.status === 'confirmed' ? 'ok' : a.status === 'waiting' || a.status === 'reading' ? 'mute' : 'wait'}">${{ waiting: 'Waiting', reading: 'Reading…', pending: 'Djubo to correct', needs: 'Check', confirmed: `Confirmed · ${a.mode === 'bank' ? 'bank' : 'UPI'}` }[a.status]}</span><span class="sp"><strong>${R(a.amountPaise)}</strong></span></div>
-        <div class="r2">${[a.guestName, a.stayFrom && a.stayTo ? `stay ${a.stayFrom} to ${a.stayTo}` : '', a.note].filter(Boolean).join(' · ')}</div></div>`)}` : ''}`;
+        <div class="r1"><span class="mono">${a.bookingNo}</span><span class="chip ${a.status === 'confirmed' ? 'ok' : a.status === 'waiting' || a.status === 'reading' ? 'mute' : 'wait'}">${{ waiting: 'Waiting', reading: 'Reading…', pending: 'Djubo to correct', needs: 'Check', confirmed: `Confirmed · ${a.mode === 'bank' ? 'bank' : 'UPI'}` }[a.status]}</span><span class="sp">${threadBtn('advance', a.id, a)}<strong>${R(a.amountPaise)}</strong></span></div>
+        <div class="r2">${[a.guestName, a.stayFrom && a.stayTo ? `stay ${a.stayFrom} to ${a.stayTo}` : '', a.note].filter(Boolean).join(' · ')}</div>
+        ${a.staffNote ? html`<div class="r2">Staff note: “${a.staffNote}”</div>` : ''}${threadPanel('advance', a.id)}</div>`)}` : ''}`;
   } else if (st.tab === 'needs') {
     body = d.needs.length ? d.needs.map(needTile) : html`<div class="tiny" style="padding:12px 0">Nothing needs you.</div>`;
   } else {
@@ -10885,7 +10905,7 @@ async function proofView(biz) {
   render(shell(biz, 'proof', 'Payment proof', `${dayLabel(d.shiftDay)} shift. Tick what one payment is for, then add its UPI screenshot or card slip. Cash needs no proof.`, html`
     <section class="card pf-top" style="gap:8px">
       <input type="search" id="pfq" placeholder="Name, phone, room, bill or receipt no." value="${st.q}" autocomplete="off">
-      ${found ? '' : html`<div class="seg" role="tablist">${tabs.map(([k, t, n]) => html`<button type="button" role="tab" class="${st.tab === k ? 'on' : ''}" data-pftab="${k}">${t}${n ? ` ${n}` : ''}</button>`)}</div>`}
+      ${found ? '' : html`<div class="seg" role="tablist">${tabs.map(([k, t, n]) => html`<button type="button" role="tab" class="${st.tab === k ? 'on' : ''}" data-pftab="${k}">${t}${n ? ` ${n}` : ''}${unread[k] ? html` <span class="chip bad">💬 ${unread[k]}</span>` : ''}</button>`)}</div>`}
     </section>
     <div id="pfmsg"></div>
     ${body}
@@ -10934,8 +10954,37 @@ async function proofView(biz) {
     try { await api('POST', `${base}/uploads/${b.dataset.pfclose}/close`, note ? { note } : {}); again(); }
     catch (err) { showError(b.closest('.pc-t').querySelector('.form-msg'), err); }
   }));
+  const loadThread = async (k) => {
+    const [kind, ...rest] = k.split(':');
+    st.threads.set(k, (await api('GET', tpath(kind, rest.join(':')))).messages);
+  };
+  app.querySelectorAll('[data-pfth]').forEach((b) => b.addEventListener('click', async () => {
+    const k = b.dataset.pfth;
+    if (st.threads.has(k)) { st.threads.delete(k); again(); return; }
+    try { await loadThread(k); again(); } catch (err) { showError(b.closest('.pc-t').querySelector('.form-msg') ?? document.getElementById('pfmsg'), err); }
+  }));
+  app.querySelectorAll('[data-pfthfile]').forEach((inp) => inp.addEventListener('change', () => {
+    const n = app.querySelector(`[data-pfthname="${CSS.escape(inp.dataset.pfthfile)}"]`);
+    if (n) n.textContent = inp.files?.[0]?.name ?? '';
+  }));
+  app.querySelectorAll('[data-pfthsend]').forEach((b) => b.addEventListener('click', async () => {
+    const k = b.dataset.pfthsend;
+    const box = b.closest('[data-pfthbox]');
+    const words = box.querySelector('textarea').value.trim();
+    const f = box.querySelector('input[type=file]').files?.[0];
+    const [kind, ...rest] = k.split(':');
+    const path = tpath(kind, rest.join(':'));
+    if (!words && !f) return;
+    b.disabled = true;
+    try {
+      if (f) await apiUpload(`${path}${words ? `?text=${encodeURIComponent(words)}` : ''}`, await shrinkPhoto(f));
+      else await api('POST', path, { text: words });
+      await loadThread(k);
+      again();
+    } catch (err) { b.disabled = false; showError(box.querySelector('.form-msg'), err); }
+  }));
   // While a screenshot is being read, look again in a few seconds (only while this page is open and not being typed in).
-  if (d.reading.length && !st.ticks.size) st.timer = setTimeout(() => { if (document.activeElement !== q) again(); }, 6000);
+  if (d.reading.length && !st.ticks.size) st.timer = setTimeout(() => { if (document.activeElement !== q && !document.activeElement?.matches?.('[data-pfthtext]')) again(); }, 6000);
 }
 
 async function payChecksView(biz, dayArg) {

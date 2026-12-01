@@ -1023,3 +1023,9 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 
 /* Payment proof, 1 Dec 2026: once a card (or UPI) item is ticked, the other kind greys out. */
 .pf-i.off { opacity: .45; }
+
+/* Payment proof threads (1 Dec 2026) */
+.pf-th { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+.pf-m { padding: 6px 10px; border-radius: 8px; background: var(--line-soft); max-width: 85%; }
+.pf-m.me { justify-self: end; background: var(--ok-bg); }
+.pf-th textarea { width: 100%; box-sizing: border-box; font: inherit; }

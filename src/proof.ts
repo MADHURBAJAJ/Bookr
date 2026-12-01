@@ -26,6 +26,7 @@ import { all, newId, now, one, stmt, type DB } from './db';
 import { OcrError, readWithClaude, type PageImage } from './claude';
 import { WaReading, settle } from './waRead';
 import { addDays, istDay, istToMs, shiftDayOf } from './time';
+import { threadCounts, type Reader } from './proofThreads';
 
 export const ROUND_OFF_PAISE = 5000;
 export const SEARCH_DAYS = 7;
@@ -148,7 +149,7 @@ interface UploadRow {
   id: string; by_name: string | null; created_at: number; how: string; shift_day: string; ticked_paise: number; read_status: string;
   amount_paise: number | null; transfer: string | null; payee: string | null; utr: string | null; doc_at: number | null; read_note: string | null; status: string;
   diff_paise: number | null; reason: string | null; reason_at: number | null; closed_at: number | null; close_note: string | null; closed_by_name: string | null;
-  links: string | null; advance: number; mode: ProofMode; card_approval: string | null; card_last4: string | null;
+  links: string | null; advance: number; mode: ProofMode; card_approval: string | null; card_last4: string | null; staff_note: string | null; remark: string | null;
 }
 
 export type Upload = Awaited<ReturnType<typeof uploadsOf>>[number];
@@ -156,7 +157,7 @@ export type Upload = Awaited<ReturnType<typeof uploadsOf>>[number];
 export async function uploadsOf(db: DB, bid: string, where: string, ...args: unknown[]) {
   const rows = await all<UploadRow>(db, `SELECT u.id, coalesce(cu.name, u.staff_name) AS by_name, u.created_at, u.how, u.shift_day, u.ticked_paise, u.read_status,
       u.amount_paise, u.transfer, u.payee, u.utr, u.doc_at, u.read_note, u.status, u.diff_paise, u.reason, u.reason_at, u.closed_at, u.close_note, xu.name AS closed_by_name,
-      u.mode, u.card_approval, u.card_last4,
+      u.mode, u.card_approval, u.card_last4, u.staff_note, u.remark,
       EXISTS (SELECT 1 FROM proof_links a WHERE a.upload_id = u.id AND a.target_kind = 'advance') AS advance,
       (SELECT json_group_array(json_object('kind', k.target_kind, 'mode', k.mode, 'id', k.target_key, 'amountPaise', k.amount_paise,
           'no', CASE k.target_kind WHEN 'bill' THEN (SELECT b.bill_no FROM pos_bills b WHERE b.id = k.target_key)
@@ -172,15 +173,19 @@ export async function uploadsOf(db: DB, bid: string, where: string, ...args: unk
     // mode: card for a card slip; else how the money came (upi or bank).
     readStatus: r.read_status, amountPaise: r.amount_paise, mode: r.mode === 'card' ? 'card' : r.transfer, cardLast4: r.card_last4, cardApproval: r.card_approval, payee: r.payee, utr: r.utr, docAt: r.doc_at, note: r.read_note, status: r.status,
     diffPaise: r.diff_paise, reason: r.reason, reasonAt: r.reason_at, closedAt: r.closed_at, closeNote: r.close_note, closedBy: r.closed_by_name, advance: !!r.advance,
+    staffNote: r.staff_note, remark: r.remark,
     items: (JSON.parse(r.links ?? '[]') as { kind: string; mode: ProofMode; id: string; amountPaise: number; no: string | null; label: string | null }[]) }));
 }
 
 /** What staff see: this shift's open items and screenshots (booking advances are listed apart). */
-export async function deskView(db: DB, bid: string, shiftDay: string, reviewer: boolean) {
+export async function deskView(db: DB, bid: string, shiftDay: string, reviewer: boolean, reader?: Reader) {
   const waiting = await openItems(db, bid, [shiftDay]);
   // The Owner and Accountant also see what is still open from the last week.
-  const uploads = (await uploadsOf(db, bid, `(u.shift_day = ? OR (? AND u.shift_day >= ? AND u.status IN ('needs', 'explained')))`,
+  const listed = (await uploadsOf(db, bid, `(u.shift_day = ? OR (? AND u.shift_day >= ? AND u.status IN ('needs', 'explained')))`,
     shiftDay, reviewer ? 1 : 0, addDays(shiftDay, -(SEARCH_DAYS - 1)))).filter((u) => reviewer || !u.advance);
+  // Threads (1 Dec 2026): how many messages, and how many this reader has not seen.
+  const counts = reader ? await threadCounts(db, bid, 'upload', listed.map((u) => u.id), reader) : null;
+  const uploads = listed.map((u) => (counts ? { ...u, ...counts(u.id) } : u));
   return {
     shiftDay,
     waiting,
@@ -194,23 +199,26 @@ export const djuboNote = (readPaise: number) => `Correct the amount in Djubo to 
 const rupees = (p: number) => `₹${Math.trunc(p / 100).toLocaleString('en-IN')}${p % 100 ? `.${String(p % 100).padStart(2, '0')}` : ''}`;
 
 /** The booking team's list: each advance with where it stands. Confirmed ones stay a week after their receipt. */
-export async function advancesView(db: DB, bid: string) {
+export async function advancesView(db: DB, bid: string, reader?: Reader) {
   const t = now();
   const rows = await all<{ advance_id: string; booking_no: string; guest_name: string; guest_phone: string | null; room: string | null; stay_from: string | null;
     stay_to: string | null; amount_paise: number; entered_at: number; receipt_at: number | null; up_id: string | null; up_status: string | null; up_note: string | null;
-    up_transfer: string | null; up_amount: number | null }>(db,
+    up_transfer: string | null; up_amount: number | null; up_staff_note: string | null }>(db,
     `SELECT a.advance_id, a.booking_no, a.guest_name, a.guest_phone, a.room, a.stay_from, a.stay_to, a.amount_paise, a.entered_at, a.receipt_at,
-       u.id AS up_id, u.status AS up_status, u.read_note AS up_note, u.transfer AS up_transfer, u.amount_paise AS up_amount
+       u.id AS up_id, u.status AS up_status, u.read_note AS up_note, u.transfer AS up_transfer, u.amount_paise AS up_amount, u.staff_note AS up_staff_note
      FROM pos_booking_advances a
      LEFT JOIN proof_uploads u ON u.id = (SELECT k.upload_id FROM proof_links k JOIN proof_uploads x ON x.id = k.upload_id
        WHERE k.business_id = a.business_id AND k.target_kind = 'advance' AND k.target_key = a.advance_id AND x.status != 'removed' ORDER BY x.created_at DESC LIMIT 1)
      WHERE a.business_id = ? AND a.cancelled = 0 AND a.amount_paise > 0 AND (a.receipt_at IS NULL OR a.receipt_at >= ?)
      ORDER BY a.entered_at DESC LIMIT 200`, bid, t - SEARCH_DAYS * 86_400_000);
+  const counts = reader ? await threadCounts(db, bid, 'advance', rows.map((r) => r.advance_id), reader) : null;
   return rows.map((r) => {
     const status = !r.up_id ? 'waiting' : r.up_status === 'reading' ? 'reading' : r.up_status === 'pending' ? 'pending'
       : r.up_status === 'matched' || r.up_status === 'closed' ? 'confirmed' : 'needs';
     return { kind: 'advance' as const, id: r.advance_id, bookingNo: r.booking_no, guestName: r.guest_name, phone: r.guest_phone, room: r.room,
       stayFrom: r.stay_from, stayTo: r.stay_to, amountPaise: r.amount_paise, at: r.entered_at, status,
+      // The note staff wrote on the advance's latest screenshot (1 Dec 2026).
+      staffNote: r.up_staff_note, ...(counts ? counts(r.advance_id) : {}),
       ...(status === 'pending' || status === 'needs' ? { note: r.up_note, uploadId: r.up_id, readPaise: r.up_amount } : {}),
       ...(status === 'confirmed' ? { mode: r.up_transfer ?? 'upi' } : {}) };
   });
@@ -313,7 +321,8 @@ export const REASONS = {
 export type Reason = keyof typeof REASONS;
 
 /** Staff say why a screenshot differs. Wrong screenshot puts its ticks back in the list; a booking advance takes no other reason. */
-export async function giveReason(db: DB, bid: string, uploadId: string, reason: string, by: { userId: string | null; name: string }, note: string | null) {
+export async function giveReason(db: DB, bid: string, uploadId: string, reason: string, by: { userId: string | null; name: string }, note: string | null,
+  remark: string | null = null) {
   if (!(reason in REASONS)) throw new ProofError(400, 'Choose why.');
   const u = await one<{ status: string; advance: number }>(db, `SELECT status, EXISTS (SELECT 1 FROM proof_links k WHERE k.upload_id = u.id AND k.target_kind = 'advance') AS advance
     FROM proof_uploads u WHERE id = ? AND business_id = ?`, uploadId, bid);
@@ -323,10 +332,10 @@ export async function giveReason(db: DB, bid: string, uploadId: string, reason: 
   const status = reason === 'wrong' ? 'removed' : 'explained';
   const t = now();
   await db.batch([
-    stmt(db, `UPDATE proof_uploads SET status = ?, reason = ?, reason_by = ?, reason_at = ?, close_note = coalesce(?, close_note) WHERE id = ? AND status = ?`,
-      status, reason, by.name, t, note, uploadId, u.status),
+    stmt(db, `UPDATE proof_uploads SET status = ?, reason = ?, reason_by = ?, reason_at = ?, close_note = coalesce(?, close_note), remark = ? WHERE id = ? AND status = ?`,
+      status, reason, by.name, t, note, remark, uploadId, u.status),
     stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, 'proof.reason', 'proof_uploads', ?, ?, ?, ?)`,
-      bid, by.userId, uploadId, JSON.stringify({ status: u.status }), JSON.stringify({ status, reason, note, by: by.name }), t),
+      bid, by.userId, uploadId, JSON.stringify({ status: u.status }), JSON.stringify({ status, reason, note, remark, by: by.name }), t),
   ]);
   return { status };
 }
