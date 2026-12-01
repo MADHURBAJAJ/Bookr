@@ -27,7 +27,9 @@ const rs = (p: number) => `₹${(p / 100).toLocaleString('en-IN', { maximumFract
 const NAME: Record<ProofMode, [string, string]> = { upi: ['UPI', 'UPI screenshot'], card: ['Card', 'card slip'] };
 
 export async function appProofAnswer(db: DB, bid: string, day: string, bills: ProofBill[]) {
-  const keys = bills.map((b) => b.key);
+  // A receipt row's key is the POS settlement id, but the Staff app links a receipt by its payment ids (2 Dec 2026 fix).
+  const idsOf = (b: ProofBill) => (b.kind === 'receipt' ? [...new Set([b.key, ...b.tenders.map((t) => t.paymentId)])] : [b.key]);
+  const keys = [...new Set(bills.flatMap(idsOf))];
   // A booking advance's receipt: its proof is linked to the advance, not to the receipt.
   const advanceOf = new Map<string, string>();
   const links: Link[] = [];
@@ -48,9 +50,13 @@ export async function appProofAnswer(db: DB, bid: string, day: string, bills: Pr
        FROM proof_links l JOIN proof_uploads u ON u.id = l.upload_id
        WHERE l.business_id = ? AND u.status <> 'removed' AND l.target_key IN (${part.map(() => '?').join(',')}) ORDER BY u.created_at`, bid, ...part));
   }
-  const linksOf = (b: ProofBill, mode: ProofMode) => links.filter((l) => l.mode === mode && (b.kind === 'bill'
-    ? l.target_kind === 'bill' && l.target_key === b.key
-    : (l.target_kind === 'receipt' && l.target_key === b.key) || (l.target_kind === 'advance' && l.target_key === advanceOf.get(b.key))));
+  const linksOf = (b: ProofBill, mode: ProofMode) => {
+    const ids = idsOf(b);
+    const advances = new Set(ids.map((k) => advanceOf.get(k)).filter(Boolean));
+    return links.filter((l) => l.mode === mode && (b.kind === 'bill'
+      ? l.target_kind === 'bill' && l.target_key === b.key
+      : (l.target_kind === 'receipt' && ids.includes(l.target_key)) || (l.target_kind === 'advance' && advances.has(l.target_key))));
+  };
 
   const seenRound = new Set<string>();
   const round = { shortPaise: 0, overPaise: 0, count: 0 };

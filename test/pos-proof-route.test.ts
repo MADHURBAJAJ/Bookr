@@ -117,6 +117,19 @@ describe('POST /pos/proof (Staff app proof only, 1 Dec 2026)', () => {
     expect(r.json.rows.filter((x: any) => x.status === 'matched').map((x: any) => x.billNo)).toEqual(['C1000', 'C1059', 'C1119']);
   });
 
+  it('a receipt sent with its settlement id as key matches by its payment ids, as the Staff app links it (2 Dec 2026)', async () => {
+    await upload({ ticks: ['r:pay-r1'], ticked: 1900, status: 'matched' });
+    const msg = crypto.randomUUID();
+    await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at) VALUES (${msg}, ${bid}, 'receipt', '{}', 'stored', ${Date.now()})`;
+    await sql`INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise, payment_total_paise, paid_at, shift_day, advance_id)
+      VALUES ('lb', ${bid}, ${msg}, NULL, 'pay-adv2', 'receipt', 'upi', 200000, 200000, ${at(15, 0)}, '2026-11-24', 'adv-2')`;
+    await upload({ ticks: ['a:adv-2'], ticked: 2000, status: 'matched' });
+    const rec = (key: string, paymentId: string, rupees: number, no: string) => ({ ...receipt(paymentId, rupees, 'upi', at(14, 8)), key, receiptNo: no });
+    const r = await ask({ businessId: bid, shiftDay: '2026-11-24', bills: [rec('settle-1', 'pay-r1', 1900, 'RCPT/26-27/0107'), rec('settle-2', 'pay-r2', 1700, 'RCPT/26-27/0106'),
+      rec('settle-3', 'pay-adv2', 2000, 'RCPT/26-27/0108')] });
+    expect(r.json.rows.map((x: any) => [x.receiptNo, x.status])).toEqual([['RCPT/26-27/0107', 'matched'], ['RCPT/26-27/0106', 'missing'], ['RCPT/26-27/0108', 'matched']]);
+  });
+
   it('refuses a wrong key, another business and bad bills', async () => {
     expect((await ask({ businessId: bid, shiftDay: '2026-11-24', bills: [] }, 'wrong')).status).toBe(401);
     expect((await ask({ businessId: crypto.randomUUID(), shiftDay: '2026-11-24', bills: [] })).status).toBe(401);
