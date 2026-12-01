@@ -2,7 +2,7 @@ import { stmt, type DB } from './db';
 
 // SQL that renders an accounts row as the JSON kept in audit_log.
 const ACCOUNT_JSON = `json_object('id', id, 'name', name, 'kind', kind, 'accountNumber', account_number,
-  'openingBalancePaise', opening_balance_paise, 'openingDate', opening_date)`;
+  'openingBalancePaise', opening_balance_paise, 'openingDate', opening_date, 'branchId', branch_id)`;
 
 // Statements to put in the same batch as an account change. The "before" image is read inside the
 // batch, so it is exactly the row the change replaced.

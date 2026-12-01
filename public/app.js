@@ -757,12 +757,12 @@ async function dashboardView(biz) {
 }
 
 async function accountsView(biz, editId) {
-  const { accounts } = await api('GET', `/businesses/${biz.id}/accounts`);
+  const { accounts, branches = [] } = await api('GET', `/businesses/${biz.id}/accounts`);
   const canEdit = biz.actions.includes('accounts.edit');
   const editing = accounts.find((a) => a.id === editId);
-  const rows = accounts.map((a) => html`
+  const row1 = (a) => html`
     <tr>
-      <td><div style="font-weight:500">${a.name}</div>${a.accountNumber ? html`<div class="note mono">${a.accountNumber}</div>` : ''}
+      <td><div style="font-weight:500">${a.name}${a.branchCommon ? html` <span class="chip info">${a.branchName}</span>` : ''}</div>${a.accountNumber ? html`<div class="note mono">${a.accountNumber}</div>` : ''}
         ${a.kind === 'bank' ? html`<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;align-items:center" title="How this account appears on your other statements: a line naming one of these is shown as a transfer between your accounts">
           ${(a.identifiers ?? []).map((w) => html`<span class="chip" style="display:inline-flex;gap:4px;align-items:center">${w}${canEdit ? html`<button type="button" class="linkbtn tiny" data-idrm="${a.id}" data-w="${w}" aria-label="Remove ${w}">✕</button>` : ''}</span>`)}
           ${canEdit ? html`<button type="button" class="linkbtn tiny" data-idadd="${a.id}" data-name="${a.name}">+ How it appears on other statements</button>` : ''}</div>` : ''}</td>
@@ -770,8 +770,19 @@ async function accountsView(biz, editId) {
       <td class="mono">${a.openingDate}</td>
       <td class="amount">₹ ${money(a.openingBalancePaise)}</td>
       <td style="text-align:right">${canEdit ? html`<a class="btn plain" style="display:inline-flex;align-items:center" href="#/b/${biz.id}/accounts/${a.id}">Edit</a>` : ''}</td>
-    </tr>`);
-  const f = editing ? { ...editing, openingBalance: rupeesForInput(editing.openingBalancePaise) } : { name: '', kind: 'bank', accountNumber: '', openingBalance: '0.00', openingDate: biz.fyStart };
+    </tr>`;
+  // Bank accounts under their branch (approved 1 Dec 2026): each school, then the common branches, then any bank account
+  // with no branch yet, then cash. A business with no branches lists them as before.
+  const band = (label, sub = '') => html`<tr><td colspan="5" style="padding-top:14px;font-weight:600">${label}${sub ? html` <span class="tiny" style="font-weight:400">${sub}</span>` : ''}</td></tr>`;
+  const banks = accounts.filter((a) => a.kind === 'bank');
+  const none = (t) => html`<tr><td colspan="5" class="tiny">${t}</td></tr>`;
+  const commons = branches.filter((x) => x.common);
+  const rows = !branches.length ? accounts.map(row1) : html`
+    ${branches.filter((x) => !x.common).map((x) => { const of = banks.filter((a) => a.branchId === x.id); return html`${band(x.name)}${of.length ? of.map(row1) : none('No bank account')}`; })}
+    ${commons.length ? html`${band('Common', `· ${commons.map((x) => x.name).join(', ')}`)}${banks.some((a) => a.branchCommon) ? banks.filter((a) => a.branchCommon).map((a) => html`${row1(a)}`) : none('No bank account')}` : ''}
+    ${banks.some((a) => !a.branchId) ? html`${band('No branch yet', canEdit ? '· Edit to pick one' : '')}${banks.filter((a) => !a.branchId).map(row1)}` : ''}
+    ${accounts.some((a) => a.kind === 'cash') ? html`${band('Cash', biz.cashBooks ? '· cashier books are on Schools and cashiers' : '')}${accounts.filter((a) => a.kind === 'cash').map(row1)}` : ''}`;
+  const f = editing ? { ...editing, openingBalance: rupeesForInput(editing.openingBalancePaise) } : { name: '', kind: 'bank', accountNumber: '', openingBalance: '0.00', openingDate: biz.fyStart, branchId: '' };
   render(shell(biz, 'accounts', 'Accounts', canEdit ? 'Every account here is the business\'s own: money moved between them is a transfer. The opening date is the day its books start: earlier lines are not waiting.' : 'Only Owner and Accountant can change these.', html`
     <div class="row">
       <section class="card grow3">
@@ -791,6 +802,11 @@ async function accountsView(biz, editId) {
             <option value="cash" ${f.kind === 'cash' ? 'selected' : ''}>Cash</option></select></div>
           <div class="field"><label for="anum">Account number</label><input id="anum" name="accountNumber" value="${f.accountNumber ?? ''}" placeholder="optional"></div>
         </div>
+        ${branches.length ? html`<div class="field" data-abr ${f.kind === 'bank' ? '' : 'hidden'}><label for="abr">Branch</label><select id="abr" name="branchId">
+          ${branches.filter((x) => !x.common).map((x) => html`<option value="${x.id}" ${f.branchId === x.id ? 'selected' : ''}>${x.name}</option>`)}
+          ${branches.some((x) => x.common) ? html`<optgroup label="Common to the group">${branches.filter((x) => x.common).map((x) => html`<option value="${x.id}" ${f.branchId === x.id ? 'selected' : ''}>${x.name} (common)</option>`)}</optgroup>` : ''}
+          <option value="" ${f.branchId ? '' : 'selected'}>No branch</option></select>
+          <span class="tiny">Which school this bank account belongs to, or common to the group.</span></div>` : ''}
         <div class="form-row">
           <div class="field"><label for="ab">Opening balance (₹)</label><input id="ab" name="openingBalance" class="mono" inputmode="decimal" value="${f.openingBalance}" required></div>
           <div class="field"><label for="ad">Opening date</label><input id="ad" name="openingDate" type="date" value="${f.openingDate}" required
@@ -818,6 +834,7 @@ async function accountsView(biz, editId) {
     try { await saveIds(a.id, (a.identifiers ?? []).filter((w) => w !== x.dataset.w)); } catch (err) { alert(err.message); }
   }));
   const form = document.getElementById('acct');
+  form?.elements.kind.addEventListener('change', (e) => { const x = form.querySelector('[data-abr]'); if (x) x.hidden = e.target.value !== 'bank'; });
   form && onSubmit(form, async (d) => {
     if (editing) await api('PATCH', `/businesses/${biz.id}/accounts/${editing.id}`, d);
     else await api('POST', `/businesses/${biz.id}/accounts`, d);

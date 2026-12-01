@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { requireRole } from '../auth';
-import { all, isUniqueViolation, newId, now, stmt } from '../db';
+import { all, isUniqueViolation, newId, now, one, stmt, type DB } from '../db';
 import { body, date, fail, isUuid, paise, text } from '../http';
 import { auditAccountAfter, auditAccountBefore } from '../audit';
 import { booksStartStatements } from '../bank';
@@ -24,25 +24,39 @@ function accountInput(data: Record<string, unknown>) {
 
 const DUPLICATE_ACCOUNT = 'An account with this name already exists.';
 
+// A bank account's branch (approved 1 Dec 2026): which school it belongs to, or a common branch for the group. Only a
+// bank account takes one here; a cash account with a branch is a cashier's book, set up on Schools and cashiers.
+async function bankBranch(db: DB, bid: string, kind: string, data: Record<string, unknown>) {
+  if (kind !== 'bank' || data.branchId == null || data.branchId === '') return null;
+  const id = String(data.branchId);
+  if (!isUuid(id) || !(await one(db, 'SELECT 1 AS ok FROM branches WHERE id = ? AND business_id = ?', id, bid))) fail(400, 'Choose the branch.');
+  return id;
+}
+
 bookRoutes.get('/businesses/:businessId/accounts', requireRole('accounts.view'), async (c) => {
   const accounts = await all(c.env.DB, `
-    SELECT id, name, kind, account_number AS accountNumber, identifiers,
-           opening_balance_paise AS openingBalancePaise, opening_date AS openingDate
-    FROM accounts WHERE business_id = ? ORDER BY kind = 'bank', name`, c.get('businessId'));
-  return c.json({ accounts: accounts.map((a) => ({ ...a, identifiers: JSON.parse((a as { identifiers: string }).identifiers) })) });
+    SELECT a.id, a.name, a.kind, a.account_number AS accountNumber, a.identifiers,
+           a.opening_balance_paise AS openingBalancePaise, a.opening_date AS openingDate,
+           CASE WHEN a.kind = 'bank' THEN a.branch_id END AS branchId, CASE WHEN a.kind = 'bank' THEN b.name END AS branchName,
+           CASE WHEN a.kind = 'bank' THEN coalesce(b.is_common, 0) END AS branchCommon
+    FROM accounts a LEFT JOIN branches b ON b.id = a.branch_id WHERE a.business_id = ? ORDER BY a.kind = 'bank', a.name`, c.get('businessId'));
+  const branches = await all(c.env.DB, 'SELECT id, name, is_common AS common FROM branches WHERE business_id = ? ORDER BY is_common, name', c.get('businessId'));
+  return c.json({ accounts: accounts.map((a) => ({ ...a, identifiers: JSON.parse((a as { identifiers: string }).identifiers) })), branches });
 });
 
 // Every account change and its audit row are one batch: both land or neither does.
 bookRoutes.post('/businesses/:businessId/accounts', requireRole('accounts.edit'), async (c) => {
-  const a = accountInput(await body(c));
+  const data = await body(c);
+  const a = accountInput(data);
   const db = c.env.DB;
   const bid = c.get('businessId');
+  const branchId = await bankBranch(db, bid, a.kind, data);
   const id = newId();
   const t = now();
   try {
     await db.batch([
-      stmt(db, `INSERT INTO accounts (id, business_id, name, kind, account_number, opening_balance_paise, opening_date, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, bid, a.name, a.kind, a.accountNumber, a.openingBalancePaise, a.openingDate, t),
+      stmt(db, `INSERT INTO accounts (id, business_id, name, kind, account_number, opening_balance_paise, opening_date, created_at, branch_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, bid, a.name, a.kind, a.accountNumber, a.openingBalancePaise, a.openingDate, t, branchId),
       auditAccountAfter(db, { businessId: bid, userId: c.get('user').id, action: 'account.create', accountId: id, at: t, isCreate: true }),
     ]);
     await db.batch(booksStartStatements(db, id, t));
@@ -56,16 +70,20 @@ bookRoutes.post('/businesses/:businessId/accounts', requireRole('accounts.edit')
 bookRoutes.patch('/businesses/:businessId/accounts/:accountId', requireRole('accounts.edit'), async (c) => {
   const accountId = c.req.param('accountId');
   if (!isUuid(accountId)) fail(404, 'Account not found.');
-  const a = accountInput(await body(c));
+  const data = await body(c);
+  const a = accountInput(data);
   const db = c.env.DB;
   const bid = c.get('businessId');
+  const branchId = await bankBranch(db, bid, a.kind, data);
   const e = { businessId: bid, userId: c.get('user').id, action: 'account.update', accountId, at: now() };
   let results: D1Result[];
   try {
     results = await db.batch([
       auditAccountBefore(db, e),
-      stmt(db, `UPDATE accounts SET name = ?, kind = ?, account_number = ?, opening_balance_paise = ?, opening_date = ?
-        WHERE id = ? AND business_id = ?`, a.name, a.kind, a.accountNumber, a.openingBalancePaise, a.openingDate, accountId, bid),
+      // A bank account takes the branch sent; a cash account keeps its own (its book's school), unless it was a bank account.
+      stmt(db, `UPDATE accounts SET name = ?, kind = ?, account_number = ?, opening_balance_paise = ?, opening_date = ?,
+          branch_id = CASE WHEN ? = 'bank' THEN ? WHEN kind = 'bank' THEN NULL ELSE branch_id END
+        WHERE id = ? AND business_id = ?`, a.name, a.kind, a.accountNumber, a.openingBalancePaise, a.openingDate, a.kind, branchId, accountId, bid),
       auditAccountAfter(db, { ...e, isCreate: false }),
     ]);
   } catch (err) {
