@@ -611,9 +611,10 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
   const busyAfter = new Set(chart.bars.filter((x) => !leavingBar(x)).map((x) => x.room));
   const allUnits = chart.sections.flatMap((s) => s.rooms);
   const split = (busySet: Set<string>) => ({ rooms: allUnits.filter((u) => isRoom.has(u) && !busySet.has(u)).length, beds: allUnits.filter((u) => !isRoom.has(u) && !busySet.has(u)).length });
-  const freeing = allUnits.filter((u) => busyNow.has(u) && !busyAfter.has(u)).map((u) => {
+  // Every room and bed free tonight after today's check-outs: empty now, or held by a guest due out today.
+  const freeing = allUnits.filter((u) => !busyAfter.has(u)).map((u) => {
     const bar = chart.bars.find((x) => x.room === u && leavingBar(x));
-    return { room: u, guest: bar?.guest ?? null, stayId: bar?.ref.id ?? null };
+    return { room: u, bed: !isRoom.has(u), guest: bar?.guest ?? null, stayId: bar?.ref.id ?? null };
   });
   // Rent maybe counted twice (26 Nov 2026): an extra night added by hand on a stay (or its group) that Djubo also sent as an
   // extension booking. Shown until the hand-added rent is taken off.

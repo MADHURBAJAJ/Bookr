@@ -2061,10 +2061,12 @@ const freeTile = (s) => {
     <span class="n">${same ? 'free now' : html`<span style="color:var(--go);font-weight:650">after today's check-outs</span> · now ${rb(s.freeNow)} · tap to see`}</span></button>`;
 };
 actions.freeTog = () => { ui.freeOpen = !ui.freeOpen; rerender(); };
-const freeList = (s) => (ui.freeOpen && (s.freeing ?? []).length ? html`<section class="panel" style="margin:-4px 0 12px"><div class="row between"><b>Free tonight once these guests check out</b>
+const freeList = (s) => (ui.freeOpen && (s.freeing ?? []).length ? html`<section class="panel" style="margin:-4px 0 12px"><div class="row between"><b>Free tonight: ${plural(s.freeAfter.rooms, 'room')} · ${plural(s.freeAfter.beds, 'bed')}</b>
     <button type="button" class="btn sm ghost" data-act="freeTog">Close</button></div>
-  <div class="scroll"><table class="t"><thead><tr><th>Room / bed</th><th>Guest now</th><th>Tonight</th></tr></thead><tbody>
-    ${s.freeing.map((x) => html`<tr><td><b>${roomShow(x.room)}</b></td><td>${x.guest ?? ''} <span class="small quiet">· due out today</span></td><td><span class="status ok">free</span> ${x.stayId ? html`<button type="button" class="linkbtn" data-act="roomBill" data-id="${x.stayId}">Room bill</button>` : ''}</td></tr>`)}</tbody></table></div>
+  <div class="scroll"><table class="t"><thead><tr><th>Room / bed</th><th>Now</th><th></th></tr></thead><tbody>
+    ${[...s.freeing].sort((a, z) => Number(a.bed) - Number(z.bed) || Number(!!a.guest) - Number(!!z.guest)).map((x) => html`<tr><td><b>${roomShow(x.room)}</b> <span class="small quiet">${x.bed ? 'bed' : 'room'}</span></td>
+      <td>${x.guest ? html`${x.guest} <span class="status warn">due out today</span>` : html`<span class="status ok">empty now</span>`}</td>
+      <td>${x.stayId ? html`<button type="button" class="linkbtn" data-act="roomBill" data-id="${x.stayId}">Room bill</button>` : ''}</td></tr>`)}</tbody></table></div>
   <p class="small quiet" style="margin:0">"Now" is what you can give this minute. "After today's check-outs" is what is still free tonight once the guests due out leave, the same count as Reports › Rooms tonight.</p></section>` : '');
 /** Today (25 Nov 2026 redesign): the day in figures, what needs attention, then arrivals, guests in house and departures.
  *  Rows open the side panel; the only filled button is in the panel. */
