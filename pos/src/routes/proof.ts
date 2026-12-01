@@ -1,10 +1,11 @@
-// Payment proof list (approved 24 Nov 2026): every cashier sees each bill and receipt of the shift against the proof
-// staff post in the Guest payment group (UPI screenshot, card slip, "cash" on the bill photo). Bookr reads WhatsApp and
-// matches; the POS sends its own bills of the shift (printed ones too, so they show amber at once) and shows the answer.
+// Payment proof list (approved 24 Nov 2026): every cashier sees each bill and receipt of the shift against its proof.
+// Since 1 Dec 2026 (owner) the proof is what desk staff upload in the Staff app (a UPI screenshot or a card slip), not the
+// Guest payment WhatsApp group. Bookr matches; the POS sends its own bills of the shift (printed ones too, so they show
+// amber at once) and shows the answer.
 // Nothing at the counter waits on this: settling never asks for proof.
 import { cancelledReceipts } from './receipt-cancels';
 import { Hono } from 'hono';
-import { all, type DB } from '../../../src/db';
+import { all, one, type DB } from '../../../src/db';
 import { date, fail } from '../../../src/http';
 import { requireAction, requireStaff } from '../auth';
 import { bookrLink } from '../sync';
@@ -99,4 +100,18 @@ proofRoutes.get(`${B}/proof`, requireAction('pos.view'), async (c) => {
   // In From–To (?open=0) each bill shows once, under its own shift.
   const open = day === today && c.req.query('open') !== '0';
   return c.json({ ...(await proofList(c.env, c.get('businessId'), day, b.shift_start_hour, undefined, open)), today, cancelledReceipts: await cancelledReceipts(c.env.DB, c.get('businessId'), day) });
+});
+
+// See the screenshot / See the slip from the PC (1 Dec 2026): the Staff app's photo, fetched from Bookr with this POS's key
+// and the signed-in person's name. The phone's own route needs a phone sign-in, so the PC has this one.
+proofRoutes.get(`${B}/proof/uploads/:id/file`, requireAction('pos.view'), async (c) => {
+  const id = c.req.param('id');
+  if (!/^[\w-]{8,64}$/.test(id)) fail(404, 'Not found.');
+  const link = bookrLink(c.env, c.get('businessId'));
+  if (!link) fail(404, 'This POS is not connected to Bookr.');
+  const who = (await one<{ name: string }>(c.env.DB, 'SELECT name FROM staff WHERE id = ?', c.get('staff').id))?.name ?? 'POS';
+  const qs = new URLSearchParams({ businessId: link!.bookrId, staff: who, staffPhone: '' });
+  const res = await fetch(`${link!.base}/api/pos/staff-proof/uploads/${id}/file?${qs}`, { headers: { Authorization: `Bearer ${link!.key}` } });
+  if (!res.ok) fail(404, 'Not found.');
+  return new Response(res.body, { headers: { 'Content-Type': res.headers.get('Content-Type') ?? 'application/octet-stream', 'Cache-Control': 'private, no-store' } });
 });

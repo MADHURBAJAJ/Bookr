@@ -3797,15 +3797,18 @@ function grcSlip(g) {
 }
 
 // ---------- credit accounts (25 Nov 2026: their own tab)
-// ---------- payment proof list (24 Nov 2026): every bill and receipt of the shift against the proof staff post in the
-// Guest payment group. Bookr reads WhatsApp and matches; this screen asks every 12 seconds. Settling never waits on it.
+// ---------- payment proof list (24 Nov 2026): every bill and receipt of the shift against its proof. Since 1 Dec 2026 the
+// proof is what desk staff upload in the Staff app (not the WhatsApp group). Bookr matches; this screen asks every 12
+// seconds. Settling never waits on it.
 
 let proofTimer = null;
+// The Staff app photo from the PC (1 Dec 2026), opened over the screen like on the phone.
+actions.payShot = (d) => pfView(`/api${B()}/proof/uploads/${encodeURIComponent(d.id)}/file`, 'Payment proof');
 function stopProof() { if (proofTimer) { clearInterval(proofTimer); proofTimer = null; } }
-const PROOF_TABS = [['', 'All'], ['diff', 'Differences'], ['missing', 'No proof'], ['extras', 'Extras'], ['bills', 'Bills']];
+const PROOF_TABS = [['', 'All'], ['diff', 'To check'], ['missing', 'No proof'], ['bills', 'Bills']];
 const PROOF_STATUS = {
   matched: ['ok', '✓ Matched'], waiting: ['warn', 'Printed, no proof yet'], missing: ['bad', 'Settled, no proof'],
-  difference: ['info', 'Difference'], not_needed: ['', 'No proof needed'], unknown: ['', '—'],
+  difference: ['info', 'To check'], not_needed: ['', 'No proof needed'], unknown: ['', '—'],
 };
 const PROOF_MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', room: 'Room', credit: 'Credit', comp: 'Comp', advance: 'Advance' };
 
@@ -3857,10 +3860,12 @@ async function paymentsScreen(tab = '') {
     });
     const sum = (k) => shifts.reduce((n, x) => n + x.c[k], 0);
     const n = { matched: sum('matched'), missing: sum('missing'), diff: sum('diff'), waiting: sum('waiting'), extras: sum('extras') };
-    const stale = live && first.listener?.lastSeenAt && Date.now() - first.listener.lastSeenAt > 10 * 60_000;
-    // Connected to Bookr, but Bookr has never heard from the WhatsApp listener (24 Nov 2026): say so, or bills just show no proof.
-    const neverSeen = first.connected !== false && !first.error && !first.listener?.lastSeenAt;
-    const proofText = (e) => html`${{ upi: 'UPI', card: 'Card slip', bill: 'Bill photo' }[e.kind]}${e.amountPaise ? ` ${rs(e.amountPaise)}` : ''} · ${payWhen(e.sentAt)}${e.caption ? ` · “${e.caption}”` : ''}`;
+    // Connected to Bookr, but Bookr is not answering with Staff app proof yet (1 Dec 2026): say where proof comes from.
+    const neverSeen = first.connected !== false && !first.error && first.source !== 'app' && !first.listener?.lastSeenAt;
+    // Staff app proof (1 Dec 2026): "App · who · when" and the photo to open; older WhatsApp proof as before.
+    const proofText = (e) => (e.how === 'app'
+      ? html`App · ${e.by ?? ''}${e.sentAt ? html` · ${payWhen(e.sentAt)}` : ''}${e.amountPaise ? ` · ${rs(e.amountPaise)}` : ''}${e.uploadId ? html` · <button type="button" class="linkbtn" data-act="payShot" data-id="${e.uploadId}">${e.kind === 'card' ? 'See the slip' : 'See the screenshot'}</button>` : ''}`
+      : html`${{ upi: 'UPI', card: 'Card slip', bill: 'Bill photo' }[e.kind]}${e.amountPaise ? ` ${rs(e.amountPaise)}` : ''} · ${payWhen(e.sentAt)}${e.caption ? ` · “${e.caption}”` : ''}`);
     const row = (r) => {
       const [tone, label] = PROOF_STATUS[r.status] ?? PROOF_STATUS.unknown;
       return html`<tr><td>${payWhen(r.at)}</td><td class="mono">${r.billNo && r.kind !== 'receipt' ? html`<a href="#/done/${r.key}">${r.billNo}</a>`
@@ -3873,11 +3878,8 @@ async function paymentsScreen(tab = '') {
           ${(r.roundOff ?? []).map((o) => html`<div class="small quiet">${PROOF_MODE[o.mode] ?? o.mode} ${rs(Math.abs(o.diffPaise))} ${o.diffPaise < 0 ? 'short' : 'over'} · round-off</div>`)}</td></tr>`;
     };
     const tableOf = (x) => {
-      if (tab === 'extras') return x.extras.length ? html`<div class="scroll"><table class="t"><thead><tr><th>Posted</th><th>What</th><th>Caption</th><th>By</th></tr></thead><tbody>
-          ${x.extras.map((e) => html`<tr><td>${payWhen(e.sentAt)}</td><td>${e.what}</td><td class="small">${e.caption ?? ''}</td><td class="small">${e.sender ?? ''}</td></tr>`)}</tbody></table></div>`
-        : html`<p class="empty">No extra proof: everything posted fits a POS bill.</p>`;
       const shown = tab === 'diff' ? x.rows.filter((r) => r.status === 'difference') : tab === 'missing' ? x.rows.filter((r) => r.status === 'missing') : x.rows;
-      return shown.length ? html`<div class="scroll"><table class="t"><thead><tr><th>Date and time</th><th>Bill</th><th>Table</th><th class="num">Amount</th><th>Paid by</th><th>Proof posted</th><th>Status</th></tr></thead>
+      return shown.length ? html`<div class="scroll"><table class="t"><thead><tr><th>Date and time</th><th>Bill</th><th>Table</th><th class="num">Amount</th><th>Paid by</th><th>Proof</th><th>Status</th></tr></thead>
           <tbody>${shown.map(row)}</tbody></table></div>`
         : html`<p class="empty">${tab ? 'Nothing here.' : 'No bills in this shift.'}</p>`;
     };
@@ -3897,10 +3899,10 @@ async function paymentsScreen(tab = '') {
     // Proof posted in this shift for a bill of another shift (28 Nov 2026): found by the bill's number, shown apart and not
     // counted here. The bill itself is under its own shift.
     const earlierOf = (x) => {
-      const list = (x.d.earlier ?? []).filter((r) => tab === 'diff' ? r.status === 'difference' : tab !== 'extras' && tab !== 'missing');
+      const list = (x.d.earlier ?? []).filter((r) => tab === 'diff' ? r.status === 'difference' : tab !== 'missing');
       return list.length ? html`<section class="panel"><div class="row between" style="margin-bottom:6px"><h2>Proof for earlier bills</h2>
           <span class="small quiet">Posted in this shift for bills of another shift; counted there, not here.</span></div>
-          <div class="scroll"><table class="t"><thead><tr><th>Bill printed</th><th>Bill</th><th>Shift</th><th>Table</th><th class="num">Amount</th><th>Paid by</th><th>Proof posted</th><th>Status</th></tr></thead>
+          <div class="scroll"><table class="t"><thead><tr><th>Bill printed</th><th>Bill</th><th>Shift</th><th>Table</th><th class="num">Amount</th><th>Paid by</th><th>Proof</th><th>Status</th></tr></thead>
           <tbody>${list.map((r) => {
             const [tone, label] = PROOF_STATUS[r.status] ?? PROOF_STATUS.unknown;
             return html`<tr><td>${payWhen(r.at)}</td><td class="mono"><a href="#/done/${r.key}">${r.billNo}</a></td><td class="small">${r.shiftDay ? shiftName(r.shiftDay) : ''}</td><td>${r.label ?? ''}</td>
@@ -3911,22 +3913,20 @@ async function paymentsScreen(tab = '') {
     };
     const body = p.mode === 'one' ? html`<section class="panel">${tableOf(shifts[0])}</section>${earlierOf(shifts[0])}`
       : shifts.map((x) => html`<section class="panel"><div class="row between" style="margin-bottom:6px"><h2>${shiftName(x.d.day)} shift</h2>
-          <span class="small quiet">${plural(x.rows.length, 'bill')} · ${x.c.matched} matched${x.c.missing ? html` · <b style="color:var(--bad)">${x.c.missing} no proof</b>` : ''}${x.c.diff ? ` · ${plural(x.c.diff, 'difference')}` : ''}</span></div>
+          <span class="small quiet">${plural(x.rows.length, 'bill')} · ${x.c.matched} matched${x.c.missing ? html` · <b style="color:var(--bad)">${x.c.missing} no proof</b>` : ''}${x.c.diff ? ` · ${x.c.diff} to check` : ''}</span></div>
           ${tableOf(x)}</section>`);
-    paint(shell('#/payments', html`${pageHead(title, `Every bill and receipt against the proof posted in the Guest payment group: a UPI screenshot, the card slip, or “cash” on the bill photo. A shift runs ${start} am to ${start} am, so a bill after midnight belongs to the shift before.`)}
+    paint(shell('#/payments', html`${pageHead(title, `Every bill and receipt against the proof desk staff upload in the Staff app (Payment proof): a UPI screenshot or a card slip. A shift runs ${start} am to ${start} am, so a bill after midnight belongs to the shift before.`)}
       ${bar}
       ${p.mode === 'one' && !live ? html`<p class="small quiet" style="margin:-4px 0 12px">A past shift: shown as checked now, not refreshed. Bills still unpaid show on today's shift.</p>` : ''}
       ${p.mode === 'range' ? html`<p class="small quiet" style="margin:-4px 0 12px">Shown as checked now, not refreshed. Each bill is under the shift it was printed or paid in.</p>` : ''}
       ${cancelled.length ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><b>Cancelled receipts (no proof needed)</b>${cancelled.map((x) => html`<div><span style="text-decoration:line-through">${x.receiptNo ?? 'Receipt'} · ${rs(x.totalPaise)}</span> <span class="status bad">CANCELLED</span> · ${x.who ?? ''} · ${x.reason} · by ${x.byName ?? ''}</div>`)}</div>` : ''}
       ${first.connected === false ? html`<div class="msg warn">This POS is not connected to Bookr, so no proof is shown. The bills are listed below.</div>` : ''}
       ${all.find((d) => d.error) ? html`<div class="msg warn">Bookr could not be reached (${all.find((d) => d.error).error}).${live ? ' Trying again every few seconds;' : ''} The bills are listed below.</div>` : ''}
-      ${neverSeen ? html`<div class="msg warn">WhatsApp is not connected to Bookr yet, so no payment proof can show. The listener on the reception PC needs setting up, and the Guest payment group adding in Bookr (Settings › WhatsApp groups, with POS proof on).</div>` : ''}
-      ${stale ? html`<div class="msg warn">WhatsApp has not been read since ${payWhen(first.listener.lastSeenAt)}: new proof will not show until the reception PC is back.</div>` : ''}
+      ${neverSeen ? html`<div class="msg warn">No payment proof can show yet. Proof comes from the Staff app: desk staff upload each UPI screenshot or card slip in Payment proof on their phones.</div>` : ''}
       <div class="kpis">${kpi('Matched', String(n.matched), `of ${n.matched + n.missing + n.diff} paid needing proof`, 'good')}
         ${kpi('Settled, no proof', String(n.missing), '', n.missing ? 'bad' : '')}
         ${kpi('Printed, not paid', String(n.waiting), '', 'warn')}
-        ${kpi('Differences', String(n.diff), '', n.diff ? 'bad' : '')}
-        ${kpi('Extras', String(n.extras), 'proof with no POS bill')}
+        ${kpi('To check', String(n.diff), '', n.diff ? 'bad' : '')}
         ${(() => {
           // Round-offs (owner, 29 Nov 2026): up to ₹50 off a bill is not a difference; the shift's shorts are added up and flagged over ₹100.
           const ro = shifts.reduce((t, x) => ({ s: t.s + (x.d.roundOff?.shortPaise ?? 0), o: t.o + (x.d.roundOff?.overPaise ?? 0), n: t.n + (x.d.roundOff?.count ?? 0), f: t.f || !!x.d.roundOff?.flag }), { s: 0, o: 0, n: 0, f: false });
@@ -3934,7 +3934,7 @@ async function paymentsScreen(tab = '') {
         })()}</div>
       ${live && first.reading ? html`<p class="small quiet">${first.reading} photo${first.reading === 1 ? ' is' : 's are'} being read.</p>` : ''}
       ${tabsNav('Payments', PROOF_TABS.map(([k, t]) => [k === 'bills' && p.mode === 'one' ? `#/payments/bills/${p.day}` : k ? `#/payments/${k}` : '#/payments',
-        k && n[k] ? html`${t} <span class="status ${k === 'extras' ? 'info' : 'bad'}">${n[k]}</span>` : t, k]), tab)}
+        k && n[k] ? html`${t} <span class="status bad">${n[k]}</span>` : t, k]), tab)}
       ${body}`));
   };
   rerender();
@@ -8180,30 +8180,58 @@ function proofDesk(sv, d) {
   return html`<div class="sv-body pf-body${sel.length ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${srch}${tabs}${list}</div>
     ${sel.length && sv.tab === 'w' ? pfAct(`${selMode === 'card' ? 'Card slip · ' : ''}${sel.length} ticked${places.length === 1 && places[0] ? ` · ${places[0]}` : ''}`, tot) : ''}`;
 }
+/**
+ * Booking advances, laid out like Payment proof (owner, 1 Dec 2026): Waiting (no screenshot yet, or being read), Needs you
+ * (Bookr read it and could not confirm it: pending in Djubo, not a payment, used before), Done (confirmed, with its
+ * receipt). Search on the phone; See the screenshot wherever there is one; a wrong one goes back to Waiting to upload again.
+ */
 function proofAdvances(sv, d) {
   if (sv.screen === 'thread') return pfThreadView(sv);
   const advs = d.advances ?? [];
-  const waiting = advs.filter((a) => a.status !== 'confirmed' && a.status !== 'closed');
-  const done = advs.filter((a) => a.status === 'confirmed' || a.status === 'closed');
-  const a = waiting.find((x) => x.id === sv.pick);
+  const isDone = (x) => x.status === 'confirmed' || x.status === 'closed';
+  const isNeeds = (x) => x.status === 'pending' || x.status === 'needs';
+  const q = sv.q.trim().toLowerCase(); const num = sv.q.replace(/[^\d]/g, '');
+  const hit = (x) => q.length < 2 || [x.guestName, x.bookingNo, x.by, x.staffNote, x.note].filter(Boolean).join(' ').toLowerCase().includes(q)
+    || (!!num && num === sv.q.replace(/[\s₹,.]/g, '') && String(Math.round(x.amountPaise / 100)).startsWith(num));
+  const waiting = advs.filter((x) => !isDone(x) && !isNeeds(x)); const needs = advs.filter(isNeeds); const done = advs.filter(isDone);
+  const a = waiting.find((x) => x.id === sv.pick && x.status !== 'reading');
   if (sv.screen === 'sent') return html`<div class="pf-tot"><span>${sv.sentAdv.guestName} · ${sv.sentAdv.bookingNo}</span><span class="big">${rs(sv.sentAdv.amountPaise)}</span></div>
     <div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? 'Photo taken' : 'Screenshot uploaded'}. Carry on.</div>${pfNoteBox(sv, 'Back to advances')}</div>`;
   const dot = (xs) => (pfThreads() && xs.some((x) => x.unread) ? html` <span class="pf-dot"></span>` : '');
-  const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab !== 'd' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${waiting.length}${dot(waiting)}</button>
-    <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${done.length}${dot(done)}</button></div>`;
-  const list = sv.tab === 'd'
-    ? (done.length ? done.map((x) => html`<div class="pf-row"><span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)} · ${x.mode === 'bank' ? 'bank transfer' : 'UPI'} · confirmed</span>${pfNoteLine(x)}</span><span class="amt">${rs(x.amountPaise)}</span></div>${pfAdvThread(x)}`) : html`<div class="pf-quiet">Nothing confirmed yet.</div>`)
-    : html`${waiting.map((x) => html`<label class="pf-it"><input type="radio" name="pfav" data-act-change="pfPick" data-id="${x.id}" ${sv.pick === x.id ? 'checked' : ''}>
-        <span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)} · entered ${x.at ? time(x.at) : ''}</span>
-          ${x.status === 'reading' ? html`<br><span class="m"><span class="pf-spin"></span> Reading…</span>` : ''}
-          ${x.status === 'pending' || x.status === 'needs' ? html`<br><span class="m warn">${x.note ?? 'Pending: correct the amount in Djubo'}</span>` : ''}</span><span class="amt">${rs(x.amountPaise)}</span></label>
-        ${(x.status === 'pending' || x.status === 'needs') && x.uploadId ? html`<button type="button" class="pf-opt small" data-act="pfAdvWrong" data-id="${x.uploadId}">Wrong screenshot</button>` : ''}
-        ${pfAdvThread(x)}`)}
-      ${waiting.length ? '' : html`<div class="pf-quiet">No advance waiting.</div>`}`;
-  return html`<div class="sv-body pf-body${a && sv.tab !== 'd' ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>
-    ${a && sv.tab !== 'd' ? pfAct(`${a.guestName} · ${a.bookingNo}`, a.amountPaise) : ''}`;
+  const tab = sv.tab === 'n' || sv.tab === 'd' ? sv.tab : 'w';
+  const tabs = html`<div class="pf-tabs"><button type="button" class="${tab === 'w' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${waiting.length}${dot(waiting)}</button>
+    <button type="button" class="${tab === 'n' ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you ${needs.length}${dot(needs)}</button>
+    <button type="button" class="${tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${done.length}${dot(done)}</button></div>`;
+  const head = (x) => html`<b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)}${x.by ? ` · by ${x.by}${x.uploadedAt ? ` · ${time(x.uploadedAt)}` : ''}` : x.at ? ` · entered ${time(x.at)}` : ''}</span>`;
+  const shot = (x, label = 'See the screenshot') => (x.uploadId ? html`<button type="button" class="pf-link" data-act="pfSeeShot" data-id="${x.uploadId}">${label}</button>` : '');
+  const links = (x, label) => html`<div class="pf-links">${shot(x, label)}${pfAdvThread(x)}</div>`;
+  const none = (t) => html`<div class="pf-quiet">${q.length >= 2 ? 'Nothing found.' : t}</div>`;
+  let list;
+  if (tab === 'n') {
+    const xs = needs.filter(hit);
+    list = xs.length ? xs.map((x) => html`<div class="pf-row" style="display:grid;gap:4px"><span>${head(x)}${pfNoteLine(x)}<br><span class="m warn">${x.note ?? 'Pending: correct the amount in Djubo'}</span></span>
+      <span class="amt" style="justify-self:end">${rs(x.amountPaise)}</span>${links(x)}
+      ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvWrong" data-id="${x.uploadId}" data-a="${x.id}">Wrong screenshot: upload again</button>` : ''}</div>`) : none('Nothing needs you.');
+  } else if (tab === 'd') {
+    const xs = done.filter(hit);
+    list = xs.length ? xs.map((x) => html`<div class="pf-row" style="display:grid;gap:4px"><span>${head(x)}<br><span class="m">${x.mode === 'bank' ? 'bank transfer' : 'UPI'} · confirmed${x.receiptNo ? ` · ${x.receiptNo}` : ''}</span>${pfNoteLine(x)}</span>
+      <span class="amt" style="justify-self:end">${rs(x.amountPaise)}</span>${links(x)}</div>`) : none('Nothing confirmed yet.');
+  } else {
+    const xs = waiting.filter(hit).sort((x, y) => (y.at ?? 0) - (x.at ?? 0));
+    const top = sv.showOlder ? xs : xs.slice(0, PF_SHOW); const more = xs.length - top.length;
+    list = html`${top.map((x) => x.status === 'reading'
+      ? html`<div class="pf-row" style="display:grid;gap:4px"><span><span class="pf-spin"></span> Reading… ${head(x)}${pfNoteLine(x)}</span><span class="amt" style="justify-self:end">${rs(x.amountPaise)}</span>${links(x)}</div>`
+      : html`<label class="pf-it"><input type="radio" name="pfav" data-act-change="pfPick" data-id="${x.id}" ${sv.pick === x.id ? 'checked' : ''}>
+        <span class="grow">${head(x)}${x.wrongUploadId ? html`<br><span class="m">earlier screenshot marked wrong</span>` : ''}</span><span class="amt">${rs(x.amountPaise)}</span></label>
+        ${x.wrongUploadId ? html`<div class="pf-links">${shot({ uploadId: x.wrongUploadId }, 'See the old screenshot')}${pfAdvThread(x)}</div>` : pfThreads() && x.threadCount ? html`<div class="pf-links">${pfAdvThread(x)}</div>` : ''}`)}
+      ${more > 0 ? html`<button type="button" class="pf-fold" data-act="pfOlder">Earlier · ${more} more ▾</button>` : ''}
+      ${xs.length ? '' : none('No advance waiting.')}`;
+  }
+  const srch = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="Guest, booking no. or amount" aria-label="Search">`;
+  return html`<div class="sv-body pf-body${a && tab === 'w' ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast ${sv.msgOk ? '' : 'bad'}">${sv.msg}</div>` : ''}${srch}${tabs}${list}</div>
+    ${a && tab === 'w' ? pfAct(`${a.guestName} · ${a.bookingNo}`, a.amountPaise) : ''}`;
 }
-actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; paintProof(); if (d.t === 'w' && ui.sv.q.trim().length >= 2 && ui.sv.groups === null) { ui.pfQ = ui.sv.q; LIVE_CHECKS.pfQ(); } };
+actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; ui.sv.msgOk = false; paintProof(); if (d.t === 'w' && ui.sv.job !== 'advances' && ui.sv.q.trim().length >= 2 && ui.sv.groups === null) { ui.pfQ = ui.sv.q; LIVE_CHECKS.pfQ(); } };
 actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.delete(d.ref); paintProof(); };
 /**
  * The screenshot inside the app (1 Dec 2026): a link opened a browser tab that does not carry the Staff app's sign-in, so
@@ -8313,7 +8341,14 @@ actions.pfWhy = async (d) => {
   sv.screen = d.r === 'wrong' ? 'list' : 'saved'; if (d.r === 'wrong') sv.tab = 'w';
   await proofLoad(); paintProof();
 };
-actions.pfAdvWrong = async (d) => { await serveCall('POST', `/serve/proof/uploads/${d.id}/reason`, { reason: 'wrong' }); await proofLoad(); };
+// A wrong screenshot on an advance (1 Dec 2026): back to Waiting, picked, to upload the right one.
+actions.pfAdvWrong = async (d) => {
+  const sv = ui.sv;
+  await serveCall('POST', `/serve/proof/uploads/${d.id}/reason`, { reason: 'wrong' });
+  const x = (sv.d?.advances ?? []).find((y) => y.id === d.a);
+  Object.assign(sv, { tab: 'w', pick: d.a ?? null, msgOk: true, msg: `Marked wrong.${x ? ` ${x.guestName} is back in Waiting:` : ''} upload the right screenshot.` });
+  await proofLoad(); paintProof();
+};
 /** The photo, made smaller (about 1600 px) before it is sent; a PDF goes as it is. */
 async function pfShrink(file) {
   if (file.type === 'application/pdf') return { blob: file, type: 'application/pdf' };
@@ -8351,7 +8386,7 @@ actions.pfShot = (d) => {
 let pfSearchTimer = null;
 LIVE_CHECKS.pfQ = () => { const sv = ui.sv; if (!sv || sv.app !== 'proof') return false;
   sv.q = ui.pfQ ?? ''; sv.groups = null; clearTimeout(pfSearchTimer);
-  if (sv.tab !== 'w') return sv.q;   // Needs you and Done filter on the phone; the redraw follows
+  if (sv.tab !== 'w' || sv.job === 'advances') return sv.q;   // Needs you, Done and Booking advances filter on the phone; the redraw follows
   if (sv.q.trim().length >= 2) pfSearchTimer = setTimeout(async () => { try { const r = await serveCall('GET', `/serve/proof/search?q=${encodeURIComponent(sv.q.trim())}`); if (ui.sv === sv) { sv.groups = r.groups ?? []; refocus('pfQ', () => paintProof()); } } catch (e) { sv.msg = e.message; } }, 300);
   return sv.q; };
 const SERVE_PHONE_KEY = 'bookr-serve-phone';

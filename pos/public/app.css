@@ -1392,6 +1392,7 @@ button.pf-row { cursor: pointer; }
 .pf-link { all: unset; color: var(--pri); font-weight: 700; cursor: pointer; padding: 2px 4px; }
 /* Notes and threads (owner, 1 Dec 2026). */
 .pf-note { font-style: italic; color: var(--ink); }
+.pf-links { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 .pf-new { display: inline-block; font: 700 11px/1 var(--font); border-radius: 999px; padding: 3px 7px; background: var(--bad-tint); color: var(--bad); }
 .pf-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); vertical-align: 1px; }
 .pf-opt.pf-addnote { background: var(--warn-tint); border-color: var(--warn-line); color: var(--warn); font-weight: 650; text-align: center; }
