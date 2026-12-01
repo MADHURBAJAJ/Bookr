@@ -1499,3 +1499,41 @@ button.pf-row { cursor: pointer; }
 .cp-mlist { font-size: 13px; padding: 6px 0 4px 10px; border-left: 2px solid var(--line); margin: 8px 0 0 4px; }
 .cp-mlist > div { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; }
 .sv.cpk { padding-bottom: 150px; }
+/* The room bill (1 Dec 2026): the booking box, shut by default; the money as Charges, Paid and To collect; buttons by job. */
+.bkbox { border: 1px solid var(--line); border-left: 4px solid var(--go); border-radius: 10px; margin-top: 8px; background: var(--panel); }
+.bkhd { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; background: none; border: 0; padding: 10px 12px; font: inherit; color: var(--ink); cursor: pointer; min-height: 44px; }
+.bkhd .grow { flex: 1; } .bkmore { color: var(--pri); font-weight: 700; font-size: 13px; white-space: nowrap; }
+.bkwarn { background: var(--warn-tint); border-top: 1px solid var(--warn-line); padding: 8px 12px; font-size: 13.5px; } .bkwarn strong { color: var(--warn); }
+.bkbody { border-top: 1px solid var(--line); padding: 10px 12px; display: grid; gap: 10px; }
+.bkfacts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.bkfacts > div { display: grid; gap: 1px; } .bkfacts span, .bkh { font-size: 12px; color: var(--quiet); text-transform: uppercase; letter-spacing: .04em; font-weight: 700; }
+.bkfacts small { font-size: 12.5px; color: var(--quiet); }
+.bkmoney, .blsum { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.bkmoney > div, .blsum > div { padding: 8px 10px; border-right: 1px solid var(--line); display: grid; gap: 1px; } .bkmoney > div:last-child, .blsum > div:last-child { border-right: 0; }
+.bkmoney span, .blsum span { font-size: 12px; color: var(--quiet); } .bkmoney b { font-size: 16px; font-variant-numeric: tabular-nums; } .bkmoney small { font-size: 12px; color: var(--quiet); }
+.bktab tr.now td { background: var(--pri-tint); } .bktab tr.flag td { background: var(--warn-tint); }
+.bktl { display: grid; border-top: 1px solid var(--line); padding-top: 6px; }
+.bkev { display: grid; grid-template-columns: 130px 1fr; gap: 10px; padding: 5px 0; border-bottom: 1px dashed var(--line); font-size: 13.5px; }
+.bkev:last-child { border-bottom: 0; } .bkev > span:first-child { color: var(--quiet); font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) { .bkev { grid-template-columns: 1fr; gap: 0; } }
+.chg { display: inline-block; background: var(--stay-tint); color: var(--stay); border-radius: 6px; padding: 0 5px; font-weight: 700; }
+.blsum { margin-top: 12px; } .blsum b { font-size: 19px; font-variant-numeric: tabular-nums; }
+.blsum .zero { background: var(--go-tint); } .blsum .zero b { color: var(--go); } .blsum .due { background: var(--warn-tint); } .blsum .due b { color: var(--warn); }
+.blsum .held { background: var(--stay-tint); }
+.blsec { display: grid; margin-top: 12px; }
+.blrow { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 14px; align-items: baseline; }
+.blrow .num { font-variant-numeric: tabular-nums; white-space: nowrap; } .blrow.tot { border-bottom: 0; border-top: 1px solid var(--line); font-weight: 800; }
+.blrow.wait { background: var(--warn-tint); padding-inline: 6px; border-radius: 6px; } .blrow.off { color: var(--quiet); } .strike { text-decoration: line-through; }
+.blact { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.blgrp { display: grid; grid-template-columns: 64px 1fr; gap: 8px; align-items: center; } .blgrp > span { font-size: 13px; color: var(--quiet); font-weight: 700; }
+@media (max-width: 560px) { .blgrp { grid-template-columns: 1fr; gap: 4px; } }
+/* One payment in several screenshots (1 Dec 2026): each one read, their sum, and "+ Add another". */
+.pf-shots { display: grid; gap: 6px; }
+.pf-shot { display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 7px; background: var(--panel); color: var(--ink); font: inherit; min-height: 44px; }
+.pf-shot .grow { flex: 1; } .pf-shot .amt { font-weight: 800; font-variant-numeric: tabular-nums; }
+.pf-thumb { width: 30px; height: 40px; border-radius: 5px; background: var(--stay-tint); color: var(--stay); display: grid; place-items: center; font-weight: 800; font-size: 12px; flex: none; }
+.pf-shsum { display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 6px; font-weight: 800; }
+.pf-add { border: 2px dashed var(--pri); background: var(--pri-tint); border-radius: 12px; padding: 10px; display: grid; gap: 8px; color: var(--pri); font-weight: 800; }
+.pf-add small { display: block; font-weight: 600; font-size: 12.5px; color: var(--quiet); }
+.pf-addb { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.pf-addb button { min-height: 44px; border-radius: 10px; border: 1px solid var(--pri); background: var(--panel); color: var(--pri); font: 700 14px/1 var(--font); }

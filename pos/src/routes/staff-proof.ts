@@ -92,11 +92,34 @@ staffProofRoutes.post('/serve/proof/uploads', async (c) => {
   return c.json(await relay(await fetch(b!.url, { method: 'POST', headers: { ...b!.headers, 'Content-Type': type }, body: bytes })), 201);
 });
 
+/**
+ * Another screenshot for the same payment (owner, 1 Dec 2026): a bill or receipt paid by two UPI payments (or two card
+ * slips). Bookr reads each and adds them up against what was ticked; the same screenshot (UTR) never counts twice.
+ */
+staffProofRoutes.post('/serve/proof/uploads/:id/shots', async (c) => {
+  const w = await who(c, 'desk');
+  const id = c.req.param('id');
+  if (!/^[\w-]{8,64}$/.test(id)) fail(404, 'Not found.');
+  const how = c.req.query('how') === 'camera' ? 'camera' : 'upload';
+  const type = (c.req.header('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
+  if (!['image/jpeg', 'image/png', 'application/pdf'].includes(type)) fail(400, 'Send a photo (JPEG or PNG) or a PDF.');
+  const bytes = await c.req.arrayBuffer();
+  if (!bytes.byteLength) fail(400, 'The photo is empty.');
+  if (bytes.byteLength > MAX_UPLOAD) fail(400, 'The photo is over 10 MB.');
+  const b = bookr(c, w, `/uploads/${id}/shots`, { how });
+  if (!b) fail(409, notReady.message);
+  const res = await fetch(b!.url, { method: 'POST', headers: { ...b!.headers, 'Content-Type': type }, body: bytes });
+  if (res.status === 404 || res.status === 405) fail(409, 'Bookr does not take a second screenshot yet. Upload this one on its own receipt for now.');
+  return c.json(await relay(res), 201);
+});
+
 staffProofRoutes.get('/serve/proof/uploads/:id/file', async (c) => {
   const w = await who(c);
   const id = c.req.param('id');
   if (!/^[\w-]{8,64}$/.test(id)) fail(404, 'Not found.');
-  const b = bookr(c, w, `/uploads/${id}/file`);
+  // Which screenshot of several (?n=2); the first without it.
+  const n: Record<string, string> = /^[1-9]$/.test(c.req.query('n') ?? '') ? { n: c.req.query('n')! } : {};
+  const b = bookr(c, w, `/uploads/${id}/file`, n);
   if (!b) fail(404, 'Not found.');
   const res = await fetch(b!.url, { headers: b!.headers });
   if (!res.ok) fail(404, 'Not found.');

@@ -110,7 +110,7 @@ proofRoutes.get(`${B}/proof/uploads/:id/file`, requireAction('pos.view'), async 
   const link = bookrLink(c.env, c.get('businessId'));
   if (!link) fail(404, 'This POS is not connected to Bookr.');
   const who = (await one<{ name: string }>(c.env.DB, 'SELECT name FROM staff WHERE id = ?', c.get('staff').id))?.name ?? 'POS';
-  const qs = new URLSearchParams({ businessId: link!.bookrId, staff: who, staffPhone: '' });
+  const qs = new URLSearchParams({ businessId: link!.bookrId, staff: who, staffPhone: '', ...(/^[1-9]$/.test(c.req.query('n') ?? '') ? { n: c.req.query('n')! } : {}) });
   const res = await fetch(`${link!.base}/api/pos/staff-proof/uploads/${id}/file?${qs}`, { headers: { Authorization: `Bearer ${link!.key}` } });
   if (!res.ok) fail(404, 'Not found.');
   return new Response(res.body, { headers: { 'Content-Type': res.headers.get('Content-Type') ?? 'application/octet-stream', 'Cache-Control': 'private, no-store' } });
