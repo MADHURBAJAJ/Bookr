@@ -227,6 +227,43 @@ describe('Restaurant sales: food put on a room or on credit', () => {
   });
 });
 
+describe('Daily check: Day close', () => {
+  it('shows the day so far while it is open, and what the close saved once it closed (by itself or by hand)', async () => {
+    const s = await setupBusiness();
+    const { B, owner, counter, ok, businessId } = s;
+    await ok(owner.post(`${B}/servers`, { name: 'Sample Reader', phone: '9800033306', pin: '462819', access: ['reports'] }));
+    const p = await phone(businessId, '9800033306', '462819');
+    // Today: one bill paid, one printed and not paid, a table still open.
+    const a = await billed(s, [['Masala Dosa', 1]]);
+    await ok(counter.post(`${B}/settlements`, { billIds: [a.bill.id], payments: [{ mode: 'cash', amount: String(a.bill.totalPaise / 100) }] }));
+    const u = await billed(s, [['Masala Chai', 2]], {}, 'T7');
+    const o = (await ok(counter.post(`${B}/orders`, { kind: 'table', place: 'T8' }))).id;
+    await ok(counter.post(`${B}/orders/${o}/items`, { itemId: s.items['Butter Naan'], delta: 2 }));
+    const d = await ok(p.get('/serve/reports/daily'));
+    expect(d.dayClose.closed).toBeNull();
+    expect(d.dayClose.bills).toMatchObject({ printed: 2, settled: 1, voided: 0, first: a.bill.billNo, last: u.bill.billNo });
+    expect(d.dayClose.bills.unpaid).toEqual([expect.objectContaining({ billNo: u.bill.billNo, place: 'T7', totalPaise: u.bill.totalPaise })]);
+    expect(d.dayClose.left.orders).toEqual([{ place: 'T8', paise: 12_000 }]);
+    expect(d.dayClose.todo).toEqual({ djuboNoMode: [], deskMissing: [], noRent: [], waitingRoom: [], notInDjubo: [] });
+    expect(d.dayClose.money).toEqual({ tips: [], discountsAtPayment: { n: 0, paise: 0 }, cancelledReceipts: [] });
+    expect(d.dayClose.closesAt).toBeGreaterThan(Date.now());
+
+    // Yesterday closed by itself: what the close saved at that moment, not what is open now.
+    const add = (x: string, n: number) => new Date(Date.parse(x) + n * 86_400_000).toISOString().slice(0, 10);
+    const y = add(d.day, -1);
+    const totals = { billed: [], tabs: [{ place: 'Sample Tab', guest: 'Sample Regular', since: add(y, -9), paise: 45_000, old: true }],
+      carried: { openOrders: [{ place: 'T3', paise: 9_000 }], unpaidBills: [] }, tips: [], discountsAtPayment: { n: 0, paise: 0 },
+      noRent: [{ room: '101', guestName: 'Sample Stayer', coveredTo: y }], waitingRoom: ['Sample Waiter'] };
+    await q(`INSERT INTO shift_closes (id, business_id, shift_day, opening_float_paise, counted, counted_paise, expected_paise, difference_paise, difference_reason, totals,
+      closed_by, closed_at, counted_at, auto) VALUES (?, ?, ?, 0, '{}', 0, 0, 0, NULL, ?, NULL, ?, NULL, 1)`, crypto.randomUUID(), businessId, y, JSON.stringify(totals), Date.now() - 3_600_000);
+    const c = (await ok(p.get(`/serve/reports/daily?day=${y}`))).dayClose;
+    expect(c.closed).toMatchObject({ auto: true, by: null });
+    expect(c.left).toEqual({ orders: [{ place: 'T3', paise: 9_000 }], tabs: [{ place: 'Sample Tab', guest: 'Sample Regular', since: add(y, -9), paise: 45_000, old: true }] });
+    expect(c.todo.noRent).toEqual([{ room: '101', guest: 'Sample Stayer' }]);
+    expect(c.todo.waitingRoom).toEqual(['Sample Waiter']);
+  });
+});
+
 describe('a cancelled dish is never waiting or late', () => {
   it('takes a cancel off the KOT it cancelled, even when the dish is ordered again after', async () => {
     const s = await setupBusiness();

@@ -7849,8 +7849,6 @@ function rpDaily(d, sv, today) {
       rows: () => d.lateCheckIns.map((x) => rpLst(html`<b>${x.room}</b> · ${x.guestName ?? ''}`, `check-in was ${rpDd(x.checkIn)}${x.byName ? ` · ${x.byName}` : ''}`, '')) },
     ...(d.noInvoice.length ? [{ g: 'ops', k: 'noInv', t: 'Checked out with no room invoice', sub: rpPl(d.noInvoice.length, 'room'), amt: String(d.noInvoice.length), look: true,
       rows: () => d.noInvoice.map((x) => rpLst(html`<b>${x.room}</b> · ${x.guestName ?? ''}`, x.rentUnknown ? 'rent not known' : 'no rent on the bill', '', true)) }] : []),
-    { g: 'ops', k: 'close', t: 'Day close', sub: d.shiftClose ? (d.shiftClose.noCount ? 'closed, no count' : d.shiftClose.countedAt ? 'drawer counted' : 'drawer not counted') : 'drawer not counted',
-      amt: d.shiftClose ? (d.shiftClose.differencePaise ? rr(d.shiftClose.differencePaise) : 'closed') : 'open', look: !d.shiftClose || !!d.shiftClose.differencePaise },
     { g: 'inv', k: 'bar', t: 'Bar count', sub: `${rpPl(d.bar.counts, 'count')} · ${d.barLines.filter((x) => x.qty < 0).length} short, ${d.barLines.filter((x) => x.qty > 0).length} extra`, amt: rr(d.bar.missingPaise), look: d.bar.missingPaise > 0, inline: () => rpBarLines(d.barLines) },
     { g: 'rec', k: 'series', t: 'Bill numbers', sub: missingNos.length ? missingNos.slice(0, 3).join(', ') : `${rpSum(d.series, (x) => x.count)} bills, ${rpSum(d.creditNoteSeries, (x) => x.count)} credit notes`, amt: missingNos.length ? `${missingNos.length} missing` : 'in order', look: missingNos.length > 0 },
   ];
@@ -7858,15 +7856,63 @@ function rpDaily(d, sv, today) {
     const c = C.find((x) => x.k === sv.sub);
     return html`<div class="rp-card">${rpTot(c.t, c.sub, c.amt)}${c.rows()}</div><p class="rp-small">Read only.</p>`;
   }
-  const G = [['leak', 'Leakage', 'Money that could go missing: food not billed, cancelled or bills changed'], ['ops', 'Operations', 'How the day ran: serving, check-ins, closing'],
+  const G = [['leak', 'Leakage', 'Money that could go missing: food not billed, cancelled or bills changed'], ['ops', 'Operations', 'How the day ran: serving, check-ins'],
     ['inv', 'Inventory', 'Stock counted against what the POS says'], ['rec', 'Records', 'Numbers in order']];
   const look = C.filter((c) => c.look);
   const row = (c) => html`${rpRow({ k: c.rows ? c.k : null, x: c.inline ? c.k : null, col: c.look ? 'warn' : 'go', lbl: c.t, sub: c.sub, amt: c.amt, cls: c.look ? 'warn' : '' })}${c.inline ? rpInl(c.k, c.inline(), c.empty) : ''}`;
-  return html`<div class="rp-card">${rpTot('To look at', `${look.length} of ${C.length} checks · amber first in each section`, String(look.length), look.length ? 'warn' : 'go')}</div>
+  const dc = rpDayClose(d.dayClose, today);
+  const lookAll = look.length + dc.rows.filter((x) => x.look).length;
+  return html`<div class="rp-card">${rpTot('To look at', `${lookAll} of ${C.length + dc.rows.length} checks · amber first in each section`, String(lookAll), lookAll ? 'warn' : 'go')}</div>
+    <div class="rp-card"><div class="rp-sec"><div class="rp-h" style="margin:0">Day close</div><span class="pill ${dc.closed ? 'good' : 'warn'}">${dc.closed ? 'closed' : 'open'}</span></div>
+      <div class="rp-lbl" style="margin-top:4px">${dc.head}</div><div class="rp-small" style="margin-bottom:4px">${dc.sub}</div>
+      ${[...dc.rows.filter((x) => x.look), ...dc.rows.filter((x) => !x.look)].map(row)}</div>
     ${G.map(([g, name, about]) => { const xs = C.filter((c) => c.g === g); const n = xs.filter((c) => c.look).length;
       return html`<div class="rp-card"><div class="rp-sec"><div class="rp-h" style="margin:0">${name}</div><span class="pill ${n ? 'warn' : 'good'}">${n ? `${n} to look at` : 'all fine'}</span></div>
         <div class="rp-small" style="margin:2px 0 4px">${about}</div>${[...xs.filter((c) => c.look), ...xs.filter((c) => !c.look)].map(row)}</div>`; })}
     <p class="rp-small">Same checks as the Daily check on the PC. Nothing here can be changed from the phone.</p>`;
+}
+/**
+ * The Daily check's Day close (owner, 1 Dec 2026): closed (by whom, when, by hand or by itself) or the day so far; bills;
+ * what was left open; what needed doing before the close; other money. Each line opens below; amber first.
+ */
+function rpDayClose(x, today) {
+  const when = (ms) => (ms ? new Date(ms).toLocaleString('en-IN', { hour: 'numeric', minute: '2-digit', weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) : '');
+  const c = x.closed;
+  const B = x.bills, L = x.left, T = x.todo, M = x.money;
+  const oldTabs = L.tabs.filter((t) => t.old);
+  const todoN = T.djuboNoMode.length + T.deskMissing.length + T.noRent.length + T.waitingRoom.length + T.notInDjubo.length;
+  const tipsP = rpSum(M.tips, (t) => t.paise);
+  const z = (n) => (n ? String(n) : '0');
+  const rows = [
+    { t: c ? 'Bills' : 'Bills so far', sub: B.first ? `${B.first} → ${B.last}` : 'none printed yet', amt: String(B.printed), look: B.unpaid.length > 0, x: 'dcBills',
+      inline: () => [rpLst('Printed', '', String(B.printed)), rpLst('Settled', '', String(B.settled)), rpLst('Voided', '', String(B.voided)),
+        rpLst(c ? 'Printed, not paid at close' : 'Printed, not paid yet', '', B.unpaid.length ? String(B.unpaid.length) : 'none', B.unpaid.length > 0),
+        ...B.unpaid.map((u) => rpLst(html`<b>${u.place}</b> · bill ${u.billNo}${u.guest ? ` · ${u.guest}` : ''}`, '', rr(u.totalPaise), true))] },
+    { t: c ? 'Left open at close' : 'Open now', sub: `${rpPl(L.orders.length, 'table')} · ${rpPl(L.tabs.length, 'tab')}${oldTabs.length ? ` · ${oldTabs.length} old` : ''}`,
+      amt: String(L.orders.length + L.tabs.length), look: oldTabs.length > 0, x: 'dcOpen', empty: c ? 'Nothing was left open.' : 'Nothing open.',
+      inline: () => [...L.orders.map((o) => rpLst(html`<b>${o.place}</b>`, 'table', rr(o.paise))),
+        ...L.tabs.map((t) => rpLst(html`<b>${t.place}</b>${t.guest ? ` · ${t.guest}` : ''}`, `tab since ${rpDd(t.since)}${t.old ? ' · past the tab limit' : ''}`, rr(t.paise), t.old))] },
+    { t: 'Needed before closing', sub: todoN ? [T.noRent.length ? rpPl(T.noRent.length, 'guest') + ' with no rent for the night' : '', T.djuboNoMode.length ? `${T.djuboNoMode.length} Djubo payments with no mode` : '',
+        T.waitingRoom.length ? `${T.waitingRoom.length} waiting for a room` : '', T.notInDjubo.length ? `${T.notInDjubo.length} not in Djubo` : '', T.deskMissing.length ? `${T.deskMissing.length} desk money with no receipt` : ''].filter(Boolean).join(' · ') : 'all done',
+      amt: String(todoN), look: todoN > 0, x: 'dcTodo',
+      inline: () => [...T.noRent.map((g) => rpLst(html`<b>${g.room}</b> · ${g.guest}`, c ? 'no rent for the night when the day closed' : 'rent paid to today · check out, or add tonight', '', true)),
+        ...T.djuboNoMode.map((p) => rpLst(html`<b>${p.rooms ?? ''}</b> · ${p.guest ?? ''}`, `marked paid in Djubo by ${p.by ?? ''} · pick cash or UPI`, rr(p.amountPaise), true)),
+        ...T.waitingRoom.map((g) => rpLst(html`<b>${g}</b>`, 'checked in, waiting for a room', '', true)),
+        ...T.notInDjubo.map((g) => rpLst(html`<b>${g.guest}</b>`, `desk reservation for ${rpDd(g.checkIn)} not in Djubo yet`, '', true)),
+        ...T.deskMissing.map((g) => rpLst(html`<b>${g.guest ?? ''}</b>`, 'desk money in Djubo with no POS receipt', rr(g.amountPaise), true)),
+        rpLst('Djubo payments with no cash or UPI picked', '', z(T.djuboNoMode.length)), rpLst('Guests with no rent for the night', '', z(T.noRent.length)),
+        rpLst('Guests waiting for a room', '', z(T.waitingRoom.length)), rpLst('Desk reservations not in Djubo', '', z(T.notInDjubo.length))] },
+    { t: 'Other money', sub: 'tips · discounts at payment · cancelled receipts', amt: tipsP || M.discountsAtPayment.paise || M.cancelledReceipts.length ? '' : 'none', look: M.cancelledReceipts.length > 0, x: 'dcMoney',
+      inline: () => [rpLst('Tips', M.tips.map((t) => `${t.n} by ${t.mode ?? ''}`).join(' · '), rr(tipsP)), rpLst('Discounts given at payment', M.discountsAtPayment.n ? rpPl(M.discountsAtPayment.n, 'bill') : '', rr(M.discountsAtPayment.paise)),
+        rpLst('Cancelled receipts', '', String(M.cancelledReceipts.length), M.cancelledReceipts.length > 0),
+        ...M.cancelledReceipts.map((r) => rpLst(html`<b>${r.receiptNo ?? ''}</b>`, `${r.reason}${r.by ? ` · ${r.by}` : ''} · ${rpTm(r.at)}`, rr(r.totalPaise), true))] },
+  ];
+  return {
+    closed: !!c,
+    head: c ? (c.auto ? `Closed by itself at ${when(c.at)}` : `Closed by ${c.by ?? 'a manager'} at ${when(c.at)}`) : today ? 'Open · so far' : 'Not closed yet',
+    sub: c ? (c.auto ? 'nobody closed it by hand' : 'closed by hand') : `closes by itself at ${when(x.closesAt)} if nobody closes it`,
+    rows: rows.map((r) => ({ ...r, k: r.x, rows: null })),
+  };
 }
 /** The bar's counts, each item's difference over the day, under its stock category; most money missing first. */
 function rpBarLines(lines) {
