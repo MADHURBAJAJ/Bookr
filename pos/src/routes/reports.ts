@@ -10,7 +10,7 @@ import { can } from '../permissions';
 import { clock, bizOf, loadBusiness, type Business } from '../util';
 import { billNo, billTaxRows, creditNoteNo, fyOf, type TaxRow } from '../billing';
 import type { AppEnv } from '../types';
-import { occupancy, roomNight, roomRevenueByDay } from './frontdesk';
+import { doubleBookings, occupancy, roomNight, roomRevenueByDay } from './frontdesk';
 import { drawersOfDay } from './drawers';
 import { cancelledReceipts } from './receipt-cancels';
 import { deskAll } from '../rooms';
@@ -208,6 +208,8 @@ export async function dailyCheckData(db: DB, b: Business, bid: string, day: stri
     day, fy, cancelledReceipts: cancelledReceiptsOfDay,
     // Checked out with a booking team advance never received (1 Dec 2026): a manager decides.
     teamNotReceived: await teamNotReceived(db, bid),
+    // Djubo bookings that clash from this night on (1 Dec 2026).
+    dupes: await doubleBookings(db, b, day),
     // Djubo money reception marked this day that POS receipts on the room bill cover (28 Nov 2026): not asked about, listed.
     djuboCovered: (await deskAll(db, bid)).filter((r) => r.coveredBy.length && r.deskPaidAt && shiftDayAt(r.deskPaidAt, b.shift_start_hour) === day)
       .map((r) => ({ extRef: r.extRef, guestName: r.guestName, enteredBy: r.enteredBy, deskPaidPaise: r.deskPaidPaise, coveredBy: r.coveredBy })),
