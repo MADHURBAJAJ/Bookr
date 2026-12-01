@@ -357,7 +357,7 @@ function problem(read: { amountPaise: number | null; failed: boolean; kind: stri
     if (read.kind !== 'card') return { note: 'This does not look like a card slip.', diffless: true };
     if (read.failed) return { note: 'The slip shows a declined charge. Take the payment again.', diffless: true };
     if (!read.amountPaise) return { note: 'The amount could not be read.', diffless: true };
-    if (sameUtr) return { note: 'The same approval code and amount are on an earlier slip.' };
+    if (sameUtr) return { note: 'The same approval code and amount are on an earlier slip.', diffless: true };
     return null;
   }
   if (read.failed) return { note: 'The screenshot shows a failed or pending payment.', diffless: true };

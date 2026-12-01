@@ -349,7 +349,11 @@ describe('card slips (1 Dec 2026)', () => {
     expect(st[ids.K13]).toMatchObject({ status: 'needs', read_note: 'The slip shows a declined charge. Take the payment again.' });
     expect(st[ids.K14]).toMatchObject({ status: 'needs', read_note: 'This is a UPI screenshot, not a card slip.' });
     expect(st[ids.K15]).toMatchObject({ status: 'matched' });
-    expect(st[ids.K16]).toMatchObject({ status: 'needs', read_note: 'The same approval code and amount are on an earlier slip.' });
+    expect(st[ids.K16]).toMatchObject({ status: 'needs', diff_paise: null, read_note: 'The same approval code and amount are on an earlier slip.' });
+    // The three card notes come with no difference: only Wrong slip is offered.
+    expect([st[ids.K13].diff_paise, st[ids.K14].diff_paise]).toEqual([null, null]);
+    const needs = (await view()).json.needs;
+    expect(needs.find((u: any) => u.id === ids.K16)).toMatchObject({ mode: 'card', diffPaise: null });
     // K16 was ₹640 ticked but the slip read ₹366: the same slip as K15, so it needs a look whatever the amount.
     expect((await sa('POST', `/pos/staff-proof/uploads/${ids.K11}/reason`, { body: { reason: 'tip' } })).json.status).toBe('explained');
     expect((await sa('POST', `/pos/staff-proof/uploads/${ids.K13}/reason`, { body: { reason: 'wrong' } })).json.status).toBe('removed');
