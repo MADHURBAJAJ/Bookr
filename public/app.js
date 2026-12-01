@@ -252,9 +252,8 @@ const NAV = [
   { key: 'days', label: 'Days', needs: 'bank.link', group: 'Daily work', badge: 'days', when: (b) => !b.cashBooks },
   // WhatsApp inbox (approved 24 Nov 2026): guest payment photos and bills from the WhatsApp groups.
   { key: 'whatsapp', label: 'WhatsApp', needs: 'wa.review', group: 'Daily work', when: (b) => !b.cashBooks },
-  // Payment checks (approved 29 Nov 2026) stopped 1 Dec 2026: payments are matched from the Staff app only (Payment proof);
-  // the Guest payment group is kept for exceptional cases and not matched. The screen is still there at #paychecks.
-  { key: 'paychecks', label: 'Payment checks', needs: 'wa.review', group: 'Daily work', when: () => false },
+  // Payment checks (approved 29 Nov 2026): what Bookr ticked and asked in the Guest payment group, for the accountant.
+  { key: 'paychecks', label: 'Payment checks', needs: 'wa.review', group: 'Daily work', when: (b) => !b.cashBooks },
   // Payment proof (approved 30 Nov 2026): staff tick the UPI bills and receipts one payment covers and add its screenshot.
   { key: 'proof', label: 'Payment proof', needs: 'proof.review', group: 'Daily work', when: (b) => !b.cashBooks },
   // Restaurant POS (approved 14 Nov 2026): its bills, receipts and shift closes, and Connect POS.
@@ -11030,8 +11029,9 @@ async function waGroupsView(biz) {
     <td><input data-f="department" list="wadeps" value="${g.department ?? ''}" placeholder="Department" style="min-height:36px"></td>
     <td><select data-f="defaultHeadId" class="compact">${headOpts(g.defaultHeadId)}</select></td>
     <td>${g.active ? html`<span class="chip ok">On</span>` : html`<span class="chip mute">Off</span>`}</td>
-    <td><label class="tiny" style="white-space:nowrap" title="Guest payment group. From 1 Dec 2026 the POS Payments list is matched from the Staff app only; this group is not matched"><input type="checkbox" data-wgproof ${g.posProof ? 'checked' : ''}> POS proof</label></td>
-    <td>${g.postChecks ? html`<span class="chip ok">Posting checks</span>` : ''}</td>
+    <td><label class="tiny" style="white-space:nowrap" title="Guest payment proof (UPI screenshots, card slips, cash on bill photos) for the POS Payments list"><input type="checkbox" data-wgproof ${g.posProof ? 'checked' : ''}> POS proof</label></td>
+    <td>${g.posProof && biz.actions.includes('wa.post') ? html`<label class="tiny" style="white-space:nowrap" title="Bookr puts ✅ on matching proof and asks in this group about what does not, from the reception number (at most 60 an hour)"><input type="checkbox" data-wgpost ${g.postChecks ? 'checked' : ''}> Post checks</label>`
+      : g.postChecks ? html`<span class="chip ok">Posting checks</span>` : ''}</td>
     <td style="white-space:nowrap"><button type="button" class="btn plain wa-b" data-wgsave>Save</button>
       <button type="button" class="btn plain wa-b" data-wgon="${g.active ? '' : '1'}">${g.active ? 'Stop reading' : 'Read'}</button><span class="form-msg"></span></td></tr>`;
   render(shell(biz, 'wagroups', 'WhatsApp groups', 'Photos are taken only from groups that are on. The listener on the billing PC sends the groups it can see.', html`
