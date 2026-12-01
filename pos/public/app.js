@@ -5524,7 +5524,13 @@ function costText(lines, pricePaise) {
 /** The ingredient lines of a row, editable: amounts, remove (×), and add an ingredient. */
 function lineEditor(x, rowId) {
   const choices = [...ui.st.items.filter((i) => i.active).map((i) => [i.id, `${i.name} (${i.unit})`]), ...ui.newPool.map((n) => [n.key, `${ui.mkNew[n.key]?.name ?? n.name} (${n.unit}, new)`])];
-  const addForm = html`<form class="mkadd"><select class="in" data-model="maChoice" aria-label="Ingredient to add to ${x.menuItem}"><option value="">Choose a stock item</option>${choices.map(([v, t]) => html`<option value="${v}" ${ui.maChoice === v ? 'selected' : ''}>${t}</option>`)}<option value="__new" ${ui.maChoice === '__new' ? 'selected' : ''}>New stock item…</option></select>
+  // The stock item by search (owner, 1 Dec 2026): any part of its name.
+  const chosen = choices.find(([v]) => v === ui.maChoice);
+  const iHits = searchHits(choices, ui.maQ, ([, t]) => t);
+  const addForm = html`<form class="mkadd">${ui.maChoice ? html`<span class="pick-chosen">${ui.maChoice === '__new' ? 'New stock item' : chosen?.[1] ?? ''} <button type="button" class="lnx" data-act="maClear" title="Choose another" aria-label="Choose another stock item">×</button></span>`
+    : html`<div class="pick-wrap"><input class="in" type="search" data-model="maQ" data-live value="${ui.maQ ?? ''}" placeholder="Search stock items" aria-label="Ingredient to add to ${x.menuItem}" autofocus>
+      ${(ui.maQ ?? '').trim() ? html`<div class="pick-list">${iHits.slice(0, 12).map(([v, t]) => html`<button type="button" class="pick-row" data-act="maPick" data-id="${v}"><span>${t}</span></button>`)}
+        <button type="button" class="pick-row" data-act="maPick" data-id="__new"><span>+ New stock item${(ui.maQ ?? '').trim() ? ` “${ui.maQ.trim()}”` : ''}</span></button></div>` : ''}</div>`}
       ${ui.maChoice === '__new' ? html`<input class="in" data-model="maName" value="${ui.maName ?? ''}" placeholder="Name, e.g. Paneer" aria-label="New stock item name">
         <select class="in mkunit" data-model="maUnit" aria-label="Counted in">${['g', 'ml', 'pcs'].map((u) => html`<option ${ui.maUnit === u ? 'selected' : ''}>${u}</option>`)}</select>
         <input class="in mkqty" inputmode="numeric" data-model="maPackSize" value="${ui.maPackSize ?? ''}" placeholder="in one pack" aria-label="Units in one pack (1000 for 1 kg)">` : ''}
@@ -5571,8 +5577,18 @@ function recipesTab() {
     const open = cache.menu.filter((m) => m.active && !withRecipe.includes(m.id)).sort((a, b) => (a.category === b.category ? (a.name < b.name ? -1 : 1) : a.category < b.category ? -1 : 1));
     const m = cache.menu.find((y) => y.id === x.menuItemId);
     add = html`<section class="panel addpanel"><h2>Add a recipe</h2>${errorBox()}
-      <label class="f">Menu item<select class="in" data-act-change="rdPick" aria-label="Menu item"><option value="">Choose a menu item</option>${open.map((y) => html`<option value="${y.id}" ${x.menuItemId === y.id ? 'selected' : ''}>${y.name} — ${y.category}${y.openPrice ? '' : ` · sells at ${rs(y.pricePaise)}`}</option>`)}</select></label>
-      <p class="small quiet" style="margin-top:4px">Only items without a recipe are listed. Type to jump to a name.</p>
+      ${x.menuItemId ? html`<div class="row" style="align-items:baseline"><strong>${m?.name ?? x.menuItem}</strong><span class="small quiet">${m?.category ?? ''}${m && !m.openPrice ? ` · sells at ${rs(m.pricePaise)}` : ''}</span>
+          <button class="btn sm ghost" type="button" data-act="rdChange">Change item</button></div>`
+        : (() => {
+          // Search by any part of the name or section (owner, 1 Dec 2026), not a long list that only jumps to the first letters.
+          const hits = searchHits(open, ui.rdQ, (y) => `${y.name} ${y.category}`);
+          const had = (ui.rdQ ?? '').trim().length >= 2 ? searchHits(cache.menu.filter((y) => y.active && withRecipe.includes(y.id)), ui.rdQ, (y) => `${y.name} ${y.category}`).slice(0, 5) : [];
+          return html`<label class="f">Menu item<input class="in" type="search" data-model="rdQ" data-live value="${ui.rdQ ?? ''}" placeholder="Type part of the name, e.g. bomb or paneer" aria-label="Search menu items" autofocus></label>
+            <div class="pick-list">${hits.slice(0, 40).map((y) => html`<button type="button" class="pick-row" data-act="rdPickId" data-id="${y.id}"><span>${y.name}</span><span class="small quiet">${y.category}${y.openPrice ? '' : ` · ${rs(y.pricePaise)}`}</span></button>`)}
+              ${hits.length > 40 ? html`<p class="small quiet">${hits.length - 40} more: type more of the name.</p>` : ''}
+              ${!hits.length ? html`<p class="small quiet">${(ui.rdQ ?? '').trim() ? 'No item without a recipe matches.' : 'Every menu item has a recipe.'}</p>` : ''}</div>
+            ${had.length ? html`<div class="small" style="margin-top:6px">Already have a recipe: ${had.map((y, i) => html`${i ? ' · ' : ''}<button type="button" class="linkbtn" data-act="rcEdit" data-id="${y.id}">${y.name} (edit)</button>`)}</div>` : ''}`;
+        })()}
       ${x.menuItemId ? html`${aiBox(x)}<div class="rdlines">${lineEditor(x, 'rd')}</div>${newNote(x)}
         <div class="costline"><span class="quiet">Cost per serving</span>${costText(x.lines, m?.openPrice ? 0 : m?.pricePaise)}</div>` : ''}
       <div class="row" style="margin-top:12px"><button class="btn pri" type="button" data-act="rdSave" ${x.menuItemId && x.lines.length ? '' : 'disabled'}>Save recipe</button><button class="btn ghost" type="button" data-act="rdCancel">Cancel</button></div></section>`;
@@ -5612,7 +5628,19 @@ function recipesTab() {
   return html`${top}${add}${ui.mkOpen ? makePanel() : ''}${saved}`;
 }
 actions.rcMakeToggle = () => { ui.mkOpen = !ui.mkOpen; ui.error = null; rerender(); };
-actions.rdNew = () => { ui.rd = { mode: 'add', menuItemId: '', menuItem: '', category: '', lines: [] }; ui.mkAdd = null; ui.error = null; rerender(); };
+actions.rdNew = () => { ui.rdQ = ''; ui.rd = { mode: 'add', menuItemId: '', menuItem: '', category: '', lines: [] }; ui.mkAdd = null; ui.error = null; rerender(); };
+/** Items whose text has every typed word in it, anywhere (accents, case and punctuation ignored); the ones starting with it first. */
+function searchHits(list, q, text) {
+  const norm = (t) => String(t ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const words = norm(q).split(' ').filter(Boolean);
+  if (!words.length) return list;
+  const hit = list.filter((y) => { const t = ` ${norm(text(y))}`; return words.every((w) => t.includes(w)); });
+  return hit.sort((a, b) => Number(!` ${norm(text(a))}`.includes(` ${words[0]}`)) - Number(!` ${norm(text(b))}`.includes(` ${words[0]}`)));
+}
+actions.rdPickId = (d) => actions.rdPick(d, { value: d.id });
+actions.maPick = (d) => { ui.maChoice = d.id; if (d.id === '__new' && !ui.maName) ui.maName = (ui.maQ ?? '').trim(); rerender(); };
+actions.maClear = () => { ui.maChoice = ''; rerender(); };
+actions.rdChange = () => { ui.rd = { mode: 'add', menuItemId: '', menuItem: '', category: '', lines: [] }; ui.mkAdd = null; rerender(); };
 actions.rdPick = (_d, el) => {
   const m = cache.menu.find((y) => y.id === el.value);
   ui.rd = { mode: 'add', menuItemId: m?.id ?? '', menuItem: m?.name ?? '', category: m?.category ?? '', lines: [] };
@@ -5740,7 +5768,7 @@ actions.mkCatsNone = (d) => { const bar = d.bar === '1'; const drop = new Set(ui
 actions.mkDetail = (_d, el) => { ui.mkDetail = el.value; rerender(); };
 // Ingredient lines: remove one, or add a stock item (existing, proposed, or new) to a recipe before saving.
 actions.mkLineX = (d) => { const p = rowOf(d.id); p.lines.splice(Number(d.i), 1); p.edited = true; if (!p.lines.length) ui.mkSel = ui.mkSel.filter((x) => x !== d.id); rerender(); };
-actions.mkAdd = (d) => { Object.assign(ui, { mkAdd: d.id, maChoice: '', maQty: '', maName: '', maUnit: 'g', maPackSize: '' }); ui.error = null; rerender(); };
+actions.mkAdd = (d) => { Object.assign(ui, { mkAdd: d.id, maChoice: '', maQ: '', maQty: '', maName: '', maUnit: 'g', maPackSize: '' }); ui.error = null; rerender(); };
 actions.mkAddCancel = () => { ui.mkAdd = null; rerender(); };
 actions.mkAddGo = (d) => {
   const p = rowOf(d.id);
