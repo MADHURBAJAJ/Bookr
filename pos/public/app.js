@@ -7973,7 +7973,12 @@ function rpSubTitle(rep, k, d, today) {
 let pfAppTimer = null;
 function stopProofApp() { if (pfAppTimer) { clearInterval(pfAppTimer); pfAppTimer = null; } }
 const PF_REF = { bill: 'b', receipt: 'r', advance: 'a' };
-const pfRef = (it) => `${PF_REF[it.kind] ?? 'b'}:${it.id}`;
+// Bookr sends each item's key (1 Dec 2026): b:/r: for UPI, cb:/cr: for a card slip. Older lists have none.
+const pfRef = (it) => it.key ?? `${PF_REF[it.kind] ?? 'b'}:${it.id}`;
+const pfCardRef = (ref) => ref.startsWith('cb:') || ref.startsWith('cr:');
+/** 'card' or 'upi' for what is ticked now, or '' when nothing is. A photo is one or the other, never both. */
+const pfSelMode = (sv) => { const r = [...sv.sel][0]; return r ? (pfCardRef(r) ? 'card' : 'upi') : ''; };
+const pfChip = (it) => (it.mode === 'card' ? html` <span class="pf-card">CARD</span>` : '');
 const pfDay = (d) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '');
 const pfStay = (a) => [pfDay(a.stayFrom), pfDay(a.stayTo)].filter(Boolean).join('–');
 async function proofApp(bid, job) {
@@ -8016,20 +8021,25 @@ function proofDesk(sv, d) {
   const sel = all.filter((it, i, a) => sv.sel.has(pfRef(it)) && a.findIndex((x) => pfRef(x) === pfRef(it)) === i);
   const tot = sel.reduce((t, it) => t + it.amountPaise, 0);
   const totBar = html`<div class="pf-tot"><span>${sel.length ? `${sel.length} ticked` : 'Tick what the payment covers'}</span><span class="big">${rs(tot)}</span></div>`;
-  if (sv.screen === 'sent') return html`${totBar}<div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? 'Photo taken' : 'Screenshot uploaded'}. Carry on with your work.</div>
+  const slip = sv.sentMode === 'card';
+  if (sv.screen === 'sent') return html`${totBar}<div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? (slip ? 'Card slip photo taken' : 'Photo taken') : slip ? 'Card slip uploaded' : 'Screenshot uploaded'}. Carry on with your work.</div>
+    ${sv.sentRes?.cardLast4 ? html`<div class="m">Card ••${sv.sentRes.cardLast4}${sv.sentRes.cardApproval ? ` · approval ${sv.sentRes.cardApproval}` : ''}</div>` : ''}
     <div class="pf-chk">${sv.sent.map((it) => html`<span class="y">✓ ${it.no} · ${rs(it.amountPaise)}</span>`)}</div>
     <button class="pf-opt main" type="button" data-act="pfBack">Next payment</button></div>`;
   if (sv.screen === 'why') {
-    const u = sv.open; const more = (u.diffPaise ?? 0) > 0;
+    const u = sv.open; const more = (u.diffPaise ?? 0) > 0; const card = u.mode === 'card' || (u.items ?? []).some((x) => x.mode === 'card');
+    const wrong = card ? 'Wrong slip' : 'Wrong screenshot';
     // A read problem with no amount to compare (not a payment, the same UTR again): only "Wrong screenshot".
     if (u.diffPaise == null) return html`<div class="sv-body pf-body"><div class="pf-toast warn">${u.note ?? 'Bookr could not use this screenshot.'}</div>
       ${u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">See the screenshot</button>` : ''}
-      <div class="pf-opts"><button class="pf-opt" type="button" data-act="pfWhy" data-r="wrong">Wrong screenshot</button></div>
+      <div class="pf-opts"><button class="pf-opt" type="button" data-act="pfWhy" data-r="wrong">${wrong}</button></div>
       <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
-    const opts = more ? [['tip', 'Tip'], ['other_receipt', `Also pays something else: take a receipt in the POS for ${rs(Math.abs(u.diffPaise))}, then tick it`], ['wrong', 'Wrong screenshot']]
-      : [['discount', 'Discount'], ['part_cash', `${rs(Math.abs(u.diffPaise ?? 0))} paid in cash`], ['wrong', 'Wrong screenshot']];
-    return html`<div class="sv-body pf-body"><div class="pf-toast warn">In Needs you: screenshot ${rs(u.amountPaise ?? 0)}, ticked ${rs(u.tickedPaise ?? 0)}</div>
-      ${u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">See the screenshot</button>` : ''}
+    // A card slip for less than the bill may have the rest on another slip (other_slip, 1 Dec 2026).
+    const opts = more ? [['tip', 'Tip'], ['other_receipt', `Also pays something else: take a receipt in the POS for ${rs(Math.abs(u.diffPaise))}, then tick it`], ['wrong', wrong]]
+      : card ? [['part_cash', `Rest in cash (${rs(Math.abs(u.diffPaise ?? 0))})`], ['discount', 'Discount'], ['other_slip', 'Rest on another slip'], ['wrong', wrong]]
+      : [['discount', 'Discount'], ['part_cash', `${rs(Math.abs(u.diffPaise ?? 0))} paid in cash`], ['wrong', wrong]];
+    return html`<div class="sv-body pf-body"><div class="pf-toast warn">In Needs you: ${card ? 'card slip' : 'screenshot'} ${rs(u.amountPaise ?? 0)}, ticked ${rs(u.tickedPaise ?? 0)}</div>
+      ${u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">${card ? 'See the slip' : 'See the screenshot'}</button>` : ''}
       <div class="pf-ask">Why ${rs(Math.abs(u.diffPaise ?? 0))} ${more ? 'more' : 'less'}?</div>
       <div class="pf-opts">${opts.map(([k, t]) => html`<button class="pf-opt" type="button" data-act="pfWhy" data-r="${k}">${t}</button>`)}</div>
       <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
@@ -8039,17 +8049,20 @@ function proofDesk(sv, d) {
   const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab === 'w' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${(d.waiting ?? []).length}</button>
     <button type="button" class="${sv.tab === 'n' ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you ${(d.needs ?? []).length}</button>
     <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${(d.done ?? []).length}</button></div>`;
-  // Place and guest first (owner, 30 Nov 2026); the bill or receipt number and time small below. All of it is UPI.
-  const row = (it) => html`<label class="pf-it"><input type="checkbox" data-act-change="pfTick" data-ref="${pfRef(it)}" ${sv.sel.has(pfRef(it)) ? 'checked' : ''}>
-    <span class="grow"><span class="pl">${pfPlace(it) || it.no}</span>${pfGuest(it) ? html` · <span class="gu">${pfGuest(it)}</span>` : ''}<br><span class="m">${it.kind === 'receipt' ? `Receipt ${it.no ?? ''}` : it.no} · ${it.shiftDay && it.shiftDay !== d.shiftDay ? `${pfDay(it.shiftDay)} shift · ` : ''}${it.at ? time(it.at) : ''}</span></span><span class="amt">${rs(it.amountPaise)}</span></label>`;
+  // Place and guest first (owner, 30 Nov 2026); the bill or receipt number and time small below. Card items carry a CARD
+  // chip (1 Dec 2026); once one kind is ticked, the other kind is greyed out.
+  const selMode = pfSelMode(sv);
+  const off = (it) => !!selMode && (pfCardRef(pfRef(it)) ? 'card' : 'upi') !== selMode;
+  const row = (it) => html`<label class="pf-it${off(it) ? ' off' : ''}"><input type="checkbox" data-act-change="pfTick" data-ref="${pfRef(it)}" ${sv.sel.has(pfRef(it)) ? 'checked' : ''} ${off(it) ? 'disabled' : ''}>
+    <span class="grow"><span class="pl">${pfPlace(it) || it.no}</span>${pfGuest(it) ? html` · <span class="gu">${pfGuest(it)}</span>` : ''}${pfChip(it)}<br><span class="m">${it.kind === 'receipt' ? `Receipt ${it.no ?? ''}` : it.no} · ${it.shiftDay && it.shiftDay !== d.shiftDay ? `${pfDay(it.shiftDay)} shift · ` : ''}${it.at ? time(it.at) : ''}</span></span><span class="amt">${rs(it.amountPaise)}</span></label>`;
   // The same table or room together, with "Tick both"; the last 2 hours first, the rest of the shift folded.
   const grouped = (items) => {
     const keys = []; const by = new Map();
     for (const it of items) { const k = `${pfPlace(it)}|${pfGuest(it)}`; if (!by.has(k)) { by.set(k, []); keys.push(k); } by.get(k).push(it); }
     return keys.map((k) => { const its = by.get(k); if (its.length < 2) return row(its[0]);
-      const all2 = its.every((it) => sv.sel.has(pfRef(it)));
+      const all2 = its.every((it) => sv.sel.has(pfRef(it)) || off(it));
       return html`<div class="pf-gh"><span>${pfPlace(its[0])}${pfGuest(its[0]) ? ` · ${pfGuest(its[0])}` : ''} · ${its.length} bills · ${rs(its.reduce((t, it) => t + it.amountPaise, 0))}</span>
-        <button type="button" class="pf-link" data-act="pfTickAll" data-refs="${its.map(pfRef).join(',')}" data-on="${all2 ? '' : '1'}">${its.length === 2 ? (all2 ? 'Untick both' : 'Tick both') : all2 ? 'Untick all' : 'Tick all'}</button></div>${its.map(row)}`; });
+        <button type="button" class="pf-link" data-act="pfTickAll" data-refs="${its.filter((it) => !off(it)).map(pfRef).join(',')}" data-on="${all2 ? '' : '1'}">${its.length === 2 ? (all2 ? 'Untick both' : 'Tick both') : all2 ? 'Untick all' : 'Tick all'}</button></div>${its.map(row)}`; });
   };
   const waitingBody = () => {
     const w = d.waiting ?? []; const cut = Date.now() - 2 * 3_600_000;
@@ -8058,9 +8071,9 @@ function proofDesk(sv, d) {
     return html`${grouped(recent)}<button type="button" class="pf-fold" data-act="pfOlder">Earlier this shift · ${older.length} more ▾</button>`;
   };
   let list;
-  if (sv.tab === 'n') list = (d.needs ?? []).length ? (d.needs ?? []).map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b> · ${(u.items ?? [])[0]?.label ?? ''}<br><span class="m">${u.note ?? ''}</span></span></button>`)
+  if (sv.tab === 'n') list = (d.needs ?? []).length ? (d.needs ?? []).map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}<br><span class="m">${u.note ?? ''}</span></span></button>`)
     : html`<div class="pf-quiet">Nothing needs you.</div>`;
-  else if (sv.tab === 'd') list = (d.done ?? []).length ? (d.done ?? []).map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b><br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}</span></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)
+  else if (sv.tab === 'd') list = (d.done ?? []).length ? (d.done ?? []).map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}</span></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)
     : html`<div class="pf-quiet">Nothing matched yet today.</div>`;
   else {
     const q = sv.q.trim();
@@ -8079,7 +8092,7 @@ function proofDesk(sv, d) {
   }
   const places = [...new Set(sel.map(pfPlace))];
   return html`<div class="sv-body pf-body${sel.length ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>
-    ${sel.length && sv.tab === 'w' ? pfAct(`${sel.length} ticked${places.length === 1 && places[0] ? ` · ${places[0]}` : ''}`, tot) : ''}`;
+    ${sel.length && sv.tab === 'w' ? pfAct(`${selMode === 'card' ? 'Card slip · ' : ''}${sel.length} ticked${places.length === 1 && places[0] ? ` · ${places[0]}` : ''}`, tot) : ''}`;
 }
 function proofAdvances(sv, d) {
   const advs = d.advances ?? [];
@@ -8120,7 +8133,13 @@ actions.pfSeeShot = async (d) => {
   box.addEventListener('click', (ev) => { if (ev.target === box || ev.target.closest('.pf-view-x')) close(); });
   document.body.appendChild(box);
 };
-actions.pfTickAll = (d) => { for (const r of d.refs.split(',')) { if (d.on) ui.sv.sel.add(r); else ui.sv.sel.delete(r); } paintProof(); };
+actions.pfTickAll = (d) => {
+  const refs = d.refs.split(',').filter(Boolean);
+  // Never UPI and card together: with nothing ticked yet, the first item's kind decides.
+  const mode = pfSelMode(ui.sv) || (refs[0] && pfCardRef(refs[0]) ? 'card' : 'upi');
+  for (const r of refs) { if ((pfCardRef(r) ? 'card' : 'upi') !== mode) continue; if (d.on) ui.sv.sel.add(r); else ui.sv.sel.delete(r); }
+  paintProof();
+};
 actions.pfOlder = () => { ui.sv.showOlder = true; paintProof(); };
 actions.pfPick = (d) => { ui.sv.pick = d.id; paintProof(); };
 actions.pfBack = () => { Object.assign(ui.sv, { screen: 'list', open: null, msg: null }); proofLoad(); paintProof(); };
@@ -8128,7 +8147,7 @@ actions.pfOpen = (d) => { const u = (ui.sv.d.needs ?? []).find((x) => String(x.i
 actions.pfWhy = async (d) => {
   const sv = ui.sv;
   await serveCall('POST', `/serve/proof/uploads/${sv.open.id}/reason`, { reason: d.r });
-  sv.saved = { tip: 'Tip', other_receipt: 'Also pays something else', discount: 'Discount', part_cash: 'Part paid in cash', wrong: 'Wrong screenshot' }[d.r];
+  sv.saved = { tip: 'Tip', other_receipt: 'Also pays something else', discount: 'Discount', part_cash: 'Part paid in cash', other_slip: 'Rest on another slip', wrong: 'Wrong slip or screenshot' }[d.r];
   sv.screen = d.r === 'wrong' ? 'list' : 'saved'; if (d.r === 'wrong') sv.tab = 'w';
   await proofLoad(); paintProof();
 };
@@ -8156,7 +8175,8 @@ actions.pfShot = (d) => {
       const all = [...(sv.d.waiting ?? []), ...(sv.groups ?? []).flatMap((g) => g.items ?? [])];
       const items = desk ? [...sv.sel] : [`a:${sv.pick}`];
       const { blob, type } = await pfShrink(f);
-      await serveCall('POST', `/serve/proof/uploads?items=${encodeURIComponent(items.join(','))}&how=${d.how}`, blob, type);
+      const res = await serveCall('POST', `/serve/proof/uploads?items=${encodeURIComponent(items.join(','))}&how=${d.how}`, blob, type);
+      sv.sentRes = res ?? null; sv.sentMode = desk && items.some(pfCardRef) ? 'card' : 'upi';
       if (desk) sv.sent = items.map((r) => all.find((it) => pfRef(it) === r)).filter((x, i, a) => x && a.indexOf(x) === i);
       else sv.sentAdv = (sv.d.advances ?? []).find((x) => x.id === sv.pick);
       Object.assign(sv, { screen: 'sent', how: d.how, pick: null, q: '', groups: null }); sv.sel.clear();
