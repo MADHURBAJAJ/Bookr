@@ -651,7 +651,7 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
     // Booking changes from Djubo or MakeMyTrip waiting for a person (26 Nov 2026).
     held: await heldChanges(db, b.id),
     // A booking's rooms or beds not all in the POS (26 Nov 2026).
-    missingBeds: await missingBeds(db, b.id),
+    missingBeds: await missingBeds(db, b.id, today),
     // Nights a guest stays that no rent covers (26 Nov 2026: extensions are made in Djubo).
     nightsNotCharged: await nightsNotCharged(db, b.id),
     // A room booked twice in Djubo (1 Dec 2026).
