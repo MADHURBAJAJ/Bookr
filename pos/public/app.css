@@ -1390,6 +1390,18 @@ button.pf-row { cursor: pointer; }
 .pf-it input:checked { outline-color: var(--pri); }
 .pf-it:has(input:checked) { border-color: var(--pri); background: var(--pri-tint); }
 .pf-link { all: unset; color: var(--pri); font-weight: 700; cursor: pointer; padding: 2px 4px; }
+/* Notes and threads (owner, 1 Dec 2026). */
+.pf-note { font-style: italic; color: var(--ink); }
+.pf-new { display: inline-block; font: 700 11px/1 var(--font); border-radius: 999px; padding: 3px 7px; background: var(--bad-tint); color: var(--bad); }
+.pf-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); vertical-align: 1px; }
+.pf-opt.pf-addnote { background: var(--warn-tint); border-color: var(--warn-line); color: var(--warn); font-weight: 650; text-align: center; }
+.pf-msgs { display: grid; gap: 8px; }
+.pf-bub { max-width: 86%; border-radius: 12px; padding: 8px 10px; display: grid; gap: 3px; font-size: 14px; background: var(--panel); border: 1px solid var(--line); justify-self: start; }
+.pf-bub .w { font-size: 11.5px; font-weight: 700; color: var(--quiet); } .pf-bub .t { font-size: 11px; color: var(--quiet); }
+.pf-bub.me { justify-self: end; background: var(--pri-tint); border-color: var(--pri-line); }
+.pf-bub.them { background: var(--stay-tint); border-color: var(--stay-line); } .pf-bub.them .w { color: var(--stay); }
+.pf-compose { display: grid; grid-template-columns: 46px 1fr 70px; gap: 6px; align-items: center; }
+.pf-cam { font-size: 20px; height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; }
 .pf-fold { all: unset; box-sizing: border-box; text-align: center; border: 1px dashed var(--line); border-radius: 12px; padding: 12px; color: var(--quiet); font-size: 14px; cursor: pointer; }
 .pf-row { padding: 13px 14px; font-size: 15px; }
 .pf-act { position: fixed; left: 0; right: 0; bottom: var(--stbar, 0px); z-index: 4; max-width: 520px; margin: 0 auto; background: var(--top); color: #fff;

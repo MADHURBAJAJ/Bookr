@@ -46,9 +46,12 @@ app.use('*', async (c, next) => {
     const servedPhoto = c.req.method === 'POST' && /^\/api\/serve\/photo\/[^/]+$/.test(c.req.path);
     // A payment screenshot from the Staff app (30 Nov 2026), passed on to Bookr.
     const proofPhoto = c.req.method === 'POST' && c.req.path === '/api/serve/proof/uploads';
+    // A photo in a payment proof's thread (1 Dec 2026), passed on to Bookr.
+    const threadPhoto = c.req.method === 'POST' && /^\/api\/serve\/proof\/(uploads|advances)\/[^/]+\/thread$/.test(c.req.path);
     if (type !== 'application/json' && !(photo && ['image/jpeg', 'image/png'].includes(type))
       && !(menuPage && ['image/jpeg', 'image/png', 'application/pdf'].includes(type)) && !(servedPhoto && type === 'image/jpeg')
-      && !(proofPhoto && ['image/jpeg', 'image/png', 'application/pdf'].includes(type))) throw new HTTPException(415, { message: 'Send JSON.' });
+      && !(proofPhoto && ['image/jpeg', 'image/png', 'application/pdf'].includes(type))
+      && !(threadPhoto && ['image/jpeg', 'image/png'].includes(type))) throw new HTTPException(415, { message: 'Send JSON.' });
   }
   const t0 = performance.now();
   await next();
