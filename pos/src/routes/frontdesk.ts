@@ -495,6 +495,41 @@ frontDeskRoutes.get(`${B}/frontdesk/alerts`, requireAction('stays.edit'), async 
   return c.json({ notInDjubo: await notInDjubo(c.env.DB, b.id, clock(b).shiftDay) });
 });
 
+// ---------- a room booked twice (1 Dec 2026)
+
+/**
+ * A room booked twice in Djubo (owner, 1 Dec 2026), from tonight on: two bookings, not cancelled, with the same room or bed
+ * on the same night. A dorm counts by its beds, so several guests in one dorm are fine until a bed is taken twice. Clears
+ * only when one is cancelled in Djubo. (A softer "same guest, two rooms" note was tried and taken off the same day: groups
+ * book several rooms under one name.)
+ */
+export async function doubleBookings(db: DB, b: Business, from: string) {
+  const rows = await all<{ id: string; ext_ref: string; guest_name: string | null; room_labels: string | null; check_in: string; check_out: string; stay_id: string | null;
+    desk_paid_paise: number }>(db, `SELECT id, ext_ref, guest_name, room_labels, check_in, check_out, stay_id, coalesce(desk_paid_paise, 0) AS desk_paid_paise FROM bookings
+    WHERE business_id = ? AND source = 'djubo' AND status IN ('new', 'approved', 'checked_in') AND check_in IS NOT NULL AND check_out IS NOT NULL AND check_out > ?
+    ORDER BY check_in, created_at`, b.id, from);
+  const secs = roomsOf(b);
+  const all_ = secs.flatMap((s) => s.rooms);
+  const wholes: Record<string, string[]> = Object.assign({}, ...secs.map((s) => s.wholes));
+  const rowsFor = (label: string): string[] => {
+    const w = Object.entries(wholes).find(([k]) => flat(k) === flat(label));
+    if (w) return w[1];
+    const r = all_.find((x) => flat(x) === flat(label));
+    return r ? [r] : [];
+  };
+  const units = new Map(rows.map((r) => [r.id, new Set((r.room_labels ?? '').split(',').map((x) => x.trim()).filter(Boolean).flatMap(rowsFor))]));
+  const side = (r: (typeof rows)[number]) => ({ id: r.id, extRef: r.ext_ref, guestName: r.guest_name, stayId: r.stay_id, deskPaidPaise: r.desk_paid_paise, rooms: r.room_labels ?? '' });
+  const twice: { rooms: string[]; night: string; a: ReturnType<typeof side>; b: ReturnType<typeof side>; paidBoth: boolean }[] = [];
+  for (let i = 0; i < rows.length; i++) for (let j = i + 1; j < rows.length; j++) {
+    const x = rows[i]; const y = rows[j];
+    if (!(x.check_in < y.check_out && y.check_in < x.check_out)) continue;
+    const uy = units.get(y.id)!;
+    const shared = [...units.get(x.id)!].filter((r) => uy.has(r));
+    if (shared.length) twice.push({ rooms: shared, night: x.check_in > y.check_in ? x.check_in : y.check_in, a: side(x), b: side(y), paidBoth: x.desk_paid_paise > 0 && y.desk_paid_paise > 0 });
+  }
+  return { twice };
+}
+
 // ---------- today's board
 
 frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (c) => {
@@ -564,6 +599,8 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
     missingBeds: await missingBeds(db, b.id),
     // Nights a guest stays that no rent covers (26 Nov 2026: extensions are made in Djubo).
     nightsNotCharged: await nightsNotCharged(db, b.id),
+    // A room booked twice in Djubo (1 Dec 2026).
+    dupes: await doubleBookings(db, b, today),
     stats: { arriving: arrivals.length + live.length, inHouse: stays.length, leaving: stays.filter((s) => s.plan && s.plan <= today).length, freeTonight: Math.max(0, rooms - busy), toCollectPaise: toCollect },
     alerts: { notInDjubo: alerts, formC: await formCPending(db, b.id, t), deskToTake: desk.filter((d) => d.status !== 'checked_in').length, unplaced: unplaced?.n ?? 0,
       djuboToMode: djOpen.length, djuboLowered: dj.lowered.length, rentTwice: rentTwice.filter((x) => x.handPaise > 0) },

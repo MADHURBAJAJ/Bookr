@@ -162,5 +162,14 @@ describe('booking team advances', () => {
     expect(mixed.status).toBe(400); expect(mixed.json.error).toBe('Tick UPI and card apart.');
     expect((await desk.call('POST', '/serve/proof/uploads?items=cb:12345678-aaaa,cr:12345678-bbbb&how=upload', 'x', jpg)).status).toBe(409);   // Bookr not ready
     expect((await desk.call('POST', '/serve/proof/uploads?items=xb:12345678-aaaa&how=upload', 'x', jpg)).status).toBe(400);
+    // Notes and threads (1 Dec 2026): passed to Bookr; until Bookr is linked they say it is not ready, and bad input stops here.
+    expect((await desk.get('/serve/proof')).json.threads).toBeFalsy();
+    expect((await desk.post('/serve/proof/uploads/12345678-aaaa/note', { note: 'Sample note' })).status).toBe(409);
+    expect((await desk.post('/serve/proof/uploads/12345678-aaaa/thread', { text: '   ' })).status).toBe(400);
+    expect((await desk.post('/serve/proof/uploads/12345678-aaaa/thread', { text: 'Sample reply' })).status).toBe(409);
+    expect([400, 415]).toContain((await desk.call('POST', '/serve/proof/uploads/12345678-aaaa/thread', 'x', { 'Content-Type': 'application/pdf' })).status);
+    expect((await desk.call('POST', '/serve/proof/uploads/12345678-aaaa/thread?text=Sample', 'x', jpg)).status).toBe(409);   // a photo gets through to the route
+    expect((await desk.get('/serve/proof/advances/12345678-aaaa/thread')).status).toBe(403);   // an advance's thread: the booking team's
+    expect((await waiter.get('/serve/proof/uploads/12345678-aaaa/thread')).status).toBe(403);
   });
 });

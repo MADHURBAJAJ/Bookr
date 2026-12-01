@@ -10,6 +10,7 @@ import { bookingUnits, continuesOf, deskAll, folioLines, nightsBetween, roomTax,
 import { can, isRole } from '../permissions';
 import { basePrice, priceKey, readPrices, type Prices } from '../addons';
 import { isOnline, syncItemStations } from '../stations';
+import { doubleBookings } from './frontdesk';
 import { audit, clock, bizOf, dormWhole, loadBusiness, placeOf, SECTION_KINDS, sectionTables, tableLayout, tableList, type SectionKind } from '../util';
 import type { AppEnv } from '../types';
 
@@ -1204,6 +1205,8 @@ export async function stayBill(c: Context<AppEnv>, id: string) {
     // Djubo money covered by POS receipts on this bill (28 Nov 2026): shown with the bill's balance to take, not asked about.
     djuboCovered: (await deskAll(db, c.get('businessId'))).filter((r) => r.coveredBy.length && r.stayId && (r.stayId === s.id || group.some((g: { id: string }) => g.id === r.stayId)))
       .map((r) => ({ extRef: r.extRef, deskPaidPaise: r.deskPaidPaise, coveredPaise: r.coveredPaise, coveredBy: r.coveredBy })),
+    // This stay's room booked twice in Djubo (1 Dec 2026): which other booking to cancel.
+    dupes: (await doubleBookings(db, bizOf(c), clock(bizOf(c)).shiftDay)).twice.filter((x) => [x.a.stayId, x.b.stayId].some((id) => id && (id === s.id || group.some((g: { id: string }) => g.id === id)))),
     rentPaise: sum(['room_rent']), prepaidPaise: -sum(['prepaid']), foodPaise: sum(['charge']), paidPaise: -sum(['receipt', 'advance', 'deposit', 'credit_note']) - sum(['refund']) };
 }
 

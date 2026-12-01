@@ -2058,7 +2058,13 @@ function todayView() {
   const a = ui.audit;
   const today = fd.today;
   // Needs attention: each item says what is wrong, where, and opens the place to fix it.
+  // A room booked twice in Djubo (1 Dec 2026).
+  const dup = fd.dupes ?? { twice: [] };
+  const names = (x) => [...new Set([x.a.guestName, x.b.guestName].filter(Boolean))].join(' / ');
   const items = [
+    ...dup.twice.map((x) => ({ tone: 'bad', icon: '2×', title: `Room ${compactRooms(x.rooms.map(roomShow))} booked twice for ${dayName(x.night)}`,
+      sub: `${x.a.extRef} and ${x.b.extRef} · ${names(x)}. Cancel one in Djubo.${x.paidBoth ? ' Paid marked on both: check before picking how it was paid.' : ''}`,
+      act: x.a.stayId || x.b.stayId ? 'roomBill' : 'goTo', id: x.a.stayId ?? x.b.stayId ?? '', href: '#/rooms/list' })),
     ...fd.alerts.notInDjubo.map((x) => ({ tone: x.level === 'red' ? 'bad' : 'warn', icon: '!', title: `Not in Djubo yet: ${x.guestName}`, sub: `${x.rooms} · ${dayName(x.checkIn)} · made ${x.minutes >= 60 ? `${Math.floor(x.minutes / 60)} h` : `${x.minutes} min`} ago`, act: 'resOpen', id: x.id })),
     ...(fd.alerts.unplaced ? [{ tone: 'bad', icon: '!', title: `Djubo could not place ${plural(fd.alerts.unplaced, 'booking')}`, sub: 'Create it in Djubo by hand', act: 'goTo', href: '#/rooms/list' }] : []),
     ...(cache.stays ?? []).filter((x) => String(x.room).startsWith(WAITING_ROOM)).map((x) => ({ tone: 'warn', icon: '⌂', title: `Waiting for a room: ${x.guestName}`,
@@ -2088,13 +2094,16 @@ function todayView() {
   const arrivals = fd.arrivals.filter((x) => hit(x.guestName, x.roomLabels, x.rooms, x.roomType));
   const inTiles = partyTiles(fd.inHouse).filter(tileHit);
   const outTiles = partyTiles(fd.leaving).filter(tileHit);
+  const twiceBk = new Set(dup.twice.flatMap((x) => [x.a.id, x.b.id]));
+  const twiceStay = new Set(dup.twice.flatMap((x) => [x.a.stayId, x.b.stayId]).filter(Boolean));
+  const dupTag = (twice) => (twice ? html`<span class="status bad">Booked twice</span> ` : '');
   const tile = (t, kind) => {
     const all = t.bills.flatMap((b) => [b.head, ...b.members]);
     const first = t.bills[0].head;
     const dj = all.reduce((n, x) => n + (x.djuboPaise ?? 0), 0);
     const bal = all.reduce((n, x) => n + x.balancePaise, 0);
     const right = kind === 'out' ? (bal === 0 ? html`<span class="status ok">Ready to check out</span>` : owes(bal))
-      : html`${dj ? html`<span class="status info">Paid in Djubo ${rs(dj)}</span> ` : ''}${owes(bal - dj)}`;
+      : html`${dupTag(all.some((x) => twiceStay.has(x.id)))}${dj ? html`<span class="status info">Paid in Djubo ${rs(dj)}</span> ` : ''}${owes(bal - dj)}`;
     // A guest who left the room with the bill open (27 Nov 2026): still in house, tagged, until checked out.
     const left = all.some((x) => String(x.room).endsWith(' (left room)'));
     const sub = left ? 'left the room · bill open, check out when paid' : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`;
@@ -2123,13 +2132,13 @@ function todayView() {
       ${rq ? html`<button class="btn sm" type="button" data-act="rmQClear">Clear</button>` : ''}</div>
     <div class="today4">
       <section class="dcol attn"><div class="dch"><h2>Needs attention</h2>${items.length ? html`<span class="status ${items.some((x) => x.tone === 'bad') ? 'bad' : 'warn'}">${items.length}</span>` : html`<span class="status ok">All clear</span>`}</div>
-        ${items.length ? items.map((x) => row(html`data-act="${x.act}" data-id="${x.id ?? ''}" data-href="${x.href ?? ''}"`,
+        ${items.length ? items.map((x) => row(html`data-act="${x.act}" data-id="${x.id ?? ''}" data-href="${x.href ?? ''}" data-o="${x.o ?? ''}"`,
           html`<span class="ico t-${x.tone}" aria-hidden="true">${x.icon}</span><span><strong>${x.title}</strong><small>${x.sub}</small></span>`, '')) : html`<p class="empty">Nothing needs you right now.</p>`}
         <div class="dfoot"><button class="btn sm" type="button" data-act="advNew">Take advance (no booking yet)</button></div></section>
       <section class="dcol"><div class="dch"><h2>Arriving</h2><span class="faint">${arrivals.length}</span></div>
         ${arrivals.length ? arrivals.map((x) => row(html`data-act="todayArrival" data-kind="${x.kind}" data-id="${x.id}"`,
           html`<strong>${x.guestName ?? 'No name'}</strong><small>${x.kind === 'reservation' ? x.rooms : `${x.roomType ?? '?'}${x.roomLabels ? ` ${x.roomLabels}` : ''}`} · till ${dayName(x.checkOut)} · ${x.kind === 'reservation' ? `${x.source}, not in Djubo` : x.channel ?? (x.source === 'mmt' ? 'MakeMyTrip' : 'Djubo')}${(() => { const c = (ui.arrivals ?? []).find((y) => y.id === x.id)?.continues; return c ? ` · already in ${c.map((y) => y.room).join(', ')}: extension` : ''; })()}</small>`,
-          html`${x.djuboPaise ? html`<span class="status info">Paid in Djubo ${rs(x.djuboPaise)}</span> ` : ''}${due(x.duePaise)}`)) : html`<p class="empty">${rq ? 'No arrival matches.' : 'No more arrivals today.'}</p>`}</section>
+          html`${dupTag(twiceBk.has(x.id))}${x.djuboPaise ? html`<span class="status info">Paid in Djubo ${rs(x.djuboPaise)}</span> ` : ''}${due(x.duePaise)}`)) : html`<p class="empty">${rq ? 'No arrival matches.' : 'No more arrivals today.'}</p>`}</section>
       <section class="dcol"><div class="dch"><h2>In house</h2><span class="faint">${inTiles.length}${!rq && inTiles.length !== fd.inHouse.length ? ` · ${fd.inHouse.length} rooms and beds` : ''}</span></div>
         ${inTiles.length ? inTiles.map((t) => tile(t, 'in')) : html`<p class="empty">${rq ? 'No guest in house matches.' : 'No guests in house.'}</p>`}</section>
       <section class="dcol"><div class="dch"><h2>Leaving today</h2><span class="faint">${outTiles.length}</span></div>
@@ -3216,6 +3225,9 @@ function roomBillPanel(r) {
       <div class="small">This stay began before the POS: its booking came from Djubo's daily report, which has only what is still to collect (${rs(r.booking.reportDuePaise ?? 0)}), and that must be paid first. Djubo or the OTA has its invoice. To print a POS invoice instead, type the total rent from Djubo (optional).</div>
       <div class="row" style="margin-top:6px"><input class="in" inputmode="decimal" data-model="rptRent" value="${ui.rptRent ?? ''}" placeholder="Total rent in Djubo (₹)" style="max-width:220px">
         <button class="btn pri" type="submit" data-act="reportRent" data-id="${st.id}" data-submit>Save total</button></div></form>` : ''}
+    ${(r.dupes ?? []).map((x) => { const other = [x.a, x.b].find((y) => y.stayId !== st.id && !(st.group ?? []).some((g) => g.id === y.stayId)) ?? x.b;
+      return html`<div class="msg bad" role="alert" style="display:block;margin-bottom:8px"><strong>Room ${compactRooms(x.rooms.map(roomShow))} is booked twice for ${dayName(x.night)}</strong> (${x.a.extRef} and ${x.b.extRef}).
+        <div class="small">${other.stayId ? 'Both are on bills here: check which is right.' : `${other.extRef} is not on this bill. Cancel it in Djubo, with its payment.`}${x.paidBoth || other.deskPaidPaise ? ' Until then, don\'t pick how its Djubo money was paid.' : ''}</div></div>`; })}
     ${r.booking ? html`${bookingCard(r.booking, true)}<div class="row" style="margin:4px 0 8px"><button class="btn sm ghost" type="button" data-act="bkHist" data-id="${r.booking.id}" data-stay="${st.id}">${ui.bkHist?.id === r.booking.id ? 'Hide email history' : 'Email history'}</button></div>
       ${ui.bkHist?.id === r.booking.id ? (ui.bkHist.stay ? stayHistList(ui.bkHist) : histList(ui.bkHist.list)) : ''}` : html`<p class="small quiet">${st.checkOutPlan ? `Staying till ${dayName(st.checkOutPlan)}. ` : ''}No booking from Djubo on this room: add the room rent by hand (Add charge, "Room rent").</p>`}
     <table class="t" style="margin-top:10px"><tbody>
@@ -4068,44 +4080,76 @@ actions.ciOutTog = (_d, el) => {
   if (hits.length) { ui.room = usable[0] ?? null; ui.ciRooms = usable.slice(1); }
   rerender();
 };
-/** A booking that continues a guest already in house (25 Nov 2026): pairs each of their rooms with one Djubo gives. */
+/**
+ * A booking that continues a guest already in house (25 Nov 2026; fixed 1 Dec 2026). The beds Djubo names are ticked; the
+ * guest's other beds are listed, not ticked. Djubo giving other rooms for all of them: each pairs with one (Move or Keep).
+ * Djubo giving one room the party is not in (two of a group moving to a room): nothing ticked; the desk ticks who moves
+ * there, any number. A room still taken: Move is off, saying whose check-out it waits for.
+ */
 function ctPrepare(a, hits) {
   if (!hits) {
     const flat = (t) => String(t).toLowerCase().replace(/\s+/g, '');
     const names = (ui.roomSecs ?? []).flatMap((x) => x.tables ?? []);
     hits = [...new Set((a.roomLabels ?? '').split(',').map(flat).filter(Boolean).map((l) => names.find((t) => flat(t) === l)).filter(Boolean))];
   }
-  if (a.continues) {
-    const left = [...hits];
-    const pairs = a.continues.map((x) => ({ ...x, djubo: null }));
-    for (const p of pairs) { const i = left.indexOf(p.room); if (i >= 0) { p.djubo = p.room; left.splice(i, 1); } }
-    for (const p of pairs) if (!p.djubo && left.length) p.djubo = left.shift();
-    ui.ctPairs = pairs; ui.ctExtra = left;
-    for (const p of pairs) {
-      const takenBy = p.djubo && p.djubo !== p.room ? (cache.stays ?? []).find((x) => roomKeyOf(x.room) === roomKeyOf(p.djubo) && !a.continues.some((y) => y.id === x.id)) : null;
-      p.takenBy = takenBy?.guestName ?? null;
-      ui[`ct_${p.id}`] = p.djubo && p.djubo !== p.room && !takenBy ? 'move' : 'keep';
-    }
-  } else { ui.ctPairs = null; ui.ctExtra = null; }
+  if (!a.continues) { ui.ctPairs = null; ui.ctExtra = null; ui.ctNew = null; return; }
+  const left = [...hits];
+  const pairs = a.continues.map((x) => ({ ...x, djubo: null }));
+  for (const p of pairs) { const i = left.indexOf(p.room); if (i >= 0) { p.djubo = p.room; left.splice(i, 1); } }
+  const matched = pairs.some((p) => p.djubo);
+  ui.ctNew = null; ui.ctHow = null; ui.ctBill = null; ui.ctTick = {};
+  if (!matched && left.length === 1 && pairs.length > 1) { ui.ctNew = left.shift(); }
+  else if (!matched) for (const p of pairs) if (left.length) p.djubo = left.shift();
+  // Who is in a room Djubo gives now (not this guest's party): the move waits for their check-out.
+  const occupant = (room) => (cache.stays ?? []).find((x) => roomKeyOf(x.room) === roomKeyOf(room) && !a.continues.some((y) => y.id === x.id))?.guestName ?? null;
+  for (const p of pairs) {
+    p.takenBy = p.djubo && p.djubo !== p.room ? occupant(p.djubo) : null;
+    ui.ctTick[p.id] = !!p.djubo;
+    ui[`ct_${p.id}`] = p.djubo && p.djubo !== p.room && !p.takenBy ? 'move' : 'keep';
+  }
+  ui.ctNewBy = ui.ctNew ? occupant(ui.ctNew) : null;
+  ui.ctPairs = pairs; ui.ctExtra = left;
 }
-/** The extension box (25 Nov 2026): the guest's rooms against Djubo's, a choice where they differ, and one button. */
+const ctTicked = () => (ui.ctPairs ?? []).filter((p) => ui.ctTick?.[p.id]);
+/** The extension box. */
 function continueBox(a) {
   const pairs = ui.ctPairs ?? [];
-  return html`<div class="msg ok" style="display:block;margin-top:8px"><strong>${a.guestName} is already in house: this booking continues the stay.</strong>
-    <div class="small">Djubo made the extension as a new booking. It is added to the guest's stay: the stay runs to ${dayName(a.checkOut)}, its rent goes on the bill of ${pairs[0]?.room ?? 'the first room'}, and the booking leaves the arrivals.</div>
-    ${pairs.map((p) => html`<div class="line" style="gap:8px;border-top:1px solid var(--go-line);padding:6px 0;flex-wrap:wrap"><span class="grow"><strong>${p.room}</strong> · ${p.guestName}${p.djubo ? (p.djubo === p.room ? html` <span class="status ok">Djubo has ${p.djubo} too</span>` : html` <span class="status warn">Djubo has ${p.djubo}</span>`) : html` <span class="status mute">no room in Djubo for it</span>`}</span>
-      ${p.djubo && p.djubo !== p.room ? (p.takenBy ? html`<span class="small">${p.djubo} has ${p.takenBy}: keeps ${p.room} (change it in Djubo, or free ${p.djubo} first)</span>`
-        : html`<span class="chips"><button type="button" class="chip" aria-pressed="${ui[`ct_${p.id}`] === 'move'}" data-act="pick" data-k="ct_${p.id}" data-id="move">Move to ${p.djubo} (Djubo's room)</button>
-          <button type="button" class="chip" aria-pressed="${ui[`ct_${p.id}`] === 'keep'}" data-act="pick" data-k="ct_${p.id}" data-id="keep">Keep ${p.room} (change it in Djubo)</button></span>`) : ''}</div>`)}
-    ${(ui.ctExtra ?? []).length ? html`<div class="small" style="margin-top:4px">Djubo also has ${ui.ctExtra.join(', ')} for this booking: check that room in separately if the guest takes it.</div>` : ''}
-    <div class="row" style="margin-top:8px"><button class="btn pri" type="button" data-act="ciContinue" data-id="${a.id}">Extend the stay to ${dayName(a.checkOut)}</button></div></div>`;
+  const ticked = ctTicked();
+  const bills = [...new Map(ticked.map((p) => [p.billId, p.billRoom])).entries()];
+  const bill = bills.length === 1 ? bills[0] : bills.find(([id]) => id === ui.ctBill) ?? null;
+  const isNew = !!ui.ctNew;
+  const pend = (who) => (who ? ` (check-out pending of ${who})` : '');
+  const ready = ticked.length && bill && (!isNew || ui.ctHow === 'keep' || (ui.ctHow === 'move' && !ui.ctNewBy));
+  return html`<div class="msg ${isNew ? 'warn' : 'ok'}" style="display:block;margin-top:8px">
+    <strong>${isNew ? `Djubo puts ${a.guests ? `${a.guests} of the party` : 'part of the party'} in ${ui.ctNew} tonight.` : `${a.guestName} is already in house: this booking continues the stay.`}</strong>
+    <div class="small">${isNew ? `Tick the beds of the guests who move to ${ui.ctNew}${a.guests ? ` (Djubo booked ${a.guests}; more can share the room)` : ''}.` : 'The beds Djubo names are ticked. Only ticked beds run to the new date; tick another only if this booking is for it too.'}</div>
+    ${pairs.map((p) => html`<div class="line" style="gap:8px;border-top:1px solid var(--line);padding:6px 0;flex-wrap:wrap">
+      <label class="grow" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-act-change="ctTick" data-id="${p.id}" ${ui.ctTick?.[p.id] ? 'checked' : ''}>
+        <span><strong>${p.room}</strong>${p.djubo ? (p.djubo === p.room ? html` <span class="status ok">Djubo has ${p.djubo}</span>` : html` <span class="status warn">Djubo has ${p.djubo}</span>`) : html` <span class="status mute">not in this booking</span>`}
+          <span class="small quiet">${p.billRoom}'s bill</span></span></label>
+      ${ui.ctTick?.[p.id] && p.djubo && p.djubo !== p.room ? html`<span class="chips">
+        <button type="button" class="chip" aria-pressed="${ui[`ct_${p.id}`] === 'move'}" data-act="pick" data-k="ct_${p.id}" data-id="move" ${p.takenBy ? 'disabled' : ''}>Move to ${p.djubo}${pend(p.takenBy)}</button>
+        <button type="button" class="chip" aria-pressed="${ui[`ct_${p.id}`] === 'keep'}" data-act="pick" data-k="ct_${p.id}" data-id="keep">Keep ${p.room} (change it in Djubo)</button></span>` : ''}</div>`)}
+    ${isNew ? html`<div class="chips" style="margin-top:6px">
+        <button type="button" class="chip" aria-pressed="${ui.ctHow === 'move'}" data-act="pick" data-k="ctHow" data-id="move" ${ui.ctNewBy ? 'disabled' : ''}>Move them to ${ui.ctNew} (Djubo's room)${pend(ui.ctNewBy)}</button>
+        <button type="button" class="chip" aria-pressed="${ui.ctHow === 'keep'}" data-act="pick" data-k="ctHow" data-id="keep">Keep their beds (change it in Djubo)</button></div>` : ''}
+    ${!isNew && (ui.ctExtra ?? []).length ? html`<div class="small" style="margin-top:4px">Djubo also has ${ui.ctExtra.join(', ')} for this booking: check that room in separately if the guest takes it.</div>` : ''}
+    ${bills.length > 1 ? html`<div class="small" style="margin-top:6px"><strong>The ticked beds are on ${bills.length} bills.</strong> The rent goes on:</div>
+      <div class="chips">${bills.map(([id, room]) => html`<button type="button" class="chip" aria-pressed="${ui.ctBill === id}" data-act="pick" data-k="ctBill" data-id="${id}">${room}'s bill</button>`)}</div>` : ''}
+    <div class="small" style="margin-top:6px">${ticked.length ? html`The rent goes on <strong>${bill ? `${bill[1]}'s bill` : 'the bill you choose'}</strong>. ${isNew && ui.ctHow === 'move' && ticked.length > 1 ? `${ticked.map((p) => p.room).join(', ')} move into ${ui.ctNew} together; the beds they leave go to housekeeping.` : `Only ${ticked.map((p) => p.room).join(', ')} run${ticked.length === 1 ? 's' : ''} to ${dayName(a.checkOut)}.`}` : 'Tick at least one bed.'}</div>
+    <div class="row" style="margin-top:8px"><button class="btn pri" type="button" data-act="ciContinue" data-id="${a.id}" ${ready ? '' : 'disabled'}>${isNew && ui.ctHow === 'move' ? `Move to ${ui.ctNew} and extend to ${dayName(a.checkOut)}` : `Extend ${ticked.map((p) => p.room).join(', ') || 'the stay'} to ${dayName(a.checkOut)}`}</button></div></div>`;
 }
+actions.ctTick = (d, el) => { ui.ctTick = { ...(ui.ctTick ?? {}), [d.id]: el.checked }; ui.ctBill = null; rerender(); };
 actions.ciContinue = async (d) => {
-  const pairs = ui.ctPairs ?? [];
-  const bill = await api('POST', `${B()}/bookings/${d.id}/continue`, { stays: pairs.map((p) => ({ id: p.id, moveTo: ui[`ct_${p.id}`] === 'move' ? p.djubo : undefined })) });
-  const moved = pairs.filter((p) => ui[`ct_${p.id}`] === 'move');
+  const ticked = ctTicked();
+  const together = ui.ctNew && ui.ctHow === 'move' ? ui.ctNew : undefined;
+  const bills = [...new Set(ticked.map((p) => p.billId))];
+  const bill = await api('POST', `${B()}/bookings/${d.id}/continue`, {
+    stays: ticked.map((p) => ({ id: p.id, moveTo: !together && ui[`ct_${p.id}`] === 'move' && p.djubo !== p.room ? p.djubo : undefined })),
+    together, billStayId: bills.length > 1 ? ui.ctBill : undefined });
+  const moved = together ? [`${ticked.map((p) => p.room).join(', ')} → ${together}`] : ticked.filter((p) => ui[`ct_${p.id}`] === 'move' && p.djubo !== p.room).map((p) => `${p.room} → ${p.djubo}`);
   reopenStay = bill.stay.id;
-  flash = { kind: 'ok', text: `Stay extended${moved.length ? `; moved ${moved.map((p) => `${p.room} → ${p.djubo}`).join(', ')}` : ''}. The booking's rent is on ${bill.stay.room}'s bill.` };
+  flash = { kind: 'ok', text: `Stay extended${moved.length ? `; moved ${moved.join(', ')}` : ''}. The booking's rent is on ${bill.stay.room}'s bill.` };
   await refreshDeskAlerts(); go('#/rooms');
 };
 actions.ciMultiTog = () => { ui.ciMulti = !ui.ciMulti; if (!ui.ciMulti) ui.ciRooms = []; rerender(); };
@@ -5921,6 +5965,7 @@ async function exceptionsScreen(day = me.business.shiftDay) {
     `Bill numbers: ${broken.length ? 'gaps found' : 'unbroken'}`,
     d.serving?.timed ? `Served late: ${d.serving.late} of ${d.serving.timed} items${d.serving.notMarked ? ` · ${d.serving.notMarked} not marked` : ''}` : '',
     d.unpaid.length ? `Sent to kitchen, not paid: ${d.unpaid.length}${oldUnpaid ? ` (${oldUnpaid} overdue)` : ''}` : '',
+    (d.dupes?.twice ?? []).length ? `Rooms booked twice in Djubo: ${d.dupes.twice.map((x) => `${x.rooms.join(', ')} ${dayName(x.night)} (${x.a.extRef}, ${x.b.extRef})`).join(' · ')}` : '',
     (d.teamNotReceived ?? []).length ? `Checked out with a booking team advance never received: ${d.teamNotReceived.map((x) => `${x.room} · ${x.guest} ${rs(x.amountPaise)}`).join(' · ')}` : '',
     (d.cancelledReceipts ?? []).length ? `Receipts cancelled: ${d.cancelledReceipts.map((x) => `${x.receiptNo} ${rs(x.totalPaise)} (${x.reason}, ${x.byName ?? ''})`).join(' · ')}` : '',
   ].filter(Boolean).join('\n');
@@ -6067,6 +6112,12 @@ async function exceptionsScreen(day = me.business.shiftDay) {
       <p class="quiet small">Bottles and other price-at-billing items, with the price typed and who typed it.</p>
       <div class="scroll"><table class="t"><thead><tr><th>Bill</th><th>Item</th><th class="num">Qty</th><th class="num">Price typed</th><th class="num">Lowest allowed</th><th>Typed by</th></tr></thead><tbody>
         ${d.typedPrices.map((x) => html`<tr><td>${x.billNo}</td><td>${x.name}</td><td class="num">${x.qty}</td><td class="num"><strong>${rs(x.pricePaise)}</strong></td><td class="num">${x.minPricePaise == null ? '—' : rs(x.minPricePaise)}</td><td>${x.byName ?? ''}</td></tr>`)}</tbody></table></div></section>` : ''}
+    ${(d.dupes?.twice ?? []).length ? html`<section class="panel" style="margin-top:16px;border-color:var(--bad)"><h2>Bookings to check</h2>
+      <div class="scroll"><table class="t"><thead><tr><th></th><th>Room</th><th>Guest</th><th>Djubo</th><th>Nights</th><th></th></tr></thead><tbody>
+        ${d.dupes.twice.map((x) => html`<tr><td><span class="status bad">Booked twice</span></td><td>${x.rooms.join(', ')}</td><td>${[...new Set([x.a.guestName, x.b.guestName].filter(Boolean))].join(' / ')}</td>
+          <td>${x.a.extRef}, ${x.b.extRef}</td><td>from ${dayName(x.night)}</td><td>${x.paidBoth ? 'paid marked on both' : ''}</td></tr>`)}
+</tbody></table></div>
+      <p class="small quiet">Cancel the wrong one in Djubo; the warning goes by itself.</p></section>` : ''}
     ${(d.teamNotReceived ?? []).length ? html`<section class="panel" style="margin-top:16px;border-color:var(--bad)"><h2>Checked out with a booking team advance never received</h2>
       <p class="small quiet">The booking team entered an advance in Djubo, the guest checked out with it counted as paid, then Djubo took it off and Bookr never confirmed it. Decide: put it on the guest's credit account, or write it off.</p>
       <div class="scroll"><table class="t"><thead><tr><th>Room</th><th>Guest</th><th>Checked out</th><th class="num">Never received</th></tr></thead><tbody>
@@ -7983,13 +8034,24 @@ const pfFilter = (list, q) => {
   if (q.length < 2) return list;
   const t = q.toLowerCase(); const num = q.replace(/[^\d]/g, '');
   return list.filter((u) => {
-    const words = [...(u.items ?? []).flatMap((x) => [x.no, x.label, x.place, x.guest]), u.by, u.note, u.cardLast4].filter(Boolean).join(' ').toLowerCase();
+    const words = [...(u.items ?? []).flatMap((x) => [x.no, x.label, x.place, x.guest]), u.by, u.note, u.staffNote, u.cardLast4].filter(Boolean).join(' ').toLowerCase();
     const amts = [u.tickedPaise, u.amountPaise].filter((p) => p != null).map((p) => String(Math.round(p / 100)));
     return words.includes(t) || (!!num && num === q.replace(/[\s₹,.]/g, '') && amts.some((a) => a.startsWith(num)));
   });
 };
 /** Who uploaded it and when (1 Dec 2026): Bookr sends the phone's person as `by`, the upload time as `at`. */
 const pfBy = (u) => (u.by ? `by ${u.by}${u.at ? ` · ${time(u.at)}` : ''}` : '');
+const PF_SHOW = 8;
+/** Notes and threads (owner, 1 Dec 2026): Bookr keeps them; shown once Bookr says it is ready (threads: true). */
+const pfThreads = () => ui.sv?.d?.threads === true;
+const pfNoteLine = (u) => (u.staffNote ? html`<br><span class="m pf-note">"${u.staffNote}"</span>` : '');
+const pfThreadTag = (x) => (!pfThreads() ? '' : html`${x.unread ? html` <span class="pf-new">${x.unread} new</span>` : ''}`);
+/** The note box after an upload: Next payment first, an amber "Add a note" under it; a typed note is saved by either. */
+const pfNoteBox = (sv, back) => html`<button class="pf-opt main" type="button" data-act="pfBack">${back}</button>
+  ${pfThreads() && sv.sentRes?.id ? (sv.noteSaved ? html`<div class="pf-toast">Note saved: "${sv.noteSaved}"</div>`
+    : sv.noteOpen ? html`<textarea class="pf-srch" rows="2" maxlength="200" data-model="pfNote" placeholder="e.g. guest added ₹100 tip in the same payment">${ui.pfNote ?? ''}</textarea>
+      <button class="pf-opt" type="button" data-act="pfNoteSave">Save note</button><span class="m">Typed but not saved? ${back} saves it too.</span>`
+    : html`<button class="pf-opt pf-addnote" type="button" data-act="pfNoteOpen">✎ Add a note</button>`) : ''}`;
 const pfChip = (it) => (it.mode === 'card' ? html` <span class="pf-card">CARD</span>` : '');
 const pfDay = (d) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '');
 const pfStay = (a) => [pfDay(a.stayFrom), pfDay(a.stayTo)].filter(Boolean).join('–');
@@ -8001,7 +8063,8 @@ async function proofApp(bid, job) {
   // Again every 6 seconds while a screenshot is being read; every 30 seconds otherwise.
   let n = 0;
   pfAppTimer = setInterval(() => { n++; const reading = (ui.sv?.d?.reading ?? []).length || (ui.sv?.d?.advances ?? []).some((a) => a.status === 'reading');
-    if (ui.sv?.app === 'proof' && (reading || n % 5 === 0) && document.visibilityState === 'visible') proofLoad(); }, 6000);
+    if (ui.sv?.app === 'proof' && (reading || n % 5 === 0) && document.visibilityState === 'visible') proofLoad();
+    if (ui.sv?.app === 'proof' && ui.sv.screen === 'thread' && n % 5 === 0 && document.visibilityState === 'visible') pfThreadLoad(); }, 6000);
 }
 async function proofLoad() {
   const sv = ui.sv;
@@ -8015,7 +8078,8 @@ function paintProof() {
   const desk = sv.job === 'proof';
   const now = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
   const head = html`<header class="pf-top"><span class="t">${desk ? 'Payment proof · Reception' : `Booking advances · ${d?.name ?? staff?.who?.name ?? ''}`}</span>
-    <span class="s">${desk ? (d?.shiftDay ? `Shift of ${pfDay(d.shiftDay)} (till 8 am) · now ${now}` : `Now ${now}`) : pfDay(d?.shiftDay ?? '')}</span></header>`;
+    <span class="s">${desk ? (d?.shiftDay ? `Shift of ${pfDay(d.shiftDay)} (till 8 am) · now ${now}` : `Now ${now}`) : pfDay(d?.shiftDay ?? '')}</span>
+    ${sv.screen === 'list' ? html`<button type="button" class="pf-out" data-act="svOut">Sign out</button>` : ''}</header>`;
   if (!d) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${sv.err ?? 'Loading…'}</p></main>`); return; }
   if (!d.ready) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${d.message}</p></main>`); return; }
   root.innerHTML = asHtml(html`<main class="sv pf">${head}${desk ? proofDesk(sv, d) : proofAdvances(sv, d)}</main>`);
@@ -8037,15 +8101,16 @@ function proofDesk(sv, d) {
   if (sv.screen === 'sent') return html`${totBar}<div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? (slip ? 'Card slip photo taken' : 'Photo taken') : slip ? 'Card slip uploaded' : 'Screenshot uploaded'}. Carry on with your work.</div>
     ${sv.sentRes?.cardLast4 ? html`<div class="m">Card ••${sv.sentRes.cardLast4}${sv.sentRes.cardApproval ? ` · approval ${sv.sentRes.cardApproval}` : ''}</div>` : ''}
     <div class="pf-chk">${sv.sent.map((it) => html`<span class="y">✓ ${it.no} · ${rs(it.amountPaise)}</span>`)}</div>
-    <button class="pf-opt main" type="button" data-act="pfBack">Next payment</button></div>`;
+    ${pfNoteBox(sv, 'Next payment')}</div>`;
+  if (sv.screen === 'thread') return pfThreadView(sv);
   if (sv.screen === 'why') {
     const u = sv.open; const more = (u.diffPaise ?? 0) > 0; const card = u.mode === 'card' || (u.items ?? []).some((x) => x.mode === 'card');
     const wrong = card ? 'Wrong slip' : 'Wrong screenshot';
     // A read problem with no amount to compare (not a payment, the same UTR again): only "Wrong screenshot".
     if (u.diffPaise == null) return html`<div class="sv-body pf-body"><div class="pf-toast warn">${u.note ?? 'Bookr could not use this screenshot.'}</div>
       ${u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">See the screenshot</button>` : ''}
-      <div class="pf-opts"><button class="pf-opt" type="button" data-act="pfWhy" data-r="wrong">${wrong}</button></div>
-      <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
+      ${pfRemarkBox()}<div class="pf-opts"><button class="pf-opt" type="button" data-act="pfWhy" data-r="wrong">${wrong}</button></div>
+      ${pfThreadButton('uploads', u)}<button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
     // A card slip for less than the bill may have the rest on another slip (other_slip, 1 Dec 2026).
     const opts = more ? [['tip', 'Tip'], ['other_receipt', `Also pays something else: take a receipt in the POS for ${rs(Math.abs(u.diffPaise))}, then tick it`], ['wrong', wrong]]
       : card ? [['part_cash', `Rest in cash (${rs(Math.abs(u.diffPaise ?? 0))})`], ['discount', 'Discount'], ['other_slip', 'Rest on another slip'], ['wrong', wrong]]
@@ -8053,14 +8118,14 @@ function proofDesk(sv, d) {
     return html`<div class="sv-body pf-body"><div class="pf-toast warn">In Needs you: ${card ? 'card slip' : 'screenshot'} ${rs(u.amountPaise ?? 0)}, ticked ${rs(u.tickedPaise ?? 0)}</div>
       ${u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">${card ? 'See the slip' : 'See the screenshot'}</button>` : ''}
       <div class="pf-ask">Why ${rs(Math.abs(u.diffPaise ?? 0))} ${more ? 'more' : 'less'}?</div>
-      <div class="pf-opts">${opts.map(([k, t]) => html`<button class="pf-opt" type="button" data-act="pfWhy" data-r="${k}">${t}</button>`)}</div>
-      <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
+      ${pfRemarkBox()}<div class="pf-opts">${opts.map(([k, t]) => html`<button class="pf-opt" type="button" data-act="pfWhy" data-r="${k}">${t}</button>`)}</div>
+      ${pfThreadButton('uploads', u)}<button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
   }
   if (sv.screen === 'saved') return html`<div class="sv-body pf-body"><div class="pf-toast">Saved: ${sv.saved}. The accountant checks it.</div><button class="pf-opt" type="button" data-act="pfBack">Next payment</button></div>`;
   const reading = d.reading ?? [];
   const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab === 'w' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${(d.waiting ?? []).length}</button>
-    <button type="button" class="${sv.tab === 'n' ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you ${(d.needs ?? []).length}</button>
-    <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${(d.done ?? []).length}</button></div>`;
+    <button type="button" class="${sv.tab === 'n' ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you ${(d.needs ?? []).length}${pfThreads() && (d.needs ?? []).some((u) => u.unread) ? html` <span class="pf-dot"></span>` : ''}</button>
+    <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${(d.done ?? []).length}${pfThreads() && (d.done ?? []).some((u) => u.unread) ? html` <span class="pf-dot"></span>` : ''}</button></div>`;
   // Place and guest first (owner, 30 Nov 2026); the bill or receipt number and time small below. Card items carry a CARD
   // chip (1 Dec 2026); once one kind is ticked, the other kind is greyed out.
   const selMode = pfSelMode(sv);
@@ -8077,8 +8142,10 @@ function proofDesk(sv, d) {
         <button type="button" class="pf-link" data-act="pfTickAll" data-refs="${its.filter((it) => !off(it)).map(pfRef).join(',')}" data-on="${all2 ? '' : '1'}">${its.length === 2 ? (all2 ? 'Untick both' : 'Tick both') : all2 ? 'Untick all' : 'Tick all'}</button></div>${its.map(row)}`; });
   };
   const waitingBody = () => {
-    const w = d.waiting ?? []; const cut = Date.now() - 2 * 3_600_000;
-    const recent = w.filter((it) => !it.at || it.at >= cut || sv.sel.has(pfRef(it))); const older = w.filter((it) => !recent.includes(it));
+    // The 8 newest show; more than that fold (owner, 1 Dec 2026: by count, not by the last 2 hours). Ticked ones always show.
+    const w = [...(d.waiting ?? [])].sort((x, y) => (y.at ?? 0) - (x.at ?? 0));
+    const top = new Set(w.slice(0, PF_SHOW));
+    const recent = w.filter((it) => top.has(it) || sv.sel.has(pfRef(it))); const older = w.filter((it) => !recent.includes(it));
     if (!older.length || sv.showOlder) return grouped(w);
     return html`${grouped(recent)}<button type="button" class="pf-fold" data-act="pfOlder">Earlier this shift · ${older.length} more ▾</button>`;
   };
@@ -8087,10 +8154,12 @@ function proofDesk(sv, d) {
   const q2 = sv.q.trim();
   const needs = pfFilter(d.needs ?? [], q2); const done = pfFilter(d.done ?? [], q2);
   const none = (empty) => html`<div class="pf-quiet">${q2.length >= 2 ? 'Nothing found.' : empty}</div>`;
-  if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}<br><span class="m">${u.note ?? ''}</span></span></button>`)
+  if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}<br><span class="m">${u.note ?? ''}</span>${pfThreads() && u.threadCount ? html`<br><span class="m">Thread (${u.threadCount})</span>` : ''}${pfThreadTag(u)}</span></button>`)
     : none('Nothing needs you.');
   else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
-      ${u.id ? html`<br><button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}">${u.mode === 'card' ? 'See the slip' : 'See the screenshot'}</button>` : ''}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)
+      ${pfNoteLine(u)}
+      ${u.id ? html`<br><button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}">${u.mode === 'card' ? 'See the slip' : 'See the screenshot'}</button>
+        ${pfThreads() ? html` · <button type="button" class="pf-link" data-act="pfThread" data-on="uploads" data-id="${u.id}" data-t="${(u.items ?? []).map((x) => x.no).join(' + ')}">${u.threadCount ? `Thread (${u.threadCount})` : 'Start a thread'}</button>${pfThreadTag(u)}` : ''}` : ''}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)
     : none('Nothing matched yet today.');
   else {
     const q = sv.q.trim();
@@ -8103,7 +8172,7 @@ function proofDesk(sv, d) {
           ${tick.map(row)}
           ${grey.map((it) => html`<div class="pf-it grey"><span style="width:18px"></span><span class="grow">${it.no} · on ${it.mode ?? it.kind}${it.shiftDay && it.shiftDay !== d.shiftDay ? ` · ${pfDay(it.shiftDay)} shift` : ''}<br><span class="m">paid through a receipt, not ticked here</span></span><span class="amt">${rs(it.amountPaise)}</span></div>`)}
           ${tick.length ? '' : html`<div class="m" style="padding:0 4px">Nothing to tick now. Money for these bills comes in on a receipt in the POS; it then shows here.</div>`}`; });
-    list = html`      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
+    list = html`      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
       <div class="pf-list">${body}</div>`;
   }
   const places = [...new Set(sel.map(pfPlace))];
@@ -8112,21 +8181,24 @@ function proofDesk(sv, d) {
     ${sel.length && sv.tab === 'w' ? pfAct(`${selMode === 'card' ? 'Card slip · ' : ''}${sel.length} ticked${places.length === 1 && places[0] ? ` · ${places[0]}` : ''}`, tot) : ''}`;
 }
 function proofAdvances(sv, d) {
+  if (sv.screen === 'thread') return pfThreadView(sv);
   const advs = d.advances ?? [];
   const waiting = advs.filter((a) => a.status !== 'confirmed' && a.status !== 'closed');
   const done = advs.filter((a) => a.status === 'confirmed' || a.status === 'closed');
   const a = waiting.find((x) => x.id === sv.pick);
   if (sv.screen === 'sent') return html`<div class="pf-tot"><span>${sv.sentAdv.guestName} · ${sv.sentAdv.bookingNo}</span><span class="big">${rs(sv.sentAdv.amountPaise)}</span></div>
-    <div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? 'Photo taken' : 'Screenshot uploaded'}. Carry on.</div><button class="pf-opt" type="button" data-act="pfBack">Back to advances</button></div>`;
-  const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab !== 'd' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${waiting.length}</button>
-    <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${done.length}</button></div>`;
+    <div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? 'Photo taken' : 'Screenshot uploaded'}. Carry on.</div>${pfNoteBox(sv, 'Back to advances')}</div>`;
+  const dot = (xs) => (pfThreads() && xs.some((x) => x.unread) ? html` <span class="pf-dot"></span>` : '');
+  const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab !== 'd' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${waiting.length}${dot(waiting)}</button>
+    <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${done.length}${dot(done)}</button></div>`;
   const list = sv.tab === 'd'
-    ? (done.length ? done.map((x) => html`<div class="pf-row"><span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)} · ${x.mode === 'bank' ? 'bank transfer' : 'UPI'} · confirmed</span></span><span class="amt">${rs(x.amountPaise)}</span></div>`) : html`<div class="pf-quiet">Nothing confirmed yet.</div>`)
+    ? (done.length ? done.map((x) => html`<div class="pf-row"><span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)} · ${x.mode === 'bank' ? 'bank transfer' : 'UPI'} · confirmed</span>${pfNoteLine(x)}</span><span class="amt">${rs(x.amountPaise)}</span></div>${pfAdvThread(x)}`) : html`<div class="pf-quiet">Nothing confirmed yet.</div>`)
     : html`${waiting.map((x) => html`<label class="pf-it"><input type="radio" name="pfav" data-act-change="pfPick" data-id="${x.id}" ${sv.pick === x.id ? 'checked' : ''}>
         <span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)} · entered ${x.at ? time(x.at) : ''}</span>
           ${x.status === 'reading' ? html`<br><span class="m"><span class="pf-spin"></span> Reading…</span>` : ''}
           ${x.status === 'pending' || x.status === 'needs' ? html`<br><span class="m warn">${x.note ?? 'Pending: correct the amount in Djubo'}</span>` : ''}</span><span class="amt">${rs(x.amountPaise)}</span></label>
-        ${(x.status === 'pending' || x.status === 'needs') && x.uploadId ? html`<button type="button" class="pf-opt small" data-act="pfAdvWrong" data-id="${x.uploadId}">Wrong screenshot</button>` : ''}`)}
+        ${(x.status === 'pending' || x.status === 'needs') && x.uploadId ? html`<button type="button" class="pf-opt small" data-act="pfAdvWrong" data-id="${x.uploadId}">Wrong screenshot</button>` : ''}
+        ${pfAdvThread(x)}`)}
       ${waiting.length ? '' : html`<div class="pf-quiet">No advance waiting.</div>`}`;
   return html`<div class="sv-body pf-body${a && sv.tab !== 'd' ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>
     ${a && sv.tab !== 'd' ? pfAct(`${a.guestName} · ${a.bookingNo}`, a.amountPaise) : ''}`;
@@ -8137,14 +8209,15 @@ actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.dele
  * The screenshot inside the app (1 Dec 2026): a link opened a browser tab that does not carry the Staff app's sign-in, so
  * the photo is fetched here (with the sign-in) and shown over the screen.
  */
-actions.pfSeeShot = async (d) => {
-  const r = await fetch(`/api/serve/proof/uploads/${encodeURIComponent(d.id)}/file`, { credentials: 'same-origin' });
-  if (!r.ok) throw new ApiError(r.status === 401 ? 'Please sign in with your PIN.' : 'The screenshot could not be opened.', r.status);
+actions.pfSeeShot = (d) => pfView(`/api/serve/proof/uploads/${encodeURIComponent(d.id)}/file`, 'Payment screenshot');
+async function pfView(path, alt) {
+  const r = await fetch(path, { credentials: 'same-origin' });
+  if (!r.ok) throw new ApiError(r.status === 401 ? 'Please sign in with your PIN.' : 'It could not be opened.', r.status);
   const blob = await r.blob();
   const url = URL.createObjectURL(blob);
   const box = document.createElement('div');
   box.className = 'pf-view';
-  box.innerHTML = asHtml(html`<div class="pf-view-in">${blob.type === 'application/pdf' ? html`<iframe src="${url}" title="Payment proof"></iframe>` : html`<img src="${url}" alt="Payment screenshot">`}</div>
+  box.innerHTML = asHtml(html`<div class="pf-view-in">${blob.type === 'application/pdf' ? html`<iframe src="${url}" title="Payment proof"></iframe>` : html`<img src="${url}" alt="${alt}">`}</div>
     <button type="button" class="pf-view-x">Close</button>`);
   const close = () => { box.remove(); URL.revokeObjectURL(url); };
   box.addEventListener('click', (ev) => { if (ev.target === box || ev.target.closest('.pf-view-x')) close(); });
@@ -8159,11 +8232,83 @@ actions.pfTickAll = (d) => {
 };
 actions.pfOlder = () => { ui.sv.showOlder = true; paintProof(); };
 actions.pfPick = (d) => { ui.sv.pick = d.id; paintProof(); };
-actions.pfBack = () => { Object.assign(ui.sv, { screen: 'list', open: null, msg: null }); proofLoad(); paintProof(); };
+actions.pfBack = async () => {
+  const sv = ui.sv;
+  // A note typed after an upload and not saved yet goes with "Next payment" (owner, 1 Dec 2026).
+  if (sv.screen === 'sent' && sv.noteOpen && !sv.noteSaved && (ui.pfNote ?? '').trim()) { try { await pfSaveNote(); } catch (e) { sv.msg = e.message; } }
+  Object.assign(sv, { screen: 'list', open: null, msg: sv.screen === 'sent' ? sv.msg : null, th: null, noteOpen: false, noteSaved: null }); ui.pfNote = ''; ui.pfRemark = '';
+  proofLoad(); paintProof();
+};
+async function pfSaveNote() {
+  const sv = ui.sv; const note = (ui.pfNote ?? '').trim();
+  if (!note || !sv.sentRes?.id) return;
+  await serveCall('POST', `/serve/proof/uploads/${encodeURIComponent(sv.sentRes.id)}/note`, { note });
+  sv.noteSaved = note;
+}
+actions.pfNoteOpen = () => { ui.sv.noteOpen = true; ui.pfNote = ''; paintProof(); document.querySelector('[data-model="pfNote"]')?.focus(); };
+actions.pfNoteSave = async () => { await pfSaveNote(); paintProof(); };
+/** The remark with a reason (owner, 1 Dec 2026): optional, saved with it. */
+function pfRemarkBox() {
+  return html`<textarea class="pf-srch" rows="2" maxlength="200" data-model="pfRemark" placeholder="Remark (optional), e.g. cash ₹150 given to Sample Desk">${ui.pfRemark ?? ''}</textarea>`;
+}
+function pfThreadButton(on, u) {
+  if (!pfThreads() || !u?.id) return '';
+  return html`<button class="pf-opt" type="button" data-act="pfThread" data-on="${on}" data-id="${u.id}" data-t="${(u.items ?? []).map((x) => x.no).join(' + ')}">${u.threadCount ? `Open thread (${u.threadCount})` : 'Start a thread'}${u.unread ? ` · ${u.unread} new` : ''}</button>`;
+}
+function pfAdvThread(x) {
+  if (!pfThreads()) return '';
+  return html`<button type="button" class="pf-link" style="justify-self:start" data-act="pfThread" data-on="advances" data-id="${x.id}" data-t="${x.guestName} · ${x.bookingNo}">${x.threadCount ? `Thread (${x.threadCount})` : 'Start a thread'}${x.unread ? ` · ${x.unread} new` : ''}</button>`;
+}
+/** A thread: messages both ways, text and photos; everyone with the job sees it, the owner and accountant answer in Bookr. */
+function pfThreadView(sv) {
+  const t = sv.th;
+  const mine = (m) => m.from === 'staff' && m.by === (staff?.who?.name ?? '');
+  return html`<div class="pf-tot"><span>${t.title}</span><button type="button" class="pf-link" data-act="pfThreadBack">‹ Back</button></div>
+    <div class="sv-body pf-body">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
+      <div class="pf-msgs">${t.msgs === null ? html`<div class="pf-quiet">Loading…</div>` : !t.msgs.length ? html`<div class="pf-quiet">No messages yet. Write the first one below.</div>`
+        : t.msgs.map((m) => html`<div class="pf-bub ${mine(m) ? 'me' : m.from === 'bookr' ? 'them' : 'staff'}"><span class="w">${m.by ?? ''}${m.from === 'bookr' ? ' · Bookr' : ''}</span>
+          ${m.text ? html`<span>${m.text}</span>` : ''}${m.photo ? html`<button type="button" class="pf-link" data-act="pfThreadPic" data-mid="${m.id}">📷 See the photo</button>` : ''}
+          <span class="t">${m.at ? time(m.at) : ''}</span></div>`)}</div>
+      <div class="pf-compose"><button type="button" class="pf-cam" data-act="pfThreadPhoto" aria-label="Send a photo">📷</button>
+        <textarea class="pf-srch" rows="2" maxlength="200" data-model="pfMsg" placeholder="Write a reply">${ui.pfMsg ?? ''}</textarea>
+        <button type="button" class="pf-opt main" data-act="pfThreadSend">Send</button></div>
+      <span class="m">Text goes with a photo too: type it first, then 📷.</span></div>`;
+}
+async function pfThreadLoad() {
+  const sv = ui.sv; const t = sv?.th; if (!t) return;
+  try { const r = await serveCall('GET', `/serve/proof/${t.on}/${encodeURIComponent(t.id)}/thread`); if (ui.sv === sv && sv.th === t) { t.msgs = r.messages ?? []; sv.msg = null; } }
+  catch (e) { if (ui.sv === sv) sv.msg = e.message; }
+  if (ui.sv === sv && sv.screen === 'thread') refocus('pfMsg', () => paintProof());
+}
+actions.pfThread = (d) => { const sv = ui.sv; sv.th = { on: d.on, id: d.id, title: d.t || 'Thread', msgs: null, back: sv.screen }; sv.screen = 'thread'; ui.pfMsg = ''; paintProof(); pfThreadLoad(); };
+actions.pfThreadBack = () => { const sv = ui.sv; sv.screen = sv.th?.back === 'why' ? 'why' : 'list'; sv.th = null; proofLoad(); paintProof(); };
+actions.pfThreadSend = async () => {
+  const sv = ui.sv; const t = sv.th; const text = (ui.pfMsg ?? '').trim(); if (!text) return;
+  await serveCall('POST', `/serve/proof/${t.on}/${encodeURIComponent(t.id)}/thread`, { text });
+  ui.pfMsg = ''; await pfThreadLoad();
+};
+actions.pfThreadPhoto = () => {
+  const sv = ui.sv; const t = sv.th;
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*' });
+  input.addEventListener('change', async () => {
+    const f = input.files?.[0]; if (!f) return;
+    try {
+      const { blob, type } = await pfShrink(f);
+      if (type === 'application/pdf') throw new Error('Send a photo.');
+      const text = (ui.pfMsg ?? '').trim();
+      await serveCall('POST', `/serve/proof/${t.on}/${encodeURIComponent(t.id)}/thread${text ? `?text=${encodeURIComponent(text)}` : ''}`, blob, type);
+      ui.pfMsg = ''; await pfThreadLoad();
+    } catch (e) { sv.msg = e.message; paintProof(); }
+  });
+  input.click();
+};
+actions.pfThreadPic = (d) => { const t = ui.sv.th; return pfView(`/api/serve/proof/${t.on}/${encodeURIComponent(t.id)}/thread/${encodeURIComponent(d.mid)}/photo`, 'Photo in the thread'); };
 actions.pfOpen = (d) => { const u = (ui.sv.d.needs ?? []).find((x) => String(x.id) === d.id); if (!u) return; Object.assign(ui.sv, { screen: 'why', open: u }); paintProof(); };
 actions.pfWhy = async (d) => {
   const sv = ui.sv;
-  await serveCall('POST', `/serve/proof/uploads/${sv.open.id}/reason`, { reason: d.r });
+  const remark = (ui.pfRemark ?? '').trim();
+  await serveCall('POST', `/serve/proof/uploads/${sv.open.id}/reason`, { reason: d.r, ...(remark ? { remark } : {}) });
+  ui.pfRemark = '';
   sv.saved = { tip: 'Tip', other_receipt: 'Also pays something else', discount: 'Discount', part_cash: 'Part paid in cash', other_slip: 'Rest on another slip', wrong: 'Wrong slip or screenshot' }[d.r];
   sv.screen = d.r === 'wrong' ? 'list' : 'saved'; if (d.r === 'wrong') sv.tab = 'w';
   await proofLoad(); paintProof();
@@ -8194,6 +8339,7 @@ actions.pfShot = (d) => {
       const { blob, type } = await pfShrink(f);
       const res = await serveCall('POST', `/serve/proof/uploads?items=${encodeURIComponent(items.join(','))}&how=${d.how}`, blob, type);
       sv.sentRes = res ?? null; sv.sentMode = desk && items.some(pfCardRef) ? 'card' : 'upi';
+      Object.assign(sv, { noteOpen: false, noteSaved: null }); ui.pfNote = '';
       if (desk) sv.sent = items.map((r) => all.find((it) => pfRef(it) === r)).filter((x, i, a) => x && a.indexOf(x) === i);
       else sv.sentAdv = (sv.d.advances ?? []).find((x) => x.id === sv.pick);
       Object.assign(sv, { screen: 'sent', how: d.how, pick: null, q: '', groups: null }); sv.sel.clear();

@@ -329,16 +329,19 @@ export const nameKey = (n: string | null | undefined) => String(n ?? '').toLower
  * guest's in-house rooms whose stay ends on the booking's first day, with the same phone or the same name.
  */
 export async function continuesOf(db: DB, bid: string, bookings: { id: string; phone: string | null; guestName: string | null; checkIn: string | null }[]) {
-  if (!bookings.length) return new Map<string, { id: string; room: string; guestName: string }[]>();
-  const stays = await all<{ id: string; room: string; guest_name: string; phone: string | null; plan: string | null; check_in: string }>(db, `SELECT s.id, s.room, s.guest_name, s.phone, s.check_in,
+  type Cont = { id: string; room: string; guestName: string; billId: string; billRoom: string };
+  if (!bookings.length) return new Map<string, Cont[]>();
+  // Each room's bill (1 Dec 2026): a bed of a group is billed on the group's first room, so the extension's rent goes there.
+  const stays = await all<{ id: string; room: string; guest_name: string; phone: string | null; plan: string | null; check_in: string; bill_id: string; bill_room: string }>(db, `SELECT s.id, s.room, s.guest_name, s.phone, s.check_in,
+      coalesce(s.group_stay_id, s.id) AS bill_id, coalesce((SELECT g.room FROM stays g WHERE g.id = s.group_stay_id), s.room) AS bill_room,
       coalesce(s.check_out_plan, (SELECT max(k.check_out) FROM bookings k WHERE k.stay_id = s.id)) AS plan
     FROM stays s WHERE s.business_id = ? AND s.checked_out_at IS NULL AND s.room NOT LIKE '%(past stay)' AND s.room NOT LIKE '%(left room)' ORDER BY s.room`, bid);
-  const out = new Map<string, { id: string; room: string; guestName: string }[]>();
+  const out = new Map<string, Cont[]>();
   for (const b of bookings) {
     // Ends on the booking's first day, or was already extended past it by hand (25 Nov 2026), having begun before it.
     const hits = stays.filter((s) => s.plan && b.checkIn && s.plan >= b.checkIn && s.check_in < b.checkIn
       && ((b.phone && s.phone === b.phone) || (nameKey(b.guestName).length >= 4 && nameKey(s.guest_name) === nameKey(b.guestName))));
-    if (hits.length) out.set(b.id, hits.map((s) => ({ id: s.id, room: s.room, guestName: s.guest_name })));
+    if (hits.length) out.set(b.id, hits.map((s) => ({ id: s.id, room: s.room, guestName: s.guest_name, billId: s.bill_id, billRoom: s.bill_room })));
   }
   return out;
 }

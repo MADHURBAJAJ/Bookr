@@ -56,7 +56,8 @@ staffProofRoutes.get('/serve/proof', async (c) => {
   const desk = (k: string) => ((d[k] as { advance?: boolean; items?: { kind?: string }[] }[] | undefined) ?? [])
     .filter((u) => !u.advance && !(u.items ?? []).some((i) => i.kind === 'advance'));
   const out = w.job === 'booking' ? { advances: d.advances ?? [] } : { waiting: desk('waiting'), reading: desk('reading'), needs: desk('needs'), done: desk('done') };
-  return c.json({ ready: true, job: w.job, name: w.name, shiftDay: d.shiftDay ?? w.shiftDay, ...out });
+  // threads: Bookr keeps notes and threads (1 Dec 2026); until it says so, the phone hides them.
+  return c.json({ ready: true, job: w.job, name: w.name, shiftDay: d.shiftDay ?? w.shiftDay, threads: d.threads === true, ...out });
 });
 
 staffProofRoutes.get('/serve/proof/search', async (c) => {
@@ -108,9 +109,68 @@ staffProofRoutes.post('/serve/proof/uploads/:id/reason', async (c) => {
   if (!/^[\w-]{8,64}$/.test(id)) fail(404, 'Not found.');
   const data = await body(c);
   const reason = typeof data.reason === 'string' && REASONS.includes(data.reason) ? data.reason : fail(400, 'Choose why.');
+  const remark = noteOf(data.remark);
   // Bookr refuses any other reason on an advance's screenshot; someone with only Booking advances can only say "wrong".
   if (!w.jobs.includes('desk') && reason !== 'wrong') fail(400, 'For an advance, only "Wrong screenshot".');
   const b = bookr(c, w, `/uploads/${id}/reason`);
   if (!b) fail(409, notReady.message);
-  return c.json(await relay(await fetch(b!.url, { method: 'POST', headers: { ...b!.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) })));
+  return c.json(await relay(await fetch(b!.url, { method: 'POST', headers: { ...b!.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ reason, ...(remark ? { remark } : {}) }) })));
 });
+
+// ---------- notes and threads (owner, 1 Dec 2026). Bookr keeps them; the phone only passes them on.
+// A note on an upload (just after it is sent), a remark with a reason, and a thread on each upload or advance: text, a
+// photo, or both, between everyone with the job on the phone and the owner or accountant in Bookr.
+const MAX_NOTE = 200;
+const noteOf = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, MAX_NOTE) : '');
+const okId = (id: string) => (/^[\w-]{8,64}$/.test(id) ? id : fail(404, 'Not found.'));
+const THREAD_OF = { uploads: 'desk', advances: 'booking' } as const;
+type On = keyof typeof THREAD_OF;
+/** The person may use this thread: an upload's for anyone with either job (Bookr checks it is theirs to see), an advance's for the booking team. */
+async function threadWho(c: Context<AppEnv>, on: On) { return who(c, on === 'advances' ? 'booking' : undefined); }
+
+staffProofRoutes.post('/serve/proof/uploads/:id/note', async (c) => {
+  const w = await who(c);
+  const id = okId(c.req.param('id'));
+  const note = noteOf((await body(c)).note);
+  const b = bookr(c, w, `/uploads/${id}/note`);
+  if (!b) fail(409, notReady.message);
+  return c.json(await relay(await fetch(b!.url, { method: 'POST', headers: { ...b!.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ note }) })));
+});
+
+for (const on of Object.keys(THREAD_OF) as On[]) {
+  staffProofRoutes.get(`/serve/proof/${on}/:id/thread`, async (c) => {
+    const w = await threadWho(c, on);
+    const b = bookr(c, w, `/${on}/${okId(c.req.param('id'))}/thread`);
+    if (!b) fail(409, notReady.message);
+    return c.json(await relay(await fetch(b!.url, { headers: b!.headers })));
+  });
+  // A message: JSON { text }, or a photo as the body (JPEG or PNG) with ?text= for words with it.
+  staffProofRoutes.post(`/serve/proof/${on}/:id/thread`, async (c) => {
+    const w = await threadWho(c, on);
+    const id = okId(c.req.param('id'));
+    const type = (c.req.header('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
+    if (type === 'application/json') {
+      const text = noteOf((await body(c)).text);
+      if (!text) fail(400, 'Write something first.');
+      const b = bookr(c, w, `/${on}/${id}/thread`);
+      if (!b) fail(409, notReady.message);
+      return c.json(await relay(await fetch(b!.url, { method: 'POST', headers: { ...b!.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) })), 201);
+    }
+    if (!['image/jpeg', 'image/png'].includes(type)) fail(400, 'Send a photo (JPEG or PNG) or a message.');
+    const bytes = await c.req.arrayBuffer();
+    if (!bytes.byteLength) fail(400, 'The photo is empty.');
+    if (bytes.byteLength > MAX_UPLOAD) fail(400, 'The photo is over 10 MB.');
+    const text = noteOf(c.req.query('text'));
+    const b = bookr(c, w, `/${on}/${id}/thread`, text ? { text } : {});
+    if (!b) fail(409, notReady.message);
+    return c.json(await relay(await fetch(b!.url, { method: 'POST', headers: { ...b!.headers, 'Content-Type': type }, body: bytes })), 201);
+  });
+  staffProofRoutes.get(`/serve/proof/${on}/:id/thread/:mid/photo`, async (c) => {
+    const w = await threadWho(c, on);
+    const b = bookr(c, w, `/${on}/${okId(c.req.param('id'))}/thread/${okId(c.req.param('mid'))}/photo`);
+    if (!b) fail(404, 'Not found.');
+    const res = await fetch(b!.url, { headers: b!.headers });
+    if (!res.ok) fail(404, 'Not found.');
+    return new Response(res.body, { headers: { 'Content-Type': res.headers.get('Content-Type') ?? 'application/octet-stream', 'Cache-Control': 'private, no-store' } });
+  });
+}
