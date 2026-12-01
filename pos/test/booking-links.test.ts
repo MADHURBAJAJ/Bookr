@@ -56,7 +56,7 @@ describe('reading the extra details', () => {
       roomType: 'Quad Sharing', rooms: 2, amountPaise: 210000, paidPaise: 100000, checkIn: '2026-11-29', checkOut: '2026-12-01' });
     const direct = readDjubo(asMail(...Object.values(djubo({ ref: 'XOX0099002', guest: 'Ravi Sample', phone: '9800012346', ci: '27 Dec, 2026', co: '01 Jan, 2027',
       rooms: [['DELUXE', 'X']], sub: '1,000.00', tax: '50.00', adv: '0.00', type: 'Direct' })) as [string, string]))[0];
-    expect(direct).toMatchObject({ channel: 'Direct', roomLabels: undefined, pnr: undefined });
+    expect(direct).toMatchObject({ channel: 'Direct', roomLabels: ['X'], pnr: undefined });   // room X is a real room (1 Dec 2026)
     expect(readMmt(asMail(...Object.values(mmt({ ref: 'NH10000000000001', pnr: '0100000001', guest: 'Asha Sample', ci: "29 Nov '26", co: "01 Dec '26" })) as [string, string]))[0])
       .toMatchObject({ extRef: 'NH10000000000001', otaRef: 'NH10000000000001', pnr: '0100000001', channel: 'MakeMyTrip' });
     expect(readDjubo(asMail(...Object.values(unplaced({ pnr: '0100000009', guest: 'Neel Sample', phone: '9800012399', ci: '22 Nov, 2026', co: '27 Nov, 2026', type: 'QUAD SHARING' })) as [string, string]))[0])

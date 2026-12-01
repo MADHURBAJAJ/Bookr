@@ -223,7 +223,9 @@ export function readDjubo(mail: Email): ReadBooking[] {
   const cancelled = /cancel/i.test(subject) || flat.some((l) => /CANCELLATION REMARK/i.test(l));
   const all = flat.join(' | ');
   const cLabel = header.findIndex((c) => /^rooms\s*no/.test(c));
-  const labels = cLabel >= 0 ? roomRows.map((r) => (r[cLabel] ?? '').trim()).filter((x) => x && !/^x$/i.test(x) && !/^-+$/.test(x)) : [];
+  // "X" is a real room at XOXO (a Deluxe room), not a blank (1 Dec 2026: eight Deluxe bookings for room X had lost it). Only
+  // an empty cell or dashes mean no room.
+  const labels = cLabel >= 0 ? roomRows.map((r) => (r[cLabel] ?? '').trim()).filter((x) => x && !/^-+$/.test(x)) : [];
   const type = /Type of Reservation:\s*([A-Za-z ]+?)(?:\s*\||$)/i.exec(all)?.[1]?.trim();
   const meals = cMeal >= 0 ? [...new Set(roomRows.map((r) => (r[cMeal] ?? '').trim()).filter(Boolean))] : [];
   const requests = /SPECIAL REQUESTS\s*(.*?)\s*(?:\|\s*)?(?:Modified By|Created By|Type of Reservation|$)/i.exec(all)?.[1]
