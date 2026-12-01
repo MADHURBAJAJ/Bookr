@@ -7978,6 +7978,16 @@ const pfRef = (it) => it.key ?? `${PF_REF[it.kind] ?? 'b'}:${it.id}`;
 const pfCardRef = (ref) => ref.startsWith('cb:') || ref.startsWith('cr:');
 /** 'card' or 'upi' for what is ticked now, or '' when nothing is. A photo is one or the other, never both. */
 const pfSelMode = (sv) => { const r = [...sv.sel][0]; return r ? (pfCardRef(r) ? 'card' : 'upi') : ''; };
+/** Needs you or Done entries matching what is typed: bill or receipt number, table or room, guest, amount, who uploaded. */
+const pfFilter = (list, q) => {
+  if (q.length < 2) return list;
+  const t = q.toLowerCase(); const num = q.replace(/[^\d]/g, '');
+  return list.filter((u) => {
+    const words = [...(u.items ?? []).flatMap((x) => [x.no, x.label, x.place, x.guest]), u.by, u.note, u.cardLast4].filter(Boolean).join(' ').toLowerCase();
+    const amts = [u.tickedPaise, u.amountPaise].filter((p) => p != null).map((p) => String(Math.round(p / 100)));
+    return words.includes(t) || (!!num && num === q.replace(/[\s₹,.]/g, '') && amts.some((a) => a.startsWith(num)));
+  });
+};
 /** Who uploaded it and when (1 Dec 2026): Bookr sends the phone's person as `by`, the upload time as `at`. */
 const pfBy = (u) => (u.by ? `by ${u.by}${u.at ? ` · ${time(u.at)}` : ''}` : '');
 const pfChip = (it) => (it.mode === 'card' ? html` <span class="pf-card">CARD</span>` : '');
@@ -8073,11 +8083,15 @@ function proofDesk(sv, d) {
     return html`${grouped(recent)}<button type="button" class="pf-fold" data-act="pfOlder">Earlier this shift · ${older.length} more ▾</button>`;
   };
   let list;
-  if (sv.tab === 'n') list = (d.needs ?? []).length ? (d.needs ?? []).map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}<br><span class="m">${u.note ?? ''}</span></span></button>`)
-    : html`<div class="pf-quiet">Nothing needs you.</div>`;
-  else if (sv.tab === 'd') list = (d.done ?? []).length ? (d.done ?? []).map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
+  // One search box above the tabs (1 Dec 2026): Waiting asks Bookr as before; Needs you and Done filter their own list here.
+  const q2 = sv.q.trim();
+  const needs = pfFilter(d.needs ?? [], q2); const done = pfFilter(d.done ?? [], q2);
+  const none = (empty) => html`<div class="pf-quiet">${q2.length >= 2 ? 'Nothing found.' : empty}</div>`;
+  if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}<br><span class="m">${u.note ?? ''}</span></span></button>`)
+    : none('Nothing needs you.');
+  else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
       ${u.id ? html`<br><button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}">${u.mode === 'card' ? 'See the slip' : 'See the screenshot'}</button>` : ''}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)
-    : html`<div class="pf-quiet">Nothing matched yet today.</div>`;
+    : none('Nothing matched yet today.');
   else {
     const q = sv.q.trim();
     const body = !q || q.length < 2 ? waitingBody()
@@ -8089,12 +8103,12 @@ function proofDesk(sv, d) {
           ${tick.map(row)}
           ${grey.map((it) => html`<div class="pf-it grey"><span style="width:18px"></span><span class="grow">${it.no} · on ${it.mode ?? it.kind}${it.shiftDay && it.shiftDay !== d.shiftDay ? ` · ${pfDay(it.shiftDay)} shift` : ''}<br><span class="m">paid through a receipt, not ticked here</span></span><span class="amt">${rs(it.amountPaise)}</span></div>`)}
           ${tick.length ? '' : html`<div class="m" style="padding:0 4px">Nothing to tick now. Money for these bills comes in on a receipt in the POS; it then shows here.</div>`}`; });
-    list = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="Name, phone, room, bill no. or amount" aria-label="Search guest, room or bill">
-      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
+    list = html`      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
       <div class="pf-list">${body}</div>`;
   }
   const places = [...new Set(sel.map(pfPlace))];
-  return html`<div class="sv-body pf-body${sel.length ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>
+  const srch = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="${sv.tab === 'w' ? 'Name, phone, room, bill no. or amount' : 'Bill no., room, guest, amount or who uploaded'}" aria-label="Search">`;
+  return html`<div class="sv-body pf-body${sel.length ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${srch}${tabs}${list}</div>
     ${sel.length && sv.tab === 'w' ? pfAct(`${selMode === 'card' ? 'Card slip · ' : ''}${sel.length} ticked${places.length === 1 && places[0] ? ` · ${places[0]}` : ''}`, tot) : ''}`;
 }
 function proofAdvances(sv, d) {
@@ -8117,7 +8131,7 @@ function proofAdvances(sv, d) {
   return html`<div class="sv-body pf-body${a && sv.tab !== 'd' ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${tabs}${list}</div>
     ${a && sv.tab !== 'd' ? pfAct(`${a.guestName} · ${a.bookingNo}`, a.amountPaise) : ''}`;
 }
-actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; paintProof(); };
+actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; paintProof(); if (d.t === 'w' && ui.sv.q.trim().length >= 2 && ui.sv.groups === null) { ui.pfQ = ui.sv.q; LIVE_CHECKS.pfQ(); } };
 actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.delete(d.ref); paintProof(); };
 /**
  * The screenshot inside the app (1 Dec 2026): a link opened a browser tab that does not carry the Staff app's sign-in, so
@@ -8191,6 +8205,7 @@ actions.pfShot = (d) => {
 let pfSearchTimer = null;
 LIVE_CHECKS.pfQ = () => { const sv = ui.sv; if (!sv || sv.app !== 'proof') return false;
   sv.q = ui.pfQ ?? ''; sv.groups = null; clearTimeout(pfSearchTimer);
+  if (sv.tab !== 'w') return sv.q;   // Needs you and Done filter on the phone; the redraw follows
   if (sv.q.trim().length >= 2) pfSearchTimer = setTimeout(async () => { try { const r = await serveCall('GET', `/serve/proof/search?q=${encodeURIComponent(sv.q.trim())}`); if (ui.sv === sv) { sv.groups = r.groups ?? []; refocus('pfQ', () => paintProof()); } } catch (e) { sv.msg = e.message; } }, 300);
   return sv.q; };
 const SERVE_PHONE_KEY = 'bookr-serve-phone';
