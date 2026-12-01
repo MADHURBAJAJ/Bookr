@@ -273,7 +273,7 @@ async function route() {
     // A number's history (30 Nov 2026): the top bar's search, then what happened to the bill, receipt or invoice.
     if (path === 'find') return await findScreen(decodeURIComponent(a ?? ''));
     if (path === 'history') return await historyScreen(a, b);
-    if (path === 'shift') return await shiftScreen();
+    if (path === 'shift') return a === 'takings' ? await pastTakingsScreen(b) : await shiftScreen();
     if (path === 'serving') return await servingScreen();
     if (path === 'handover') return await handoverScreen(a);
     if (path === 'exceptions') return await exceptionsScreen(a);
@@ -4364,21 +4364,47 @@ function takingsTable(s) {
     : p.stayId ? html`<button type="button" class="linkbtn" data-act="counterBill" data-id="${p.stayId}">${p.receiptNo ?? 'Receipt'}</button>` : html`<span>${p.receiptNo ?? 'Receipt'}</span>`);
   const what = (p) => (p.kind === 'bills' ? p.place ?? '' : p.account ?? (p.advGuest ? `Advance · ${p.advGuest}` : ''));
   const notMoney = [['room', 'To room (not paid yet)'], ['credit', 'On credit'], ['comp', 'Complimentary'], ['advance', 'Paid from advances taken earlier']].map(([m, t]) => [t, tkOf(s.byMode, m)]).filter(([, v]) => v);
-  return html`<div class="scroll"><table class="t"><thead><tr><th>Money in</th><th class="num">Restaurant bills</th><th class="num">Rooms and credit</th><th class="num">Total today</th></tr></thead><tbody>
+  return html`<div class="scroll"><table class="t"><thead><tr><th>Money in</th><th class="num">Restaurant bills</th><th class="num">Rooms and credit</th><th class="num">${ui.tkPast ? 'Total' : 'Total today'}</th></tr></thead><tbody>
     ${rows.map((r) => html`<tr><td>${r.t}</td><td class="num">${cell(r.m, 'bills', r.bills)}</td><td class="num">${cell(r.m, 'rooms', r.rooms)}</td><td class="num"><strong>${cell(r.m, 'all', r.bills + r.rooms)}</strong></td></tr>`)}
     ${rows.some((r) => r.back) ? html`<tr><td>Given back (refunds)</td><td></td><td></td><td class="num">${rows.filter((r) => r.back).map((r) => `${r.t} −${rs(r.back)}`).join(' · ')}</td></tr>` : ''}
     <tr class="tktot"><td>Total</td><td class="num">${rs(rows.reduce((t, r) => t + r.bills, 0))}</td><td class="num">${rs(rows.reduce((t, r) => t + r.rooms, 0))}</td><td class="num">${rs(rows.reduce((t, r) => t + r.bills + r.rooms - r.back, 0))}</td></tr></tbody></table></div>
-    ${lm ? html`<div class="tklist"><div class="row between"><strong>${{ cash: 'Cash', upi: 'UPI', card: 'Card' }[lm]} · ${{ bills: 'restaurant bills', rooms: 'rooms and credit', all: 'all today' }[lk]} · ${listed.length}</strong>
+    ${lm ? html`<div class="tklist"><div class="row between"><strong>${{ cash: 'Cash', upi: 'UPI', card: 'Card' }[lm]} · ${{ bills: 'restaurant bills', rooms: 'rooms and credit', all: ui.tkPast ? 'all' : 'all today' }[lk]} · ${listed.length}</strong>
         <button type="button" class="btn" data-act="pick" data-k="tkList" data-id="">Close</button></div>
       <div class="scroll"><table class="t"><tbody>${listed.map((p) => html`<tr><td>${time(p.at)}</td><td>${ref(p)}${p.kind !== 'bills' ? html`${rcTag(p.cancelled)}${rcBtn(p.settlementId, p.cancelled)}` : ''}</td><td>${what(p)}</td><td class="num" style="${p.cancelled ? 'text-decoration:line-through' : ''}">${rs(p.amountPaise)}</td></tr>`)}</tbody></table></div>
       <p class="small quiet">Tap a bill number to open the bill, or a receipt number to open the room bill.</p></div>` : html`<p class="small quiet">Tap an amount to list the bills and receipts behind it.</p>`}
     ${(s.cancelledReceipts ?? []).length ? html`<div class="sums"><div><strong>Receipts cancelled today (not counted above)</strong></div>${s.cancelledReceipts.map((x) => html`<div><span>${x.receiptNo ?? 'Receipt'} · ${x.who ?? ''} · ${x.reason}${x.byName ? ` · by ${x.byName}` : ''}</span><span>${rs(x.totalPaise)}</span></div>`)}</div>` : ''}
     ${notMoney.length ? html`<div class="sums"><div><strong>Not money yet, or counted on another day</strong></div>${notMoney.map(([t, v]) => html`<div><span>${t}</span><span>${rs(v)}</span></div>`)}</div>` : ''}`;
 }
+// ---------- an earlier day's takings (owner, 1 Dec 2026): read-only, to check against the written cash register. The same
+// Breakdown as Day close (money in by type and where from; a tap lists the bills and receipts), for any day up to today.
+async function pastTakingsScreen(dayArg) {
+  try { me = await api('GET', '/me'); } catch { /* keep */ }
+  const today = me.business.shiftDay;
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(dayArg ?? '') && dayArg <= today ? dayArg : addDays(today, -1);
+  const d = await api('GET', `${B()}/shifts/${day}`);
+  const s = d.summary; ui.s = s; ui.tkList = ui.tkDayWas === day ? ui.tkList : null; ui.tkDayWas = day; ui.tkPast = true;
+  rerender = () => {
+    const by = (m) => [...s.byMode, ...s.receipts].filter((x) => x.mode === m).reduce((t, x) => t + x.paise, 0) - tkBack(s, m);
+    const outs = (s.drawerOuts ?? []).filter((o) => o.mode === 'cash' && o.kind !== 'refund');
+    const outSum = outs.reduce((t, o) => t + o.amountPaise, 0);
+    paint(shell('#/shift', html`${pageHead(`Takings · ${dayName(day)}`, `Money taken on the shift of ${dayName(day)} (${me.business.shift_start_hour} am to ${me.business.shift_start_hour} am), to check against the written cash register. Nothing here can be changed.`)}
+      <div class="row" style="margin-bottom:12px"><a class="btn" href="#/shift/takings/${addDays(day, -1)}">‹ ${dayName(addDays(day, -1))}</a>
+        <input class="in" type="date" style="max-width:170px" value="${day}" max="${today}" data-act-change="tkDayPick" aria-label="Shift day">
+        ${day < today ? html`<a class="btn" href="${addDays(day, 1) === today ? '#/shift' : `#/shift/takings/${addDays(day, 1)}`}">${addDays(day, 1) === today ? 'Today (Day close)' : `${dayName(addDays(day, 1))} ›`}</a>` : ''}</div>
+      <div class="kpis">${kpi('Cash', rs(by('cash')), outSum ? `${rs(outSum)} paid out from the drawer` : 'nothing paid out')}${kpi('UPI', rs(by('upi')))}${kpi('Card', rs(by('card')))}
+        ${kpi('Day close', d.closed ? (d.closed.auto ? 'Closed by itself' : 'Closed') : day === today ? 'Open' : 'Not closed', d.closed ? dateTime(d.closed.closedAt) : '')}</div>
+      <section class="panel" style="max-width:920px"><h2>Breakdown</h2>${takingsTable(s)}
+        ${outs.length ? html`<div class="sums"><div><strong>Paid out from the drawer (cash)</strong></div>${outs.map((o) => html`<div><span>${time(o.at)} · ${o.note ?? o.kind}${o.byName ? ` · ${o.byName}` : ''}</span><span>${rs(-o.amountPaise)}</span></div>`)}</div>` : ''}
+        <p class="small quiet">Cash here is what the POS took: restaurant bills paid in cash, and room, credit and advance receipts in cash, less refunds given back in cash. Booking team advances and cancelled receipts are not in it.</p></section>`));
+  };
+  rerender();
+}
+actions.tkDayPick = (d, el) => { const v = el?.value ?? d.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) go(v >= me.business.shiftDay ? '#/shift' : `#/shift/takings/${v}`); };
 async function shiftScreen() {
   // The day moves on at its hour or when it is closed by hand (24 Nov 2026): read the current one afresh.
   try { me = await api('GET', '/me'); } catch { /* keep the one we have */ }
   const day = me.business.shiftDay;
+  ui.tkPast = false;
   const [d] = await Promise.all([api('GET', `${B()}/shifts/${day}`), load('payAccounts').catch(() => null)]);
   ui.s = d.summary; ui.closed = d.closed; ui.counts = {}; ui.last = d.lastClosed; ui.endsAt = d.endsAt; ui.dz = d.drawer; ui.floatSet = d.floatPaise; ui.overdue = d.overdue; ui.notIn = d.notCheckedIn ?? []; ui.countOn = d.drawerCount !== false;
   const notes = NOTE_VALUES;
@@ -4451,7 +4477,7 @@ async function shiftScreen() {
         <p class="small quiet" style="margin:4px 0 0">Counted in takings on the day each was taken; using it on a bill later is not counted again.</p></section>` : ''}
       ${carried.length ? html`<p class="small quiet" style="margin-bottom:12px">Carrying into ${dayName(addDays(s.shiftDay, 1))}: ${carried.join(', ')}. Their sale stays on the day the bill was printed; the money counts when paid.</p>` : ''}
       <div class="two rev">
-      <section class="panel"><div class="row between"><h2>Takings</h2><div class="chips">${[['close', 'Close'], ['detail', 'Breakdown']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.tkTab ?? 'close') === k}" data-act="pick" data-k="tkTab" data-id="${k}">${t}</button>`)}</div></div>
+      <section class="panel"><div class="row between"><h2>Takings</h2><div class="chips"><a class="chip" href="#/shift/takings/${addDays(s.shiftDay, -1)}">Earlier days</a>${[['close', 'Close'], ['detail', 'Breakdown']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.tkTab ?? 'close') === k}" data-act="pick" data-k="tkTab" data-id="${k}">${t}</button>`)}</div></div>
         ${ui.closed ? html`<div class="msg ok">Closed at ${dateTime(ui.closed.closedAt)} · counted ${rs(ui.closed.countedPaise)} · difference ${rs(ui.closed.differencePaise)}</div>` : ''}
         ${(ui.tkTab ?? 'close') === 'close' ? takingsClose(s) : html`${takingsTable(s)}
         <div class="sums">${s.billed.map((b) => html`<div><span>${b.entity}: ${b.first} to ${b.last}${b.voids ? ` (${b.voids} void)` : ''}</span><span>${rs(b.paise)}</span></div>`)}</div>
