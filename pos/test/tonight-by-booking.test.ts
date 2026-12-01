@@ -39,6 +39,11 @@ describe('tonight by booking', () => {
       'DJ-3': { kind: 'arrival', units: ['XII'], nowIn: null } });
     expect(n.bookings.find((x) => x.extRef === 'DJ-2')!.leftPaise).toBe(100_000);   // half paid in Djubo: ₹1,000 still to take
 
+    // Free tonight, rooms and beds apart: now X, XI, XII and IV B, IV C are held; after today's check-outs X frees up.
+    const before = (await ok(counter.get(`${B}/frontdesk/today`))).stats;
+    expect([before.freeNow, before.freeAfter]).toEqual([{ rooms: 0, beds: 2 }, { rooms: 1, beds: 2 }]);
+    expect(before.freeing).toEqual([{ room: 'X', guest: 'Sample Mover', stayId: mover }]);
+
     // The same-room extension joins by itself; the room change and the arrival wait for the desk.
     expect(await autoExtend(env.DB, b)).toEqual(['DJ-1']);
     expect((await q('SELECT stay_id FROM bookings WHERE id IN (?, ?, ?) ORDER BY ext_ref', same, move, arrive)).map((x: any) => x.stay_id)).toEqual([party, null, null]);

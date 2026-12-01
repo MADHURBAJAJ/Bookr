@@ -2049,6 +2049,23 @@ const notInDjuboBox = (list) => (list?.length ? html`${list.map((x) => html`<div
       <button class="btn" type="button" data-act="resLater" data-id="${x.id}">Entered in Djubo · remind me in 15 min</button>
       <button class="btn ghost" type="button" data-act="resCancel" data-id="${x.id}">Cancel reservation</button></div></div>`)}` : '');
 
+/**
+ * Free tonight, rooms and beds apart (owner, 1 Dec 2026): big, what is free tonight after today's check-outs (as the Rooms
+ * tonight report counts); small, what is free right now. Tapping lists the rooms and beds that free up when guests leave.
+ */
+const freeTile = (s) => {
+  if (!s.freeAfter) return kpi('Free tonight', String(s.freeTonight), 'rooms and beds');
+  const rb = (x) => `${plural(x.rooms, 'room')} · ${plural(x.beds, 'bed')}`;
+  const same = s.freeAfter.rooms === s.freeNow.rooms && s.freeAfter.beds === s.freeNow.beds;
+  return html`<button type="button" class="kpi kpi-btn" data-act="freeTog" aria-expanded="${!!ui.freeOpen}"><span class="k">Free tonight</span><span class="v" style="font-size:20px">${rb(s.freeAfter)}</span>
+    <span class="n">${same ? 'free now' : html`<span style="color:var(--go);font-weight:650">after today's check-outs</span> · now ${rb(s.freeNow)} · tap to see`}</span></button>`;
+};
+actions.freeTog = () => { ui.freeOpen = !ui.freeOpen; rerender(); };
+const freeList = (s) => (ui.freeOpen && (s.freeing ?? []).length ? html`<section class="panel" style="margin:-4px 0 12px"><div class="row between"><b>Free tonight once these guests check out</b>
+    <button type="button" class="btn sm ghost" data-act="freeTog">Close</button></div>
+  <div class="scroll"><table class="t"><thead><tr><th>Room / bed</th><th>Guest now</th><th>Tonight</th></tr></thead><tbody>
+    ${s.freeing.map((x) => html`<tr><td><b>${roomShow(x.room)}</b></td><td>${x.guest ?? ''} <span class="small quiet">· due out today</span></td><td><span class="status ok">free</span> ${x.stayId ? html`<button type="button" class="linkbtn" data-act="roomBill" data-id="${x.stayId}">Room bill</button>` : ''}</td></tr>`)}</tbody></table></div>
+  <p class="small quiet" style="margin:0">"Now" is what you can give this minute. "After today's check-outs" is what is still free tonight once the guests due out leave, the same count as Reports › Rooms tonight.</p></section>` : '');
 /** Today (25 Nov 2026 redesign): the day in figures, what needs attention, then arrivals, guests in house and departures.
  *  Rows open the side panel; the only filled button is in the panel. */
 function todayView() {
@@ -2126,8 +2143,8 @@ function todayView() {
   };
   const due = (p, prepaidText = 'Prepaid') => (p ? html`<span class="status warn">Collect ${rs(p)}</span>` : html`<span class="status ok">${prepaidText}</span>`);
   const owes = (b) => (b > 0 ? html`<span class="status warn">Owes ${rs(b)}</span>` : b < 0 ? html`<span class="status info">Holds ${rs(-b)}</span>` : html`<span class="status ok">Settled</span>`);
-  return html`<div class="kpis">${kpi('Arriving today', String(s.arriving))}${kpi('In house', String(s.inHouse))}${kpi('Leaving today', String(s.leaving))}${kpi('Free tonight', String(s.freeTonight), 'rooms and beds')}${kpi('To collect today', rs(s.toCollectPaise), '', s.toCollectPaise ? 'warn' : '')}</div>
-    ${errorBox()}
+  return html`<div class="kpis">${kpi('Arriving today', String(s.arriving))}${kpi('In house', String(s.inHouse))}${kpi('Leaving today', String(s.leaving))}${freeTile(s)}${kpi('To collect today', rs(s.toCollectPaise), '', s.toCollectPaise ? 'warn' : '')}</div>
+    ${freeList(s)}${errorBox()}
     <div class="row"><input class="in grow" type="search" data-model="rmQ" data-live value="${ui.rmQ ?? ''}" placeholder="Search guest name or room" aria-label="Search rooms by guest name or room" autocomplete="off">
       ${rq ? html`<button class="btn sm" type="button" data-act="rmQClear">Clear</button>` : ''}</div>
     <div class="today4">

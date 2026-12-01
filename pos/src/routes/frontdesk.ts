@@ -602,6 +602,19 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
   const live = reservations.filter((r) => !(r.status === 'hold' && (r.holdUntil ?? 0) < t));
   const rooms = chart.sections.reduce((n, s) => n + s.rooms.length, 0);
   const busy = new Set(chart.bars.map((x) => x.room)).size;
+  // Free tonight, rooms and beds apart (owner, 1 Dec 2026): now (a guest due out today still holds the room), and after
+  // today's check-outs (their room is free tonight unless someone is booked in it), with the rooms behind the difference.
+  const isRoom = new Set(chart.sections.filter((s) => s.kind === 'rooms').flatMap((s) => s.rooms));
+  const planOf = new Map(stays.map((s) => [s.id, s.plan]));
+  const leavingBar = (x: Bar) => x.kind === 'occ' && x.ref.type === 'stay' && (planOf.get(x.ref.id) ?? null) !== null && planOf.get(x.ref.id)! <= today;
+  const busyNow = new Set(chart.bars.map((x) => x.room));
+  const busyAfter = new Set(chart.bars.filter((x) => !leavingBar(x)).map((x) => x.room));
+  const allUnits = chart.sections.flatMap((s) => s.rooms);
+  const split = (busySet: Set<string>) => ({ rooms: allUnits.filter((u) => isRoom.has(u) && !busySet.has(u)).length, beds: allUnits.filter((u) => !isRoom.has(u) && !busySet.has(u)).length });
+  const freeing = allUnits.filter((u) => busyNow.has(u) && !busyAfter.has(u)).map((u) => {
+    const bar = chart.bars.find((x) => x.room === u && leavingBar(x));
+    return { room: u, guest: bar?.guest ?? null, stayId: bar?.ref.id ?? null };
+  });
   // Rent maybe counted twice (26 Nov 2026): an extra night added by hand on a stay (or its group) that Djubo also sent as an
   // extension booking. Shown until the hand-added rent is taken off.
   const rentTwice = await all<{ stayId: string; room: string; guestName: string; handPaise: number; refs: string }>(db, `
@@ -645,7 +658,8 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
     // Stays extended by themselves from Djubo in the last day (1 Dec 2026): shown on the guest's tile.
     autoExtended: (await all<{ id: string }>(db, `SELECT DISTINCT row_id AS id FROM audit_log WHERE business_id = ? AND action = 'stay.continue'
       AND json_extract(after, '$.auto') = 1 AND created_at >= ?`, b.id, t - 86_400_000)).map((x) => x.id),
-    stats: { arriving: arrivals.length + live.length, inHouse: stays.length, leaving: stays.filter((s) => s.plan && s.plan <= today).length, freeTonight: Math.max(0, rooms - busy), toCollectPaise: toCollect },
+    stats: { arriving: arrivals.length + live.length, inHouse: stays.length, leaving: stays.filter((s) => s.plan && s.plan <= today).length, freeTonight: Math.max(0, rooms - busy), toCollectPaise: toCollect,
+      freeNow: split(busyNow), freeAfter: split(busyAfter), freeing },
     alerts: { notInDjubo: alerts, formC: await formCPending(db, b.id, t), deskToTake: desk.filter((d) => d.status !== 'checked_in').length, unplaced: unplaced?.n ?? 0,
       djuboToMode: djOpen.length, djuboLowered: dj.lowered.length, rentTwice: rentTwice.filter((x) => x.handPaise > 0) },
   });
