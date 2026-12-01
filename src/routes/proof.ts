@@ -19,6 +19,7 @@ import { addUpload, advancesView, confirmedAdvances, deskView, giveReason, parse
  * - GET  /pos/staff-proof/search?q=           { groups: [{ name, phone, items, owe }] }
  *   Items carry place (table or room) and guest besides label (1 Dec 2026); q may also be an amount in rupees ("1,020", "₹1020").
  * - POST /pos/staff-proof/uploads?items=b:<billId>,r:<paymentId>,a:<advanceId>&how=camera|upload   raw JPEG/PNG/PDF body
+ *   Card (1 Dec 2026): items carry mode (upi|card) and key; card parts tick as cb:<billId> / cr:<paymentId>. One photo is all UPI or all card.
  * - GET  /pos/staff-proof/uploads/:uploadId/file
  * - POST /pos/staff-proof/uploads/:uploadId/reason  { reason: tip|other_receipt|discount|part_cash|wrong }
  * - GET  /pos/advances/confirmed              { confirmed: [{ advanceId, amountPaise, mode, payee, utr, confirmedAt }] }

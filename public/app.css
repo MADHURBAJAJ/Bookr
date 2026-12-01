@@ -1020,3 +1020,6 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 .pf-bar > div { margin-right: auto; }
 .pf-top .seg { display: flex; }
 .pf-top .seg button { flex: 1; padding: 8px 10px; font-size: 13px; }
+
+/* Payment proof, 1 Dec 2026: once a card (or UPI) item is ticked, the other kind greys out. */
+.pf-i.off { opacity: .45; }

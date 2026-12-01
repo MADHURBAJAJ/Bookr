@@ -136,6 +136,28 @@ describe('ticks and questions', () => {
     expect((await checks()).map((c) => [c.scenario, c.state])).toEqual([[4, 'closed']]);
   });
 
+  it('proof added in the Staff app counts: a card bill is not asked about, and an earlier ask closes (1 Dec 2026)', async () => {
+    const inApp = async (billId: string, mode: string, t: number) => {
+      const u = crypto.randomUUID();
+      await sql`INSERT INTO proof_uploads (id, business_id, staff_name, created_at, how, file_key, media_type, size_bytes, shift_day, ticked_paise, mode, status)
+        VALUES (${u}, ${bid}, 'Ravi (test)', ${t}, 'camera', ${'p/' + u}, 'image/jpeg', 4, ${DAY}, 100, ${mode}, 'reading')`;
+      await sql`INSERT INTO proof_links (upload_id, business_id, target_kind, target_key, amount_paise, mode) VALUES (${u}, ${bid}, 'bill', ${billId}, 100, ${mode})`;
+    };
+    await settled('C261128031', 900, at(21, 0), [['card', 900]]);
+    await settled('C261128032', 700, at(21, 0), [['card', 700]]);
+    await inApp('pb-C261128031', 'card', at(21, 5));
+    await checkShift(env.DB, bid, DAY, at(21, 20));
+    expect((await outbox()).map((x) => x.text)).toEqual(['Bill C261128032 · ₹700 card: abhi tak card slip nahi aayi. Isi bill pe reply karke bhejo.']);
+    await inApp('pb-C261128032', 'card', at(21, 25));
+    await checkShift(env.DB, bid, DAY, at(21, 26));
+    expect((await checks()).map((c) => [c.scenario, c.bill_no, c.state])).toEqual([[19, 'C261128032', 'closed']]);
+    // A UPI screenshot in the app does not cover the card part.
+    await settled('C261128033', 500, at(21, 30), [['card', 500]]);
+    await inApp('pb-C261128033', 'upi', at(21, 31));
+    await checkShift(env.DB, bid, DAY, at(21, 50));
+    expect((await checks()).filter((c) => c.bill_no === 'C261128033').map((c) => c.state)).toEqual(['open']);
+  });
+
   it('a UPI bill with nothing posted: a message with no quote and no tag', async () => {
     await settled('C261128012', 1450, at(21, 20));
     await checkShift(env.DB, bid, DAY, at(21, 40));

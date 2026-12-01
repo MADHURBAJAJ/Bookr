@@ -538,6 +538,13 @@ export async function checkShift(db: DB, bid: string, day: string, t = now()) {
     bid, from, ...folioNames) : [];
   const plan = planShift(day, t, bills, items, pairs, prior.map((p) => ({ topic: p.topic, state: p.state, answer: p.answer_json ? JSON.parse(p.answer_json) as Answer : null })),
     await shiftEvents(db, bid, day), folioReceipts);
+  // Proof added in the Staff app (Payment proof, 1 Dec 2026) counts as posted: a bill is never asked for twice.
+  const inApp = new Set((await all<{ k: string }>(db, `SELECT k.target_key || ':' || k.mode AS k FROM proof_links k JOIN proof_uploads u ON u.id = k.upload_id
+    WHERE k.business_id = ? AND k.target_kind IN ('bill', 'receipt') AND u.status != 'removed' AND u.created_at >= ?`, bid, from - 2 * 86_400_000)).map((x) => x.k));
+  for (const c of plan.checks) {
+    const m = /^missing:(.+):(upi|card)$/.exec(c.topic);
+    if (m && !c.done && inApp.has(`${m[1]}:${m[2]}`)) { c.done = true; c.ask = undefined; c.note = ''; }
+  }
   const fallback = await postGroup(db, bid);
   const ss: D1PreparedStatement[] = [];
   for (const r of plan.reacts) ss.push(queueReact(db, bid, r.groupId, r.messageId, t));

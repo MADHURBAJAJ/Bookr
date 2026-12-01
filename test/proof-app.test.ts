@@ -27,6 +27,10 @@ const reads = (rupees: string, utr = '400011112222', o: { status?: string; trans
     payee_name: 'Test Hostel', payee_vpa: o.payee ?? 'test@icici', status: (o.status ?? 'success') as 'success' },
 }) as any;
 const env2 = { ...env, ANTHROPIC_API_KEY: 'test' } as any;
+const slip = (rupees: string, appr = 'A1B2C3', status: 'approved' | 'declined' = 'approved') => ({
+  kind: 'card', legible: 'clear', bill: null, upi: null, unclear: [], transfer: null,
+  card: { source: 'slip', amount: rupees, date: null, time: null, approval_code: appr, last4: '4321', status },
+}) as any;
 
 let bid: string;
 let owner: Client, accountant: Client, staff: Client;
@@ -302,6 +306,56 @@ describe('booking advances (Djubo)', () => {
     expect((await view()).json.advances.map((x: any) => x.id)).toEqual([id]);
     expect((await advance(crypto.randomUUID(), 100, { stayFrom: '5 Dec' }))).toMatchObject({ result: 'rejected', error: 'stayFrom must be a date.' });
     expect(decideAdvance({ amountPaise: 100, failed: false, kind: 'upi', notes: [] }, 100, true).status).toBe('needs');
+  });
+});
+
+describe('card slips (1 Dec 2026)', () => {
+  it('card bills and card receipts are listed; a part-UPI part-card bill shows each part; UPI and card are ticked apart', async () => {
+    await settled('K1', [['card', 2252]], T - 50_000, DAY, 'OH 7');
+    await settled('K2', [['upi', 300], ['card', 700]], T - 40_000, DAY, 'T2');
+    const cr = await receipt({ no: 'RCPT/26-27/0041', rupees: 1500, name: 'Test Traders (test)', at: T - 30_000, mode: 'card' });
+    const w = (await view()).json.waiting;
+    expect(w.map((i: any) => [i.key, i.mode, i.amountPaise])).toEqual([
+      [`cr:${cr}`, 'card', 150000], ['b:pb-K2', 'upi', 30000], ['cb:pb-K2', 'card', 70000], ['cb:pb-K1', 'card', 225200]]);
+    expect((await add(['b:pb-K2', 'cb:pb-K1'])).json.error).toMatch(/UPI and card apart/);
+    expect((await add(['cb:pb-K2'])).status).toBe(201);
+    // The card part has proof; the UPI part is still waiting.
+    expect((await view()).json.waiting.map((i: any) => i.key)).toEqual([`cr:${cr}`, 'b:pb-K2', 'cb:pb-K1']);
+    expect((await sa('GET', '/pos/staff-proof/search?q=2252')).json.groups[0].items.map((i: any) => i.key)).toEqual(['cb:pb-K1']);
+  });
+
+  it('matched as UPI is (₹50 round-off); declined, a UPI screenshot for a card, and the same slip twice need a look', async () => {
+    for (const [no, r] of [['K10', 2252], ['K11', 4987], ['K12', 544], ['K13', 408], ['K14', 366], ['K15', 366], ['K16', 640]] as const) {
+      await settled(no, [['card', r]], T - 60_000, DAY, 'OH 7');
+    }
+    const ids: Record<string, string> = {};
+    const answers: Record<number, any> = {
+      1: slip('2252', 'AP0001'), 2: slip('5287', 'AP0002'), 3: slip('544.40', 'AP0003'), 4: slip('408', 'AP0004', 'declined'),
+      5: reads('366', '555'), 6: slip('366', 'AP0006'), 7: slip('366', 'AP0006'),
+    };
+    const order = ['K10', 'K11', 'K12', 'K13', 'K14', 'K15', 'K16'];
+    for (const [k, no] of order.entries()) {
+      const r = await add([`cb:pb-${no}`], 'camera', png(k + 1));
+      ids[no] = r.json.id;
+      await sql`UPDATE proof_uploads SET created_at = created_at + ${k} WHERE id = ${r.json.id}`;
+    }
+    const byFile = async (_e: unknown, f: { bytes: Uint8Array }) => ({ data: answers[f.bytes.at(-1)!], model: 'test' });
+    for (let k = 0; k < 7; k++) mocked.mockImplementationOnce(byFile as any);
+    for (let k = 0; k < 3; k++) await runProofQueue(env2);
+    const st = Object.fromEntries((await sql`SELECT id, status, diff_paise, read_note, card_approval, card_last4, utr, transfer FROM proof_uploads`).map((x: any) => [x.id, x]));
+    expect(st[ids.K10]).toMatchObject({ status: 'matched', diff_paise: 0, card_approval: 'AP0001', card_last4: '4321', utr: null, transfer: null });
+    expect(st[ids.K11]).toMatchObject({ status: 'needs', diff_paise: 30000 });
+    expect(st[ids.K12]).toMatchObject({ status: 'roundoff', diff_paise: 40 });
+    expect(st[ids.K13]).toMatchObject({ status: 'needs', read_note: 'The slip shows a declined charge. Take the payment again.' });
+    expect(st[ids.K14]).toMatchObject({ status: 'needs', read_note: 'This is a UPI screenshot, not a card slip.' });
+    expect(st[ids.K15]).toMatchObject({ status: 'matched' });
+    expect(st[ids.K16]).toMatchObject({ status: 'needs', read_note: 'The same approval code and amount are on an earlier slip.' });
+    // K16 was ₹640 ticked but the slip read ₹366: the same slip as K15, so it needs a look whatever the amount.
+    expect((await sa('POST', `/pos/staff-proof/uploads/${ids.K11}/reason`, { body: { reason: 'tip' } })).json.status).toBe('explained');
+    expect((await sa('POST', `/pos/staff-proof/uploads/${ids.K13}/reason`, { body: { reason: 'wrong' } })).json.status).toBe('removed');
+    expect((await view()).json.waiting.map((i: any) => i.no)).toEqual(['K13']);
+    const done = (await view()).json.done.find((u: any) => u.id === ids.K10);
+    expect(done).toMatchObject({ mode: 'card', cardLast4: '4321', cardApproval: 'AP0001', items: [expect.objectContaining({ mode: 'card', no: 'K10' })] });
   });
 });
 

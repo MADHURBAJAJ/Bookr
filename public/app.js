@@ -10819,30 +10819,37 @@ const pcOpen = new Set();
 const proofState = { tab: 'waiting', q: '', ticks: new Map(), timer: null };
 const PROOF_REASONS = {
   more: [['tip', 'Tip'], ['other_receipt', 'Also pays something else'], ['wrong', 'Wrong screenshot']],
-  less: [['discount', 'Discount'], ['part_cash', 'Part paid in cash'], ['wrong', 'Wrong screenshot']],
+  less: [['part_cash', 'Rest in cash'], ['discount', 'Discount'], ['other_slip', 'Rest on another slip'], ['wrong', 'Wrong screenshot']],
   none: [['wrong', 'Wrong screenshot']],
 };
-const PROOF_REASON_LABEL = { tip: 'Tip', other_receipt: 'Also pays something else (receipt in POS)', discount: 'Discount', part_cash: 'Part paid in cash', wrong: 'Wrong screenshot' };
+const PROOF_REASON_LABEL = { tip: 'Tip', other_receipt: 'Also pays something else (receipt in POS)', discount: 'Discount', part_cash: 'Part paid in cash',
+  other_slip: 'Rest on another slip or screenshot', wrong: 'Wrong screenshot' };
 async function proofView(biz) {
   const st = proofState;
   clearTimeout(st.timer);
   const base = `/businesses/${biz.id}/proof`;
   const [d, found] = await Promise.all([api('GET', base), st.q.trim().length >= 2 ? api('GET', `${base}/search?q=${encodeURIComponent(st.q.trim())}`) : null]);
   const R = (p) => `₹${rs(p)}`;
-  const tkey = (i) => `${i.kind === 'bill' ? 'b' : 'r'}:${i.id}`;
+  // 1 Dec 2026: card bills and receipts too; a key says which part (b:/r: UPI, cb:/cr: card). One photo is all UPI or all card.
+  const tkey = (i) => i.key ?? `${i.kind === 'bill' ? 'b' : 'r'}:${i.id}`;
   // Ticks stay only for what is still in the list.
   const listed = new Map([...d.waiting, ...(found?.groups ?? []).flatMap((g) => g.items)].map((i) => [tkey(i), i]));
   for (const k of [...st.ticks.keys()]) if (!listed.has(k)) st.ticks.delete(k);
   const total = [...st.ticks.values()].reduce((a, i) => a + i.amountPaise, 0);
+  const tickMode = [...st.ticks.values()][0]?.mode ?? null;
+  const modeChip = (m) => (m === 'card' ? html`<span class="chip info">Card</span>` : html`<span class="chip">UPI</span>`);
   const shiftTag = (i) => (i.shiftDay !== d.shiftDay ? html`<span class="chip wait">${dayLabel(i.shiftDay)} shift</span>` : '');
-  const itemRow = (i) => html`<label class="pc-t pf-i${st.ticks.has(tkey(i)) ? ' on' : ''}">
-    <div class="r1"><input type="checkbox" data-pftick="${tkey(i)}" ${st.ticks.has(tkey(i)) ? 'checked' : ''}>
-      <span class="mono">${i.no ?? 'Receipt'}</span>${shiftTag(i)}<span class="sp"><strong>${R(i.amountPaise)}</strong></span></div>
-    <div class="r2">${[i.kind === 'receipt' ? 'Receipt' : 'UPI', i.label, i.phone, timeOf(i.at)].filter(Boolean).join(' · ')}</div></label>`;
+  const itemRow = (i) => {
+    const off = tickMode && (i.mode ?? 'upi') !== tickMode && !st.ticks.has(tkey(i));
+    return html`<label class="pc-t pf-i${st.ticks.has(tkey(i)) ? ' on' : ''}${off ? ' off' : ''}">
+    <div class="r1"><input type="checkbox" data-pftick="${tkey(i)}" ${st.ticks.has(tkey(i)) ? 'checked' : ''} ${off ? 'disabled' : ''}>
+      <span class="mono">${i.no ?? 'Receipt'}</span>${modeChip(i.mode)}${shiftTag(i)}<span class="sp"><strong>${R(i.amountPaise)}</strong></span></div>
+    <div class="r2">${[i.kind === 'receipt' ? 'Receipt' : '', i.place ?? i.label, i.guest && i.guest !== (i.place ?? i.label) ? i.guest : '', i.phone, timeOf(i.at)].filter(Boolean).join(' · ')}</div></label>`;
+  };
   const items = (u) => u.items.map((i) => `${i.no ?? 'Receipt'}${i.label ? ` ${i.label}` : ''} ${R(i.amountPaise)}`).join(' + ');
   const photo = (u) => html`<a class="btn plain wa-b" href="/api${base}/uploads/${u.id}/file" target="_blank" rel="noopener">See screenshot</a>`;
   const upTile = (u, body) => html`<div class="pc-t" data-pfu="${u.id}"><div class="r1">${body.chips}<span class="sp">${photo(u)}</span></div>
-    <div class="r2">${items(u)} · ticked ${R(u.tickedPaise)}${u.amountPaise != null ? ` · read ${R(u.amountPaise)}` : ''} · ${u.by ?? ''} ${timeOf(u.at)}</div>
+    <div class="r2">${u.mode === 'card' ? `Card slip${u.cardLast4 ? ` ••${u.cardLast4}` : ''}${u.cardApproval ? ` · appr ${u.cardApproval}` : ''} · ` : ''}${items(u)} · ticked ${R(u.tickedPaise)}${u.amountPaise != null ? ` · read ${R(u.amountPaise)}` : ''} · ${u.by ?? ''} ${timeOf(u.at)}</div>
     ${u.note ? html`<div class="r2">${u.note}</div>` : ''}${body.more ?? ''}<div class="form-msg"></div></div>`;
   const needTile = (u) => {
     const dir = u.diffPaise == null ? 'none' : u.diffPaise > 0 ? 'more' : 'less';
@@ -10875,7 +10882,7 @@ async function proofView(biz) {
   } else {
     body = d.done.length ? d.done.map((u) => upTile(u, { chips: doneChip(u) })) : html`<div class="tiny" style="padding:12px 0">Nothing done yet this shift.</div>`;
   }
-  render(shell(biz, 'proof', 'Payment proof', `${dayLabel(d.shiftDay)} shift. Tick what one payment is for, then add its screenshot. Cash needs no proof.`, html`
+  render(shell(biz, 'proof', 'Payment proof', `${dayLabel(d.shiftDay)} shift. Tick what one payment is for, then add its UPI screenshot or card slip. Cash needs no proof.`, html`
     <section class="card pf-top" style="gap:8px">
       <input type="search" id="pfq" placeholder="Name, phone, room, bill or receipt no." value="${st.q}" autocomplete="off">
       ${found ? '' : html`<div class="seg" role="tablist">${tabs.map(([k, t, n]) => html`<button type="button" role="tab" class="${st.tab === k ? 'on' : ''}" data-pftab="${k}">${t}${n ? ` ${n}` : ''}</button>`)}</div>`}
@@ -10883,6 +10890,7 @@ async function proofView(biz) {
     <div id="pfmsg"></div>
     ${body}
     ${st.ticks.size ? html`<div class="pf-bar"><div><strong>${R(total)}</strong> <span class="tiny">${st.ticks.size} ticked</span></div>
+      <span class="tiny">${tickMode === 'card' ? 'Card slip' : 'UPI screenshot'}</span>
       <button type="button" class="btn" data-pfadd="camera">📷 Camera</button><button type="button" class="btn plain" data-pfadd="upload">⬆ Upload</button></div>` : ''}
   `));
   const again = () => { if (location.hash.endsWith('/proof')) proofView(biz).catch((e) => showError(document.getElementById('pfmsg'), e)); };
