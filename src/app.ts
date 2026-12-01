@@ -41,6 +41,8 @@ app.use('*', async (c, next) => {
       || /^\/api\/businesses\/[^/]+\/cashbooks\/[^/]+\/entries\/[^/]+\/bills$/.test(c.req.path)
       // Payment proof screenshots (30 Nov 2026).
       || /^\/api\/businesses\/[^/]+\/proof\/uploads$/.test(c.req.path) || c.req.path === '/api/pos/staff-proof/uploads'
+      // One more screenshot for the same payment (2 Dec 2026).
+      || /^\/api\/(businesses\/[^/]+\/proof|pos\/staff-proof)\/uploads\/[^/]+\/shots$/.test(c.req.path)
       // A photo in a payment proof thread (1 Dec 2026).
       || /^\/api\/(businesses\/[^/]+\/proof|pos\/staff-proof)\/(uploads|advances)\/[^/]+\/thread$/.test(c.req.path));
     // The WhatsApp listener sends its file as a multipart form; it is a program, never a browser, and needs the secret header.

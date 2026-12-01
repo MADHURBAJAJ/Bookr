@@ -10849,7 +10849,10 @@ async function proofView(biz) {
     <div class="r2">${[i.kind === 'receipt' ? 'Receipt' : '', i.place ?? i.label, i.guest && i.guest !== (i.place ?? i.label) ? i.guest : '', i.phone, timeOf(i.at)].filter(Boolean).join(' · ')}</div></label>`;
   };
   const items = (u) => u.items.map((i) => `${i.no ?? 'Receipt'}${i.label ? ` ${i.label}` : ''} ${R(i.amountPaise)}`).join(' + ');
-  const photo = (u) => html`<a class="btn plain wa-b" href="/api${base}/uploads/${u.id}/file" target="_blank" rel="noopener">See screenshot</a>`;
+  // Several screenshots for one payment (2 Dec 2026): one link each, with its amount.
+  const photo = (u) => ((u.shots?.length ?? 0) > 1
+    ? u.shots.map((x, k) => html`<a class="btn plain wa-b" href="/api${base}/uploads/${u.id}/file?n=${k + 1}" target="_blank" rel="noopener" title="${x.note ?? ''}">${k + 1}: ${x.status === 'reading' ? 'reading…' : x.amountPaise != null ? R(x.amountPaise) : "can't read"}</a>`)
+    : html`<a class="btn plain wa-b" href="/api${base}/uploads/${u.id}/file" target="_blank" rel="noopener">See screenshot</a>`);
   // Notes and threads (1 Dec 2026): the staff note, the remark given with a reason, and a thread with staff.
   const tpath = (kind, id) => `${base}/${kind === 'upload' ? 'uploads' : 'advances'}/${encodeURIComponent(id)}/thread`;
   const threadBtn = (kind, id, x) => html`<button type="button" class="btn plain wa-b" data-pfth="${kind}:${id}" aria-expanded="${st.threads.has(`${kind}:${id}`)}">💬 ${x.threadCount ? x.threadCount : 'Message'}</button>${x.unread ? html`<span class="chip bad">${x.unread} new</span>` : ''}`;
@@ -10875,7 +10878,8 @@ async function proofView(biz) {
       : dir === 'none' ? html`<span class="chip bad">Check</span>` : html`<span class="chip ${dir === 'more' ? 'wait' : 'bad'}">Paid ${R(Math.abs(u.diffPaise))} ${dir}</span>`;
     const btns = u.status === 'needs' ? PROOF_REASONS[dir].map(([k, t]) => html`<button type="button" class="btn plain wa-b" data-pfwhy="${u.id}" data-why="${k}">${t}</button>`) : [];
     const close = html`<button type="button" class="btn wa-b" data-pfclose="${u.id}">Close</button>`;
-    return upTile(u, { chips: chip, more: html`<div class="more">${btns}${close}</div>` });
+    const more = u.status === 'needs' && !u.advance && (u.shots?.length ?? 1) < 6 ? html`<button type="button" class="btn plain wa-b" data-pfshot="${u.id}" title="The guest paid this in more than one payment">＋ Screenshot</button>` : '';
+    return upTile(u, { chips: chip, more: html`<div class="more">${btns}${more}${close}</div>` });
   };
   const doneChip = (u) => (u.status === 'matched' ? html`<span class="chip ok">Matched</span>`
     : u.status === 'roundoff' ? html`<span class="chip ok">Round-off ${u.diffPaise > 0 ? '+' : '−'}${R(Math.abs(u.diffPaise))}</span>`
@@ -10949,6 +10953,19 @@ async function proofView(biz) {
     if (why === 'wrong' && !confirm('Remove this screenshot? What it was ticked for goes back to Waiting.')) return;
     try { await api('POST', `${base}/uploads/${b.dataset.pfwhy}/reason`, { reason: why }); again(); }
     catch (err) { showError(b.closest('.pc-t').querySelector('.form-msg'), err); }
+  }));
+  app.querySelectorAll('[data-pfshot]').forEach((b) => b.addEventListener('click', () => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = 'image/*,application/pdf';
+    inp.addEventListener('change', async () => {
+      const f = inp.files?.[0];
+      if (!f) return;
+      b.disabled = true;
+      try { await apiUpload(`${base}/uploads/${b.dataset.pfshot}/shots?how=upload`, await shrinkPhoto(f)); again(); }
+      catch (err) { b.disabled = false; showError(b.closest('.pc-t').querySelector('.form-msg'), err); }
+    });
+    inp.click();
   }));
   app.querySelectorAll('[data-pfclose]').forEach((b) => b.addEventListener('click', async () => {
     const note = prompt('Note (optional)') ?? null;

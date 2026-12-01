@@ -7,7 +7,7 @@ import { body, fail, isUuid, text } from '../http';
 import { MAX_UPLOAD_BYTES, serveStored, sniffImage } from '../files';
 import { now, stmt } from '../db';
 import { shiftDayOf } from '../time';
-import { addUpload, advancesView, confirmedAdvances, deskView, giveReason, parseItems, ProofError, runProofQueue, search, type Adder } from '../proof';
+import { addShot, addUpload, advancesView, shotFile, confirmedAdvances, deskView, giveReason, parseItems, ProofError, runProofQueue, search, type Adder } from '../proof';
 import { addMessage, messagePhoto, NOTE_MAX, readThread, setStaffNote, staffReader, userReader, type Reader, type ThreadKind } from '../proofThreads';
 
 /**
@@ -21,7 +21,11 @@ import { addMessage, messagePhoto, NOTE_MAX, readThread, setStaffNote, staffRead
  *   Items carry place (table or room) and guest besides label (1 Dec 2026); q may also be an amount in rupees ("1,020", "₹1020").
  * - POST /pos/staff-proof/uploads?items=b:<billId>,r:<paymentId>,a:<advanceId>&how=camera|upload   raw JPEG/PNG/PDF body
  *   Card (1 Dec 2026): items carry mode (upi|card) and key; card parts tick as cb:<billId> / cr:<paymentId>. One photo is all UPI or all card.
- * - GET  /pos/staff-proof/uploads/:uploadId/file
+ * - GET  /pos/staff-proof/uploads/:uploadId/file?n=   (n=2.. for a payment proved by several screenshots; the first without n)
+ * - POST /pos/staff-proof/uploads/:uploadId/shots?how=   raw JPEG/PNG/PDF body (2 Dec 2026): one more screenshot for the same payment,
+ *   while it is reading or needs staff; 409 once settled or at 6. Answers the upload. Every upload carries
+ *   shots: [{ amountPaise, at, status: reading|read|unreadable, note }] in the order sent; amountPaise is their sum and
+ *   diffPaise that sum minus what was ticked.
  * - POST /pos/staff-proof/uploads/:uploadId/reason  { reason: tip|other_receipt|discount|part_cash|other_slip|wrong, remark? (≤200) }
  * Notes and threads (1 Dec 2026, POS side fc8084e). The list has threads: true; each upload carries staffNote, remark,
  * threadCount and unread (messages from Bookr this staffPhone has not seen); each advance staffNote, threadCount, unread.
@@ -52,13 +56,24 @@ async function fileBody(c: Context<AppEnv>) {
   if (!type) fail(400, 'Only a photo or screenshot (JPG or PNG) or a PDF can be added.');
   return { bytes, type };
 }
+/** A screenshot's file: ?n=2 for the second of a payment proved by several (2 Dec 2026); the first without n. */
 async function fileOf(c: Context<AppEnv>, bid: string) {
   const id = c.req.param('uploadId');
   if (!isUuid(id)) fail(404, 'Screenshot not found.');
-  const u = await one<{ file_key: string }>(c.env.DB, 'SELECT file_key FROM proof_uploads WHERE id = ? AND business_id = ?', id, bid);
-  if (!u) fail(404, 'Screenshot not found.');
-  return serveStored(c, u.file_key);
+  const n = Number(c.req.query('n') ?? 1);
+  if (!Number.isInteger(n) || n < 1 || n > 6) fail(404, 'Screenshot not found.');
+  const key = await shotFile(c.env.DB, bid, id, n);
+  if (!key) fail(404, 'Screenshot not found.');
+  return serveStored(c, key);
 }
+const shotRoute = async (c: Context<AppEnv>, bid: string, by: Adder) => {
+  const id = c.req.param('uploadId') ?? '';
+  if (!isUuid(id)) fail(404, 'Screenshot not found.');
+  const { bytes, type } = await fileBody(c);
+  const r = await act(() => addShot(c.env, bid, id, by, c.req.query('how') === 'camera' ? 'camera' : 'upload', bytes, type));
+  nudge(c);
+  return c.json(r, 201);
+};
 
 // ---------- the Staff app, through the POS server
 
@@ -102,6 +117,12 @@ proofRoutes.post('/pos/staff-proof/uploads', async (c) => {
 proofRoutes.get('/pos/staff-proof/uploads/:uploadId/file', async (c) => {
   const { bid } = await posStaff(c);
   return fileOf(c, bid);
+});
+
+proofRoutes.post('/pos/staff-proof/uploads/:uploadId/shots', async (c) => {
+  const s = await posStaff(c);
+  needStaff(s);
+  return shotRoute(c, s.bid, { staff: s.staff, staffPhone: s.staffPhone });
 });
 
 proofRoutes.post('/pos/staff-proof/uploads/:uploadId/reason', async (c) => {
@@ -205,6 +226,8 @@ proofRoutes.post('/businesses/:businessId/proof/uploads', requireRole('proof.rev
 });
 
 proofRoutes.get('/businesses/:businessId/proof/uploads/:uploadId/file', requireRole('proof.review'), async (c) => fileOf(c, c.get('businessId')));
+proofRoutes.post('/businesses/:businessId/proof/uploads/:uploadId/shots', requireRole('proof.review'), async (c) =>
+  shotRoute(c, c.get('businessId'), { userId: c.get('user').id }));
 
 proofRoutes.post('/businesses/:businessId/proof/uploads/:uploadId/reason', requireRole('proof.review'), async (c) => {
   const id = c.req.param('uploadId');

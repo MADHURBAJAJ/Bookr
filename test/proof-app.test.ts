@@ -374,3 +374,74 @@ describe('POS phone number', () => {
     expect((await sql`SELECT debtor_phone FROM pos_payment_lines WHERE payment_id = 'p-ph'`)[0]).toEqual({ debtor_phone: '9820011122' });
   });
 });
+
+describe('one payment proved by several screenshots (2 Dec 2026)', () => {
+  const byFile = (answers: Record<number, any>) => async (_e: unknown, f: { bytes: Uint8Array }) => ({ data: answers[f.bytes.at(-1)!], model: 'test' });
+  const shot = (id: string, raw: Uint8Array, how = 'camera') => sa('POST', `/pos/staff-proof/uploads/${id}/shots?how=${how}`, { raw });
+  const upOf = async (id: string) => {
+    const v = (await view()).json;
+    return [...v.reading, ...v.needs, ...v.done].find((u: any) => u.id === id);
+  };
+
+  it('a short first screenshot, then the second: the sum matches; each screenshot is listed and served', async () => {
+    await settled('S1', [['upi', 2000]], T - 60_000);
+    const id = (await add(['b:pb-S1'], 'camera', png(1))).json.id;
+    mocked.mockImplementation(byFile({ 1: reads('1200', '700001'), 2: reads('800', '700002') }) as any);
+    await runProofQueue(env2);
+    expect(await upOf(id)).toMatchObject({ status: 'needs', amountPaise: 120000, diffPaise: -80000, shots: [{ amountPaise: 120000, status: 'read' }] });
+
+    const r = await shot(id, png(2));
+    expect(r.status).toBe(201);
+    expect(r.json).toMatchObject({ id, status: 'reading', shots: [{ amountPaise: 120000, status: 'read' }, { amountPaise: null, status: 'reading' }] });
+    await runProofQueue(env2);
+    const u = await upOf(id);
+    expect(u).toMatchObject({ status: 'matched', amountPaise: 200000, diffPaise: 0, note: null });
+    expect(u.shots.map((x: any) => [x.amountPaise, x.status])).toEqual([[120000, 'read'], [80000, 'read']]);
+    // Settled: no more screenshots.
+    expect((await shot(id, png(3))).status).toBe(409);
+    // The second screenshot's file; a third does not exist.
+    expect((await app.request(`/api/pos/staff-proof/uploads/${id}/file?n=2&${who()}`, { headers: { Authorization: `Bearer ${key}` } }, env)).status).toBe(200);
+    expect((await sa('GET', `/pos/staff-proof/uploads/${id}/file?n=3`)).status).toBe(404);
+    mocked.mockReset();
+  });
+
+  it('within ₹50 is a round-off; more is Needs you; a second screenshot with a used UPI reference, or the same one twice, needs a look', async () => {
+    await settled('S2', [['upi', 1000]], T - 60_000);
+    await settled('S3', [['upi', 1000]], T - 50_000);
+    await settled('S4', [['upi', 1000]], T - 40_000);
+    mocked.mockImplementation(byFile({ 1: reads('600', '710001'), 2: reads('430', '710002'), 3: reads('500', '720001'), 4: reads('500', '710001'),
+      5: reads('500', '730001'), 6: reads('500', '730001') }) as any);
+    const a = (await add(['b:pb-S2'], 'camera', png(1))).json.id;
+    const b = (await add(['b:pb-S3'], 'camera', png(3))).json.id;
+    const c = (await add(['b:pb-S4'], 'camera', png(5))).json.id;
+    await runProofQueue(env2);
+    await shot(a, png(2));
+    await shot(b, png(4));   // the UTR of a's first screenshot
+    await shot(c, png(6));   // the same screenshot again
+    await runProofQueue(env2);
+    expect(await upOf(a)).toMatchObject({ status: 'roundoff', amountPaise: 103000, diffPaise: 3000 });
+    const ub = await upOf(b);
+    expect(ub.status).toBe('needs');
+    expect(ub.note).toMatch(/Screenshot 2: The same UPI reference/);
+    expect((await upOf(c)).note).toMatch(/Screenshot 2: The same UPI reference/);
+    mocked.mockReset();
+  });
+
+  it('six screenshots at most; refused for a booking advance, another business and a wrong key; Bookr can add one too', async () => {
+    await settled('S5', [['upi', 9000]], T - 60_000);
+    const id = (await add(['b:pb-S5'], 'camera', png(1))).json.id;
+    for (let n = 2; n <= 6; n++) expect((await shot(id, png(n))).status).toBe(201);
+    expect((await shot(id, png(7))).json.error).toMatch(/At most 6/);
+    expect((await shot(crypto.randomUUID(), png(2))).status).toBe(404);
+    expect((await sa('POST', `/pos/staff-proof/uploads/${id}/shots`, { raw: png(2), k: 'wrong' })).status).toBe(401);
+    await advance('adv-shots', 4000);
+    const adv = (await add(['a:adv-shots'], 'upload', png(8))).json.id;
+    expect((await shot(adv, png(9))).status).toBe(400);
+    await settled('S6', [['upi', 500]], T - 50_000);
+    const own = (await add(['b:pb-S6'], 'camera', png(10))).json.id;
+    const r = await owner.upload(`/businesses/${bid}/proof/uploads/${own}/shots?how=upload`, png(11), 'image/png');
+    expect(r.status).toBe(201);
+    expect(r.json.shots).toHaveLength(2);
+    expect((await staff.upload(`/businesses/${bid}/proof/uploads/${own}/shots`, png(12), 'image/png')).status).toBe(403);
+  });
+});

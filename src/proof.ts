@@ -150,14 +150,20 @@ interface UploadRow {
   amount_paise: number | null; transfer: string | null; payee: string | null; utr: string | null; doc_at: number | null; read_note: string | null; status: string;
   diff_paise: number | null; reason: string | null; reason_at: number | null; closed_at: number | null; close_note: string | null; closed_by_name: string | null;
   links: string | null; advance: number; mode: ProofMode; card_approval: string | null; card_last4: string | null; staff_note: string | null; remark: string | null;
+  first_paise: number | null; first_note: string | null; shots: string | null;
 }
+type ShotOut = { amountPaise: number | null; at: number; status: 'reading' | 'read' | 'unreadable'; note: string | null };
+const shotStatus = (readStatus: string, amount: number | null): ShotOut['status'] =>
+  readStatus === 'waiting' || readStatus === 'reading' ? 'reading' : readStatus === 'failed' || amount == null ? 'unreadable' : 'read';
 
 export type Upload = Awaited<ReturnType<typeof uploadsOf>>[number];
 
 export async function uploadsOf(db: DB, bid: string, where: string, ...args: unknown[]) {
   const rows = await all<UploadRow>(db, `SELECT u.id, coalesce(cu.name, u.staff_name) AS by_name, u.created_at, u.how, u.shift_day, u.ticked_paise, u.read_status,
       u.amount_paise, u.transfer, u.payee, u.utr, u.doc_at, u.read_note, u.status, u.diff_paise, u.reason, u.reason_at, u.closed_at, u.close_note, xu.name AS closed_by_name,
-      u.mode, u.card_approval, u.card_last4, u.staff_note, u.remark,
+      u.mode, u.card_approval, u.card_last4, u.staff_note, u.remark, u.first_paise, u.first_note,
+      (SELECT json_group_array(json_object('amountPaise', x.amount_paise, 'at', x.created_at, 'readStatus', x.read_status, 'note', x.read_note))
+         FROM (SELECT * FROM proof_shots x WHERE x.upload_id = u.id ORDER BY x.n) x) AS shots,
       EXISTS (SELECT 1 FROM proof_links a WHERE a.upload_id = u.id AND a.target_kind = 'advance') AS advance,
       (SELECT json_group_array(json_object('kind', k.target_kind, 'mode', k.mode, 'id', k.target_key, 'amountPaise', k.amount_paise,
           'no', CASE k.target_kind WHEN 'bill' THEN (SELECT b.bill_no FROM pos_bills b WHERE b.id = k.target_key)
@@ -174,7 +180,17 @@ export async function uploadsOf(db: DB, bid: string, where: string, ...args: unk
     readStatus: r.read_status, amountPaise: r.amount_paise, mode: r.mode === 'card' ? 'card' : r.transfer, cardLast4: r.card_last4, cardApproval: r.card_approval, payee: r.payee, utr: r.utr, docAt: r.doc_at, note: r.read_note, status: r.status,
     diffPaise: r.diff_paise, reason: r.reason, reasonAt: r.reason_at, closedAt: r.closed_at, closeNote: r.close_note, closedBy: r.closed_by_name, advance: !!r.advance,
     staffNote: r.staff_note, remark: r.remark,
+    // Screenshots in the order sent (2 Dec 2026); amountPaise above is their sum.
+    shots: shotsOut(r),
     items: (JSON.parse(r.links ?? '[]') as { kind: string; mode: ProofMode; id: string; amountPaise: number; no: string | null; label: string | null }[]) }));
+}
+
+function shotsOut(r: UploadRow): ShotOut[] {
+  const extra = JSON.parse(r.shots ?? '[]') as { amountPaise: number | null; at: number; readStatus: string; note: string | null }[];
+  const firstPaise = extra.length ? r.first_paise : r.amount_paise;
+  const firstNote = extra.length ? r.first_note : r.read_note;
+  return [{ amountPaise: firstPaise, at: r.created_at, status: shotStatus(r.read_status, firstPaise), note: firstNote },
+    ...extra.map((x) => ({ amountPaise: x.amountPaise, at: x.at, status: shotStatus(x.readStatus, x.amountPaise), note: x.note }))];
 }
 
 /** What staff see: this shift's open items and screenshots (booking advances are listed apart). */
@@ -465,18 +481,170 @@ export async function runProofQueue(env: Env): Promise<{ read: number; failed: n
     const same = card
       ? (s.cardApproval && s.amountPaise ? await one(db, `SELECT 1 AS x FROM proof_uploads WHERE business_id = ? AND id != ? AND card_approval = ? AND amount_paise = ? AND status != 'removed'`,
         u.business_id, u.id, s.cardApproval, s.amountPaise) : null)
-      : s.utr ? await one(db, `SELECT 1 AS x FROM proof_uploads WHERE business_id = ? AND id != ? AND utr = ? AND status != 'removed'`, u.business_id, u.id, s.utr) : null;
+      : s.utr ? await one(db, `SELECT 1 AS x FROM proof_uploads WHERE business_id = ? AND id != ? AND utr = ? AND status != 'removed'
+          UNION ALL SELECT 1 FROM proof_shots x JOIN proof_uploads p ON p.id = x.upload_id AND p.status != 'removed' WHERE x.business_id = ? AND x.upload_id != ? AND x.utr = ? LIMIT 1`,
+        u.business_id, u.id, s.utr, u.business_id, u.id, s.utr) : null;
     const read1 = { amountPaise: s.amountPaise, failed: s.failed, kind: s.kind, notes: s.notes };
     const adv = await one<{ amount_paise: number }>(db, `SELECT a.amount_paise FROM proof_links k JOIN pos_booking_advances a ON a.business_id = k.business_id AND a.advance_id = k.target_key
       WHERE k.upload_id = ? AND k.target_kind = 'advance'`, u.id);
     const out = adv ? decideAdvance(read1, adv.amount_paise, !!same) : decide(read1, u.ticked_paise, !!same, u.mode);
     const transfer = card ? null : r.data.transfer ?? (s.kind === 'upi' ? 'upi' : null);
+    // More screenshots were added while this one was being read: the total decides, below.
+    const more = !!(await one(db, 'SELECT 1 AS x FROM proof_shots WHERE upload_id = ? LIMIT 1', u.id));
     const payee = card ? null : r.data.upi?.payee_vpa?.trim() || r.data.upi?.payee_name?.trim() || null;
     await stmt(db, `UPDATE proof_uploads SET read_status = 'read', read_at = ?, read_json = ?, amount_paise = ?, transfer = ?, payee = ?, utr = ?, doc_at = ?, read_note = ?,
-      card_approval = ?, card_last4 = ?, status = CASE WHEN status = 'reading' THEN ? ELSE status END, diff_paise = ?, ticked_paise = ? WHERE id = ?`,
+      card_approval = ?, card_last4 = ?, status = CASE WHEN status = 'reading' THEN ? ELSE status END, diff_paise = ?, ticked_paise = ?, first_paise = ?, first_note = ? WHERE id = ?`,
       now(), JSON.stringify({ model: r.model, reading: r.data }), s.amountPaise, transfer, payee, card ? null : s.utr, s.docAt, out.note,
-      card ? s.cardApproval : null, card ? s.cardLast4 : null, out.status, out.diff, adv ? adv.amount_paise : u.ticked_paise, u.id).run();
+      card ? s.cardApproval : null, card ? s.cardLast4 : null, more ? 'reading' : out.status, more ? null : out.diff, adv ? adv.amount_paise : u.ticked_paise,
+      s.amountPaise, problem(read1, !!same, u.mode)?.note ?? null, u.id).run();
+    if (more) await rematch(db, u.id);
     read += 1;
   }
+  const shots = await runShotQueue(env, DAILY - done - read - failed);
+  return { read: read + shots.read, failed: failed + shots.failed };
+}
+
+// ----- more than one screenshot for one payment (2 Dec 2026; POS side fa5cb26)
+
+export const MAX_SHOTS = 6;
+
+/** Adds screenshot 2..6 to an upload that is still being read or needs staff. It is read in the background like the first. */
+export async function addShot(env: Env, bid: string, uploadId: string, by: Adder, how: 'camera' | 'upload', bytes: Uint8Array, type: string) {
+  const db = env.DB;
+  const u = await one<{ status: string; advance: number; n: number }>(db, `SELECT u.status,
+      EXISTS (SELECT 1 FROM proof_links k WHERE k.upload_id = u.id AND k.target_kind = 'advance') AS advance,
+      (SELECT count(*) FROM proof_shots x WHERE x.upload_id = u.id) AS n
+    FROM proof_uploads u WHERE u.id = ? AND u.business_id = ?`, uploadId, bid);
+  if (!u) throw new ProofError(404, 'Screenshot not found.');
+  if (u.advance) throw new ProofError(400, 'A booking advance takes one screenshot.');
+  if (u.status !== 'reading' && u.status !== 'needs') throw new ProofError(409, 'This payment is already settled. Refresh.');
+  if (u.n + 1 >= MAX_SHOTS) throw new ProofError(409, `At most ${MAX_SHOTS} screenshots for one payment.`);
+  const id = newId();
+  const n = u.n + 2;
+  const key = `${bid}/proof-${uploadId}-${n}`;
+  await env.UPLOADS.put(key, bytes, { httpMetadata: { contentType: type } });
+  const t = now();
+  const userId = 'userId' in by ? by.userId : null;
+  const staff = 'staff' in by ? by.staff : null;
+  try {
+    await db.batch([
+      stmt(db, `INSERT INTO proof_shots (id, upload_id, business_id, n, created_by, staff_name, staff_phone, created_at, how, file_key, media_type, size_bytes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, uploadId, bid, n, userId, staff, 'staff' in by ? by.staffPhone : null, t, how, key, type, bytes.length),
+      // Back to reading until every screenshot is read; the total is matched then.
+      stmt(db, `UPDATE proof_uploads SET status = 'reading', diff_paise = NULL WHERE id = ? AND status IN ('reading', 'needs')`, uploadId),
+      stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, 'proof.shot', 'proof_uploads', ?, ?, ?, ?)`,
+        bid, userId, uploadId, JSON.stringify({ status: u.status }), JSON.stringify({ shot: n, how, ...(staff ? { by: `Staff app · ${staff}` } : {}) }), t),
+    ]);
+  } catch (err) {
+    await env.UPLOADS.delete(key);
+    if (String(err).includes('UNIQUE')) throw new ProofError(409, 'Another screenshot was just added. Refresh.');
+    throw err;
+  }
+  return (await uploadsOf(db, bid, 'u.id = ?', uploadId))[0];
+}
+
+/** The file of screenshot n (1 = the upload's own). */
+export async function shotFile(db: DB, bid: string, uploadId: string, n: number): Promise<string | null> {
+  if (n <= 1) return (await one<{ file_key: string }>(db, 'SELECT file_key FROM proof_uploads WHERE id = ? AND business_id = ?', uploadId, bid))?.file_key ?? null;
+  return (await one<{ file_key: string }>(db, 'SELECT file_key FROM proof_shots WHERE upload_id = ? AND business_id = ? AND n = ?', uploadId, bid, n))?.file_key ?? null;
+}
+
+/** Reads waiting extra screenshots, then matches each upload whose screenshots are all read. */
+async function runShotQueue(env: Env, room: number): Promise<{ read: number; failed: number }> {
+  const db = env.DB;
+  await stmt(db, `UPDATE proof_shots SET read_status = 'waiting' WHERE read_status = 'reading' AND read_started_at < ?`, now() - STALE_MS).run();
+  const take = Math.min(room, PARALLEL);
+  if (take <= 0) return { read: 0, failed: 0 };
+  const waiting = await all<{ id: string; upload_id: string; file_key: string; media_type: PageImage['mediaType']; created_at: number; read_tries: number; mode: ProofMode }>(db,
+    `SELECT x.id, x.upload_id, x.file_key, x.media_type, x.created_at, x.read_tries, u.mode FROM proof_shots x JOIN proof_uploads u ON u.id = x.upload_id
+     WHERE x.read_status = 'waiting' ORDER BY x.created_at LIMIT ?`, take);
+  let read = 0, failed = 0;
+  const touched = new Set<string>();
+  await Promise.all(waiting.map(async (x) => {
+    const claim = await stmt(db, `UPDATE proof_shots SET read_status = 'reading', read_started_at = ? WHERE id = ? AND read_status = 'waiting'`, now(), x.id).run();
+    if (!claim.meta.changes) return;
+    touched.add(x.upload_id);
+    const obj = await env.UPLOADS.get(x.file_key);
+    if (!obj) {
+      failed += 1;
+      await stmt(db, `UPDATE proof_shots SET read_status = 'failed', read_at = ?, read_note = 'The file is missing from storage.' WHERE id = ?`, now(), x.id).run();
+      return;
+    }
+    try {
+      const r = await readWithClaude(env, { bytes: new Uint8Array(await obj.arrayBuffer()), mediaType: x.media_type }, instructions(x.created_at, x.mode), ProofReading);
+      const s = settle(r.data, x.created_at);
+      const card = s.kind === 'card';
+      await stmt(db, `UPDATE proof_shots SET read_status = 'read', read_at = ?, read_json = ?, amount_paise = ?, transfer = ?, payee = ?, utr = ?, doc_at = ?,
+          card_approval = ?, card_last4 = ? WHERE id = ?`,
+        now(), JSON.stringify({ model: r.model, reading: r.data }), s.amountPaise, card ? null : r.data.transfer ?? (s.kind === 'upi' ? 'upi' : null),
+        card ? null : r.data.upi?.payee_vpa?.trim() || r.data.upi?.payee_name?.trim() || null, card ? null : s.utr, s.docAt,
+        card ? s.cardApproval : null, card ? s.cardLast4 : null, x.id).run();
+      read += 1;
+    } catch (e) {
+      failed += 1;
+      const err = e instanceof OcrError ? e : new OcrError(502, 'Reading failed unexpectedly.');
+      if (!(e instanceof OcrError)) console.error('proof shot read', e);
+      const tries = x.read_tries + (err.free ? 0 : 1);
+      const last = !err.free && (tries >= MAX_TRIES || err.status === 400);
+      await stmt(db, `UPDATE proof_shots SET read_status = ?, read_tries = ?, read_at = ?, read_note = ? WHERE id = ?`,
+        last ? 'failed' : 'waiting', tries, last ? now() : null, `Could not read the screenshot: ${err.message.slice(0, 200)}`, x.id).run();
+    }
+  }));
+  for (const id of touched) await rematch(db, id);
   return { read, failed };
+}
+
+/**
+ * Matches an upload with more than one screenshot, once all are read: each must be a good payment (as one screenshot
+ * is checked), with no UPI reference or card approval used elsewhere or twice in it; then their sum is matched against
+ * what was ticked, as before (equal: matched; within ₹50: round-off; else Needs you).
+ */
+export async function rematch(db: DB, uploadId: string) {
+  const u = await one<{ business_id: string; status: string; read_status: string; read_json: string | null; created_at: number; ticked_paise: number; mode: ProofMode;
+      utr: string | null; card_approval: string | null; amount_paise: number | null; first_paise: number | null }>(db,
+    `SELECT business_id, status, read_status, read_json, created_at, ticked_paise, mode, utr, card_approval, amount_paise, first_paise FROM proof_uploads WHERE id = ?`, uploadId);
+  if (!u || !['reading', 'needs'].includes(u.status)) return;
+  const extra = await all<{ id: string; n: number; read_status: string; read_json: string | null; created_at: number; utr: string | null; card_approval: string | null;
+    amount_paise: number | null; read_note: string | null }>(db,
+    'SELECT id, n, read_status, read_json, created_at, utr, card_approval, amount_paise, read_note FROM proof_shots WHERE upload_id = ? ORDER BY n', uploadId);
+  const all1 = [{ id: uploadId, n: 1, read_status: u.read_status, read_json: u.read_json, created_at: u.created_at, utr: u.utr, card_approval: u.card_approval,
+    amount_paise: u.first_paise ?? u.amount_paise, read_note: null as string | null }, ...extra];
+  if (all1.some((x) => x.read_status === 'waiting' || x.read_status === 'reading')) {
+    await stmt(db, `UPDATE proof_uploads SET status = 'reading' WHERE id = ? AND status IN ('reading', 'needs')`, uploadId).run();
+    return;
+  }
+  const notes: string[] = [];
+  let sum = 0;
+  const seen = new Set<string>();
+  for (const x of all1) {
+    let note: string | null = null;
+    if (x.read_status === 'failed' || !x.read_json) note = x.read_note ?? 'Could not read the screenshot.';
+    else {
+      const s = settle((JSON.parse(x.read_json) as { reading: ProofReading }).reading, x.created_at);
+      const card = u.mode === 'card';
+      const ref = card ? (s.cardApproval && s.amountPaise ? `${s.cardApproval}:${s.amountPaise}` : null) : s.utr;
+      let same = !!ref && seen.has(ref);
+      if (ref && !same) {
+        same = card
+          // Only an earlier screenshot counts: the first to show a reference keeps it.
+          ? !!(await one(db, `SELECT 1 AS x FROM proof_uploads WHERE business_id = ? AND id != ? AND card_approval = ? AND amount_paise = ? AND status != 'removed' AND created_at < ?
+              UNION ALL SELECT 1 FROM proof_shots s JOIN proof_uploads p ON p.id = s.upload_id AND p.status != 'removed'
+              WHERE s.business_id = ? AND s.upload_id != ? AND s.card_approval = ? AND s.amount_paise = ? AND s.created_at < ? LIMIT 1`,
+              u.business_id, uploadId, s.cardApproval, s.amountPaise, x.created_at, u.business_id, uploadId, s.cardApproval, s.amountPaise, x.created_at))
+          : !!(await one(db, `SELECT 1 AS x FROM proof_uploads WHERE business_id = ? AND id != ? AND utr = ? AND status != 'removed' AND created_at < ?
+              UNION ALL SELECT 1 FROM proof_shots s JOIN proof_uploads p ON p.id = s.upload_id AND p.status != 'removed'
+              WHERE s.business_id = ? AND s.upload_id != ? AND s.utr = ? AND s.created_at < ? LIMIT 1`, u.business_id, uploadId, s.utr, x.created_at, u.business_id, uploadId, s.utr, x.created_at));
+      }
+      if (ref) seen.add(ref);
+      note = problem({ amountPaise: s.amountPaise, failed: s.failed, kind: s.kind }, same, u.mode)?.note ?? null;
+      if (!note) sum += s.amountPaise ?? 0;
+    }
+    if (x.n === 1) await stmt(db, 'UPDATE proof_uploads SET first_paise = coalesce(first_paise, amount_paise), first_note = ? WHERE id = ?', note, uploadId).run();
+    else await stmt(db, 'UPDATE proof_shots SET read_note = ? WHERE id = ?', note, x.id).run();
+    if (note) notes.push(`Screenshot ${x.n}: ${note}`);
+  }
+  const out = notes.length ? { status: 'needs' as const, diff: null, note: notes.join(' ') }
+    : decide({ amountPaise: sum, failed: false, kind: u.mode === 'card' ? 'card' : 'upi', notes: [] }, u.ticked_paise, false, u.mode);
+  await stmt(db, `UPDATE proof_uploads SET status = ?, amount_paise = ?, diff_paise = ?, read_note = ? WHERE id = ? AND status IN ('reading', 'needs')`,
+    out.status, sum, out.diff, out.note, uploadId).run();
 }
