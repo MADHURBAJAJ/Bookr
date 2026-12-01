@@ -98,6 +98,9 @@ describe('Bar Count app', () => {
 
     // Sunita sends the beer back; Ramesh counts it again; she approves.
     expect((await ok(sunita.get('/count/me'))).waiting.map((w: any) => [w.id, w.byName])).toEqual([[id, 'Ramesh']]);
+    // Her list says what differs, at cost: rum 570 ml short at ₹600 a bottle, beer 4 short at ₹100 each (1 Dec 2026).
+    expect(await ok(sunita.get(`/count/counts/${id}/stats`))).toEqual({ differ: 2, shortPaise: 45600 + 40000, morePaise: 0 });
+    expect((await ramesh.get(`/count/counts/${id}/stats`)).status).toBe(403);
     await ok(sunita.post(`/count/counts/${id}/back`, { itemIds: [s.beer], note: 'Check the cold room' }));
     const again = (await ok(ramesh.get('/count/me'))).mine[0];
     expect(again).toMatchObject({ status: 'sent_back', again: 1, note: 'Check the cold room' });
@@ -107,6 +110,8 @@ describe('Bar Count app', () => {
     const moves = await q("SELECT item_id, qty, at FROM stock_moves WHERE kind = 'count' AND business_id = ? ORDER BY qty", businessId);
     expect(moves).toEqual([{ item_id: s.rum, qty: -570, at: typedAt }, { item_id: s.beer, qty: -2, at: expect.any(Number) }]);
     const k = (await q('SELECT status, by_server, decided_by_server, decided_by FROM stock_counts WHERE id = ?', id))[0];
+    expect((await ok(sunita.get('/count/me'))).approved.map((a: any) => a.id)).toEqual([id]);   // approved recently
+    expect((await ok(ramesh.get('/count/me'))).approved).toEqual([]);
     expect(k.status).toBe('approved'); expect(k.decided_by).toBeNull(); expect(k.decided_by_server).not.toBeNull();
     // The PC list shows who counted it, on the phone.
     const list = (await ok(owner.get(`${B}/stock/count-sessions`))).counts;

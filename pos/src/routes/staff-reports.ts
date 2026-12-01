@@ -8,11 +8,12 @@ import { fail } from '../../../src/http';
 import { ADVANCES_FROM } from '../booking-advances';
 import { djuboPays } from '../djubo-desk';
 import { bookingTeam } from '../rooms';
-import { clock, loadBusiness } from '../util';
+import { clock, loadBusiness, type Business } from '../util';
 import { addDays, chartData, isRentMoney, occupancy, roomNight, stayMoney } from './frontdesk';
 import { dailyCheckData, insightsData, salesData } from './reports';
 import { currentServer } from './serve';
-import { shiftSummary } from './shifts';
+import { noRentOf, reconOf, shiftSummary, waitingOf } from './shifts';
+import { cancelledReceipts } from './receipt-cancels';
 import type { AppEnv } from '../types';
 
 export const staffReportRoutes = new Hono<AppEnv>();
@@ -139,9 +140,13 @@ staffReportRoutes.get('/serve/reports/restaurant', async (c) => {
   const { db, b, bid, day, today, start } = await ctx(c);
   const [s, y, ins, bills, open] = await Promise.all([
     salesData(db, bid, day, day), salesData(db, bid, addDays(day, -1), addDays(day, -1)), insightsData(db, b, bid, day, day),
-    all<{ billNo: string; place: string; netPaise: number; totalPaise: number; pays: string | null }>(db, `SELECT b.bill_no AS billNo, o.place,
+    all<{ billNo: string; place: string; netPaise: number; totalPaise: number; pays: string | null; toName: string | null }>(db, `SELECT b.bill_no AS billNo, o.place,
         b.taxable_paise + b.nongst_paise AS netPaise, b.total_paise AS totalPaise,
-        (SELECT group_concat(p.id || ':' || p.mode || ':' || p.amount_paise) FROM payments p WHERE p.settlement_id = b.settlement_id) AS pays
+        (SELECT group_concat(p.id || ':' || p.mode || ':' || p.amount_paise) FROM payments p WHERE p.settlement_id = b.settlement_id) AS pays,
+        -- Who a bill was put on (room guest or credit account), for the Credit and Room bill lists (owner, 1 Dec 2026).
+        (SELECT group_concat(DISTINCT CASE WHEN p.mode = 'room' AND st.room IS NOT NULL THEN st.room || ' · ' || coalesce(st.guest_name, d.name) ELSE d.name END)
+          FROM payments p JOIN debtor_entries e ON e.payment_id = p.id AND e.kind = 'charge' JOIN debtor_accounts d ON d.id = e.account_id
+          LEFT JOIN stays st ON st.id = d.stay_id WHERE p.settlement_id = b.settlement_id AND p.mode IN ('room', 'credit')) AS toName
       FROM bills b JOIN orders o ON o.id = b.order_id WHERE b.business_id = ? AND b.shift_day = ? AND b.status <> 'void'
         AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.settlement_id = b.settlement_id AND p.mode = 'comp') ORDER BY b.bill_no`, bid, day),
     // Tables open now with food or drink sent (as the Daily check counts them).
@@ -326,9 +331,51 @@ staffReportRoutes.get('/serve/reports/daily', async (c) => {
     djuboPays(db, bid, b.shift_start_hour),
   ]);
   const { events: _e, ...rest } = d;
-  return c.json({ ...rest, today, kotCancels: groupKotCancels(kots), creditNoteList: cns, voidList: voids, ncList: comps, barLines: bar,
+  return c.json({ ...rest, today, dayClose: await dayCloseOf(db, b, bid, day), kotCancels: groupKotCancels(kots), creditNoteList: cns, voidList: voids, ncList: comps, barLines: bar,
     deskPays: dj.pays.filter((x) => x.day === day).map((x) => ({ rooms: x.roomLabels, guest: x.guestName, by: x.by, amountPaise: x.amountPaise, receiptNo: x.receiptNo, mode: x.mode, at: x.at })) });
 });
+
+/**
+ * The Daily check's Day close (owner, 1 Dec 2026): whether the day was closed, by whom and when, by hand or by itself; the
+ * bills (printed, settled, voided, the number range, printed and not paid at the close); what was left open; what needed
+ * doing before the close; other money (tips, discounts at payment, cancelled receipts). For a closed day it is what the close
+ * saved at that moment; for the day still open, the day so far. The drawer count stays in Money today (owner's choice).
+ */
+export async function dayCloseOf(db: DB, b: Business, bid: string, day: string, t = now()) {
+  const close = await one<{ closed_at: number; auto: number; totals: string | null; by: string | null }>(db, `SELECT x.closed_at, x.auto, x.totals, st.name AS "by"
+    FROM shift_closes x LEFT JOIN staff st ON st.id = x.closed_by WHERE x.business_id = ? AND x.shift_day = ?`, bid, day);
+  const [r, cancelled, dj] = await Promise.all([reconOf(db, bid, day, b.shift_start_hour, close?.closed_at ?? t), cancelledReceipts(db, bid, day), djuboPays(db, bid, b.shift_start_hour)]);
+  type Billed = { first: string; last: string; n: number }[];
+  type Open = { place: string; paise: number }[];
+  type Tab = { place: string; guest: string | null; since: string; paise: number; old: boolean }[];
+  let billed: Billed, open: Open, tabs: Tab, notInDjubo: { guestName: string; checkIn: string }[], deskMissing: { guestName: string | null; pendingPaise: number }[];
+  let noRent: { room: string; guestName: string }[], waiting: string[], tips: { mode: string | null; n: number; paise: number }[], disc: { n: number; paise: number };
+  if (close) {
+    let x: Record<string, any> = {};
+    try { x = JSON.parse(close.totals ?? '{}'); } catch { /* an old close with nothing saved */ }
+    billed = x.billed ?? []; open = x.carried?.openOrders ?? []; tabs = x.tabs ?? []; notInDjubo = x.notInDjubo ?? []; deskMissing = x.deskMissing ?? [];
+    noRent = noRentOf(close.totals); waiting = waitingOf(close.totals); tips = x.tips ?? []; disc = x.discountsAtPayment ?? { n: 0, paise: 0 };
+  } else {
+    const s = await shiftSummary(db, bid, day, b.tab_age_days, b.shift_start_hour);
+    billed = s.billed; open = s.openOrders; tabs = s.tabs; notInDjubo = s.notInDjubo; deskMissing = s.deskMissing;
+    noRent = s.notCharged; waiting = s.waitingRoom.map((w) => w.guestName); tips = s.tips; disc = s.discountsAtPayment;
+  }
+  const nos = billed.flatMap((e) => [e.first, e.last]).filter(Boolean).sort();
+  return {
+    closed: close ? { at: close.closed_at, auto: !!close.auto, by: close.by } : null,
+    closesAt: shiftStart(addDays(day, 1), b.shift_start_hour),
+    bills: { printed: r.billsPrinted, settled: r.billsSettled, voided: r.billsVoided, first: nos[0] ?? null, last: nos[nos.length - 1] ?? null,
+      unpaid: r.openBills.map((x) => ({ billNo: x.billNo, place: x.place, guest: x.guest, totalPaise: x.totalPaise })) },
+    left: { orders: open.map((o) => ({ place: o.place, paise: o.paise })), tabs: tabs.map((x) => ({ place: x.place, guest: x.guest, since: x.since, paise: x.paise, old: !!x.old })) },
+    todo: {
+      djuboNoMode: dj.pays.filter((x) => x.day === day && !x.settlementId).map((x) => ({ rooms: x.roomLabels, guest: x.guestName, amountPaise: x.amountPaise, by: x.by })),
+      deskMissing: deskMissing.map((x) => ({ guest: x.guestName, amountPaise: x.pendingPaise })),
+      noRent: noRent.map((x) => ({ room: x.room, guest: x.guestName })), waitingRoom: waiting, notInDjubo: notInDjubo.map((x) => ({ guest: x.guestName, checkIn: x.checkIn })),
+    },
+    money: { tips: tips.map((x) => ({ mode: x.mode, n: x.n, paise: x.paise })), discountsAtPayment: disc,
+      cancelledReceipts: cancelled.map((x) => ({ receiptNo: x.receiptNo, totalPaise: x.totalPaise, reason: x.reason, by: x.byName, at: x.at })) },
+  };
+}
 
 /**
  * KOT cancels as one line each (owner, 1 Dec 2026): the same item at the same table, cancelled for the same reason by the

@@ -1453,3 +1453,30 @@ button.pf-row { cursor: pointer; }
 .rp-oc-c { display: flex; justify-content: flex-end; gap: 6px; white-space: nowrap; } .rp-oc-n { font-weight: 600; }
 .rp-oc-p { color: var(--quiet); width: 32px; text-align: right; font-size: 12px; }
 .rp-more { margin-top: 8px; width: 100%; font: inherit; font-weight: 600; padding: 9px; border-radius: 10px; border: 1px solid var(--pri-line); background: var(--pri-tint); color: var(--pri); cursor: pointer; }
+
+/* Checking a count on the phone (owner, 1 Dec 2026): differences by category, aligned Difference and At cost columns. */
+.cp-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 0; }
+.cp-sum { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; }
+.cp-net { font-size: 20px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cp-h { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--quiet); font-weight: 700; margin-bottom: 4px; }
+.cp-colh, .cp-cat, .cp-it { display: grid; grid-template-columns: 1fr 84px 64px; gap: 2px 8px; align-items: baseline; }
+.cp-colh { font-size: 11px; color: var(--quiet); text-transform: uppercase; letter-spacing: .04em; padding: 2px 0 4px; }
+.cp-colh span:not(:first-child), .cp-dd, .cp-d, .cp-v { text-align: right; }
+.cp-cat { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 1fr 84px 64px; gap: 8px; background: var(--line); margin: 6px -6px 0; padding: 8px 6px; border-radius: 6px; cursor: pointer; min-height: 44px; align-items: center; }
+.cp-cat:focus-visible, .cp-match:focus-visible { outline: 2px solid var(--focus); }
+.cp-cat .cp-nm { font-weight: 700; }
+.cp-dd { font-size: 11px; }
+.cp-it { padding: 8px 0; border-top: 1px solid var(--line); }
+.cp-cat + .cp-it { border-top: 0; }
+.cp-it.pick { background: var(--warn-tint); margin: 0 -8px; padding-inline: 8px; border-radius: 8px; }
+.cp-nm { font-weight: 600; min-width: 0; }
+.cp-d, .cp-v { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 700; }
+.cp-d span { display: block; }
+.cp-q { grid-column: 1; font-size: 12px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.cp-q b { font-weight: 400; white-space: nowrap; }
+.cp-flag { grid-column: 2 / -1; text-align: right; font-size: 11px; color: var(--warn); }
+.cp-ag { grid-column: 1 / -1; font-size: 13px; color: var(--quiet); display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.cp-match { all: unset; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; padding: 10px; border: 1px dashed var(--line); border-radius: 10px; cursor: pointer; min-height: 44px; }
+.cp-mlist { font-size: 13px; padding: 6px 0 4px 10px; border-left: 2px solid var(--line); margin: 8px 0 0 4px; }
+.cp-mlist > div { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; }
+.sv.cpk { padding-bottom: 150px; }
