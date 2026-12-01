@@ -8496,6 +8496,8 @@ function paintCount() {
   const statusOf = { draft: ['warn', 'Not sent yet'], sent_back: ['bad', 'Sent back: count again'], waiting: ['ok', 'With the owner'] };
   // Each count under its business day (owner, 28 Nov 2026): "Bar count · Sat 28 Nov", even when started after midnight.
   const lastWord = { draft: 'not sent yet', sent_back: 'sent back', waiting: 'waiting for approval', approved: 'approved' };
+  // An admin in Admin mode sees only the approving (the Staff side keeps counting); everyone else sees the screen as before.
+  if (me.person.access.includes('admin') && staffMode() === 'admin' && me.person.access.includes('approve_counts')) return paintCountApprovals(top);
   root.innerHTML = asHtml(html`<main class="sv">${top(`Bar Count · ${me?.person.name ?? ''}`, true)}<div class="sv-body">
     <div class="row between"><b>${me.business}</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : dateTime(me.now)}</span></div>
     ${sv.err ? html`<p class="sv-err" role="alert">${sv.err}</p>` : ''}
@@ -8513,6 +8515,53 @@ function paintCount() {
       <p class="small quiet">A count left waiting stops nothing: the next count and the day close go ahead.</p>` : ''}
     <p class="small quiet">Counts show here for a week. Older ones stay on the PC.</p>
   </div></main>`);
+}
+
+/**
+ * The Admin side's "Approve counts" (owner, 1 Dec 2026): only the counts waiting, each saying how many rows differ and what is
+ * short at cost, and the counts approved in the week. Counting itself is the Staff side's Bar count job.
+ */
+function paintCountApprovals(top) {
+  const sv = ui.sv; const me = sv.me; sv.stats ||= {};
+  const tag = (k) => { const x = sv.stats[k.id]; if (!x) return html`<span class="small quiet">${plural(k.rows, 'row')}</span>`;
+    return x.differ ? html`<span class="status ${x.shortPaise ? 'bad' : 'warn'}">${x.differ} differ${x.shortPaise ? ` · ${rsWhole(x.shortPaise)} short` : ''}</span>` : html`<span class="status ok">all match</span>`; };
+  root.innerHTML = asHtml(html`<main class="sv">${top('Approve counts', true)}<div class="sv-body">
+    <div class="row between"><b>${me.business}</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : dateTime(me.now)}</span></div>
+    ${sv.err ? html`<p class="sv-err" role="alert">${sv.err}</p>` : ''}
+    <h3 style="margin:0">Waiting for approval</h3>
+    ${me.waiting.length ? me.waiting.map((k) => html`<button class="ca-card" type="button" data-act="caCheck" data-id="${k.id}">
+      <span class="row between"><b>${k.list ?? k.store} · ${caDay(k.day)}</b>${tag(k)}</span>
+      <span class="small quiet">By ${k.byName ?? '—'} · sent ${time(k.sentAt)} · ${plural(k.rows, 'row')}</span></button>`) : html`<p class="quiet">Nothing waiting.</p>`}
+    ${me.approved?.length ? html`<h3 style="margin:0">Approved recently</h3>${me.approved.map((k) => html`<button class="ca-card" type="button" data-act="caCheck" data-id="${k.id}">
+      <span class="row between"><b>${k.list ?? k.store} · ${caDay(k.day)}</b><span class="status ok">approved</span></span>
+      <span class="small quiet">By ${k.byName ?? '—'} · ${plural(k.rows, 'row')}</span></button>`)}` : ''}
+    <p class="small quiet">A count left waiting stops nothing: the next count and the day close go ahead. Counts show here for a week.</p>
+  </div></main>`);
+  caStats();
+}
+/** Asks once for each waiting count's differ and ₹ short (its lines do not change while it waits), then draws again. */
+async function caStats() {
+  const sv = ui.sv; const ids = (sv.me?.waiting ?? []).map((k) => k.id).filter((id) => !sv.stats[id] && !sv.statsAsked?.[id]);
+  if (!ids.length) return;
+  sv.statsAsked ||= {}; for (const id of ids) sv.statsAsked[id] = true;
+  const got = await Promise.all(ids.map((id) => serveCall('GET', `/count/counts/${id}/stats`).then((x) => [id, x]).catch(() => null)));
+  for (const g of got) if (g) sv.stats[g[0]] = g[1];
+  for (const id of ids) if (!sv.stats[id]) delete sv.statsAsked[id];   // ask again on the next refresh
+  if (ui.sv === sv && sv.screen === 'home') paintCount();
+}
+/** Paise as whole rupees: ₹13,739. */
+const rsWhole = (p) => `₹${Math.round(Math.abs(p) / 100).toLocaleString('en-IN')}`;
+/**
+ * A quantity as bottles and loose ml (owner, 1 Dec 2026), each part carrying the sign so a short reads "−5 btl −270 ml".
+ * Pieces (cans, beer, cigarettes) stay a plain count. sign: put + on a gain too.
+ */
+function caParts(n, r, sign = false) {
+  const s = n < 0 ? '−' : sign && n > 0 ? '+' : ''; const a = Math.abs(n);
+  const short = ({ bottle: 'btl', packet: 'pkt' }[r.packName] ?? r.packName);
+  if (!((r.unit === 'ml' || r.packName === 'bottle') && r.packSize > 1)) return [`${s}${a.toLocaleString('en-IN')} ${r.unit}`];
+  const b = Math.floor(a / r.packSize); const l = a - b * r.packSize;
+  const xs = [b ? `${s}${b} ${short}` : '', l ? `${s}${l} ${r.unit}` : ''].filter(Boolean);
+  return xs.length ? xs : ['0'];
 }
 
 /** A business day as "Sat 28 Nov". */
@@ -8598,24 +8647,68 @@ function caSettle() {
   }
 }
 
+/**
+ * Checking a count (owner, 1 Dec 2026): the differences by category, closed until tapped, most short first; each row's in
+ * hand, counted and difference in bottles + loose; the rows that match or are at zero folded into one tile; Approve and
+ * Send back fixed at the bottom.
+ */
 function paintCountCheck(top) {
   const sv = ui.sv; const ck = sv.ck; const k = ck.count;
-  const rows = ck.groups.flatMap((g) => g.items).filter((r) => r.counted !== null);
+  sv.openCats ||= {};
+  const rows = ck.groups.flatMap((g) => g.items.map((r) => ({ ...r, category: g.category }))).filter((r) => r.counted !== null);
   const differ = rows.filter((r) => r.diff);
-  const diffText = (r) => (r.diff === 0 ? html`<span class="ca-ok">matches</span>` : html`<span class="${r.diff < 0 ? 'ca-short' : 'ca-more'}">${r.diff < 0 ? 'short ' : 'more '}${packText(Math.abs(r.diff), r)}</span>`);
-  root.innerHTML = asHtml(html`<main class="sv">${top(`${k.list ?? k.store} · check`, false)}<div class="sv-body">
-    <p class="small quiet" style="margin:0">By ${k.by ?? '—'} · started ${dateTime(k.createdAt)}${k.sentAt ? ` · sent ${dateTime(k.sentAt)}` : ''}</p>
+  const same = rows.filter((r) => !r.diff);
+  const match = same.filter((r) => r.counted !== 0); const zero = same.filter((r) => r.counted === 0);
+  const short = -differ.filter((r) => r.valuePaise < 0).reduce((t, r) => t + r.valuePaise, 0);
+  const more = differ.filter((r) => r.valuePaise > 0).reduce((t, r) => t + r.valuePaise, 0);
+  const net = more - short;
+  const cost = (r) => r.costPerPackPaise > 0;
+  const sg = (p) => `${p < 0 ? '−' : '+'}${rsWhole(p)}`;
+  const tone = (n) => (n < 0 ? 'ca-short' : 'ca-ok');
+  const cats = [...new Set(differ.map((r) => r.category))].map((c) => {
+    const xs = differ.filter((r) => r.category === c).sort((a, b) => a.valuePaise - b.valuePaise || a.diff - b.diff);
+    return { c, xs, v: xs.reduce((t, r) => t + r.valuePaise, 0) };
+  }).sort((a, b) => a.v - b.v);
+  const can = ck.canApprove;
+  const ticked = Object.keys(sv.again).filter((x) => sv.again[x]).length;
+  const item = (r) => html`<div class="cp-it ${sv.again[r.id] ? 'pick' : ''}">
+      <span class="cp-nm">${r.name}</span>
+      <span class="cp-d ${tone(r.diff)}">${caParts(r.diff, r, true).map((x) => html`<span>${x}</span>`)}</span>
+      <span class="cp-v ${tone(r.diff)}">${cost(r) ? sg(r.valuePaise) : '—'}</span>
+      <span class="cp-q">in hand ${caParts(r.inHand, r).map((x) => html`<b>${x}</b> `)}· counted ${caParts(r.counted, r).map((x) => html`<b>${x}</b> `)}</span>
+      <span class="cp-flag">${[!cost(r) ? 'no cost price' : '', r.inHand < 0 ? 'below zero' : ''].filter(Boolean).join(' · ')}</span>
+      ${can ? html`<label class="cp-ag"><input type="checkbox" data-act-change="caAgain" data-id="${r.id}" ${sv.again[r.id] ? 'checked' : ''}> count again</label>` : ''}</div>`;
+  root.innerHTML = asHtml(html`<main class="sv ${can ? 'ca cpk' : ''}">${top(`${k.list ?? k.store} · check`, false)}<div class="sv-body">
+    <p class="small quiet" style="margin:0">By ${k.by ?? '—'} · started ${time(k.createdAt)}${k.sentAt ? ` · sent ${time(k.sentAt)}` : ''}${k.status === 'approved' ? ` · approved${k.decidedBy ? ` by ${k.decidedBy}` : ''}` : ''}</p>
     ${sv.err ? html`<p class="sv-err" role="alert">${sv.err}</p>` : ''}
-    <p style="margin:0"><b>${plural(rows.length, 'item')}</b> counted · <b>${differ.length}</b> differ${differ.length ? ` · ${rs(Math.abs(differ.reduce((t, r) => t + r.valuePaise, 0)))} ${differ.reduce((t, r) => t + r.valuePaise, 0) < 0 ? 'short' : 'more'}` : ''}</p>
-    ${[...differ, ...rows.filter((r) => !r.diff)].map((r) => html`<div class="ca-item ${r.diff ? 'again' : ''}">
-      <div class="row between"><b>${r.name}</b>${diffText(r)}</div>
-      <div class="row between small"><span class="quiet">In hand ${packText(r.inHand, r)}</span><span>Counted ${packText(r.counted, r)}</span></div>
-      ${r.diff ? html`<label class="tickline small"><input type="checkbox" data-act-change="caAgain" data-id="${r.id}" ${sv.again[r.id] ? 'checked' : ''}> count again</label>` : ''}</div>`)}
-    ${ck.canApprove ? html`<label class="f">Note for the counter (optional)<input class="in" id="caNote" maxlength="200" placeholder="e.g. check the cold room"></label>
-      <button class="btn pri big wide" type="button" data-act="caApprove">Approve: set stock to the count</button>
-      <button class="btn wide" type="button" data-act="caBack">Send ticked rows back to count again</button>` : html`<p class="quiet">This count is not waiting any more.</p>`}
-    <button class="btn ghost wide" type="button" data-act="caHome">Back</button></div></main>`);
+    <div class="cp-card cp-sum"><div><b>${rows.length} counted · ${differ.length} differ</b><div class="small quiet">at cost: ${rsWhole(short)} short · ${rsWhole(more)} more</div></div>
+      <b class="cp-net ${net < 0 ? 'ca-short' : net > 0 ? 'ca-ok' : ''}">${net ? sg(net) : '₹0'}</b></div>
+    <div class="cp-card">
+      ${differ.length ? html`<div class="cp-h">Differences</div>
+      <div class="cp-colh"><span>Item</span><span>Difference</span><span>At cost</span></div>
+      ${cats.map((g) => { const open = !!sv.openCats[g.c]; return html`<button type="button" class="cp-cat" data-act="caGrp" data-c="${g.c}" aria-expanded="${open ? 'true' : 'false'}">
+        <span class="cp-nm">${open ? '▾' : '▸'} ${g.c} <span class="small quiet">· ${g.xs.length}</span></span>
+        <span class="small quiet cp-dd">${g.xs.filter((r) => r.diff < 0).length} short · ${g.xs.filter((r) => r.diff > 0).length} more</span>
+        <span class="cp-v ${g.v < 0 ? 'ca-short' : g.v > 0 ? 'ca-ok' : 'ca-more'}">${g.v ? sg(g.v) : '—'}</span></button>
+        ${open ? g.xs.map(item) : ''}`; })}` : html`<p class="quiet" style="margin:0">Every row matches.</p>`}
+      ${same.length ? html`<button type="button" class="cp-match" data-act="caMt" aria-expanded="${sv.openMatch ? 'true' : 'false'}">
+        <span><b class="ca-ok">✓ ${match.length} match</b> · <b>${zero.length} at zero</b><span class="small quiet" style="display:block">same as in hand · none in hand and none counted</span></span>
+        <span class="small quiet">${sv.openMatch ? 'hide ▾' : 'tap to see ▸'}</span></button>
+        ${sv.openMatch ? html`<div class="cp-mlist">
+          ${match.length ? html`<div class="ca-ok"><b>✓ Match · ${match.length}</b></div>${match.map((r) => html`<div><span>${r.name}</span><span>${caParts(r.counted, r).join(' ')}</span></div>`)}` : ''}
+          ${zero.length ? html`<div style="margin-top:8px"><b>0 · At zero · ${zero.length}</b></div><div class="small quiet">None in hand, none counted: out of stock, or not stocked any more</div>
+            ${zero.map((r) => html`<div><span>${r.name}</span><span class="small quiet">${r.category}</span></div>`)}` : ''}</div>` : ''}` : ''}
+    </div>
+    ${can ? html`<label class="f">Note for the counter (optional)<input class="in" id="caNote" maxlength="200" placeholder="e.g. check the Jager bottles" value="${sv.note ?? ''}"></label>`
+      : html`<p class="quiet">${k.status === 'approved' ? 'Approved: stock was set to this count.' : 'This count is not waiting any more.'}</p><button class="btn ghost wide" type="button" data-act="caHome">Back</button>`}
+  </div>
+  ${can ? html`<footer class="ca-foot"><button class="btn pri big wide" type="button" data-act="caApprove">Approve: set stock to the count</button>
+    <div class="row"><button class="btn" type="button" data-act="caHome">Back</button><button class="btn grow" type="button" data-act="caBack" ${ticked ? '' : 'disabled'}>Send ${ticked || ''} back to count again</button></div></footer>` : ''}</main>`);
 }
+/** Draws the check screen again where it was (a tick, or a category opened). */
+function caCheckRepaint() { const y = window.scrollY; const n = document.getElementById('caNote'); if (n) ui.sv.note = n.value; paintCount(); window.scrollTo(0, y); }
+actions.caGrp = (d) => { const o = ui.sv.openCats; o[d.c] = !o[d.c]; caCheckRepaint(); };
+actions.caMt = () => { ui.sv.openMatch = !ui.sv.openMatch; caCheckRepaint(); };
 
 /** Fills the boxes from what the server has, then lays over rows still waiting on this phone. */
 function caFill(ck) {
@@ -8636,7 +8729,7 @@ async function caLoad(id, screen) {
   const fin = {};
   for (const r of sv.ck.groups.flatMap((g) => g.items)) if (r.counted !== null && !r.recount) fin[r.id] = r.at ?? 0;
   for (const l of Object.values(caQueueOf(id))) if (!l.clear) fin[l.itemId] = l.typedAt;
-  Object.assign(sv, { screen, q: '', err: null, again: {}, fin, openFin: null, grid: false, asOf: sv.ck.now ?? Date.now(), stale: false, sold: {} });
+  Object.assign(sv, { screen, q: '', err: null, again: {}, openCats: {}, openMatch: false, note: '', fin, openFin: null, grid: false, asOf: sv.ck.now ?? Date.now(), stale: false, sold: {} });
   paintCount();
   if (screen === 'count') caFlush();
 }
@@ -8698,7 +8791,7 @@ actions.caDone = (d) => {
   sv.fin[r.id] = Date.now(); sv.openFin = null;
   paintCount(); caFlush();
 };
-actions.caAgain = (d, el) => { ui.sv.again[d.id] = el.checked; };
+actions.caAgain = (d, el) => { ui.sv.again[d.id] = el.checked; if (ui.sv.screen === 'check') caCheckRepaint(); };
 actions.caSend = async () => {
   const sv = ui.sv; const id = sv.ck.count.id;
   await caFlush();

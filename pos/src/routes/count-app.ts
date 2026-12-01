@@ -87,6 +87,12 @@ countAppRoutes.get('/count/me', async (c) => {
     FROM stock_counts k JOIN stock_stores st ON st.id = k.store_id LEFT JOIN count_lists l ON l.id = k.list_id
     LEFT JOIN staff sf ON sf.id = k.by_staff LEFT JOIN servers sv ON sv.id = k.by_server
     WHERE k.business_id = ? AND k.status = 'waiting' AND k.created_at > ? ORDER BY k.sent_at DESC LIMIT 30`, bid, since) : [];
+  // Approved in the week, read only, for the approver's tab (owner, 1 Dec 2026).
+  const approved = approves(s) ? await all<{ createdAt: number; firstAt: number | null }>(db, `SELECT k.id, k.created_at AS createdAt, ${FIRST_AT} AS firstAt, k.decided_at AS decidedAt,
+      l.name AS list, st.name AS store, coalesce(sf.name, sv.name) AS byName, ${rowsOf} AS rows
+    FROM stock_counts k JOIN stock_stores st ON st.id = k.store_id LEFT JOIN count_lists l ON l.id = k.list_id
+    LEFT JOIN staff sf ON sf.id = k.by_staff LEFT JOIN servers sv ON sv.id = k.by_server
+    WHERE k.business_id = ? AND k.status = 'approved' AND k.created_at > ? ORDER BY k.decided_at DESC LIMIT 5`, bid, since) : [];
   // Each list's latest count in the week (anyone's, not dropped), for "Last counted Fri 27 Nov, by Anil · approved".
   const last = await all<{ list_id: string; createdAt: number; firstAt: number | null; status: string; byName: string | null }>(db, `SELECT k.list_id, k.created_at AS createdAt, ${FIRST_AT} AS firstAt, k.status, coalesce(sf.name, sv.name) AS byName
     FROM stock_counts k LEFT JOIN staff sf ON sf.id = k.by_staff LEFT JOIN servers sv ON sv.id = k.by_server
@@ -105,7 +111,19 @@ countAppRoutes.get('/count/me', async (c) => {
         last: x ? { day: countDay(b, x), at: x.firstAt ?? x.createdAt, status: x.status, by: x.byName } : null };
     }),
     mine: mine.filter((r) => inWeek(r) && !stale(r)).map(withDay), waiting: waiting.filter(inWeek).map(withDay),
+    approved: approved.filter(inWeek).map(withDay),
   });
+});
+
+// For the approver's list (owner, 1 Dec 2026): how many rows differ and what they come to at cost, short and more. Asked
+// once per count by the phone (a count's lines do not change while it waits), not with every refresh of the start screen.
+countAppRoutes.get('/count/counts/:id/stats', async (c) => {
+  const s = await person(c);
+  if (!approves(s)) fail(403, 'You are not set up to approve counts. Ask the owner.');
+  const d = await countOut(c.env.DB, s.businessId, await countOf(c.env.DB, s.businessId, c.req.param('id')));
+  const rows = d.groups.flatMap((g) => g.items).filter((i) => i.counted !== null && i.diff);
+  return c.json({ differ: rows.length, shortPaise: -rows.filter((i) => i.valuePaise < 0).reduce((t, i) => t + i.valuePaise, 0),
+    morePaise: rows.filter((i) => i.valuePaise > 0).reduce((t, i) => t + i.valuePaise, 0) });
 });
 
 // Start counting a list, or carry on with this person's count of it that is not sent yet (or was sent back).
