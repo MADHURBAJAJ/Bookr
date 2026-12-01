@@ -4,6 +4,7 @@ import { runReadQueue } from './routes/ocr';
 import { runWaQueue } from './waRead';
 import { runProofQueue } from './proof';
 import { runChecks } from './waChecks';
+import { runMorningSync } from './bankMorning';
 import type { Env } from './types';
 
 // /api/* is handled here (see run_worker_first in wrangler.jsonc); everything else is a static asset.
@@ -24,5 +25,7 @@ export default {
     ctx.waitUntil(runChecks(env).catch((e) => console.error('wa checks', e)));
     // Payment proof screenshots (30 Nov 2026) waiting to be read.
     ctx.waitUntil(runProofQueue(env).catch((e) => console.error('proof queue', e)));
+    // The bank statement sheets and card reports, by themselves at 9 am and 12 noon India time (2 Dec 2026).
+    ctx.waitUntil(runMorningSync(env).catch((e) => console.error('morning bank sync', e)));
   },
 };

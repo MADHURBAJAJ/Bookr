@@ -152,22 +152,24 @@ bankRoutes.post('/businesses/:businessId/bank/:accountId/sync', requireRole('ban
 });
 
 /** Every account with a Google Sheet, one after another; one failing does not stop the rest. */
-bankRoutes.post('/businesses/:businessId/bank/sync-all', requireRole('bank.link'), async (c) => {
-  const db = c.env.DB;
-  const bid = c.get('businessId');
+bankRoutes.post('/businesses/:businessId/bank/sync-all', requireRole('bank.link'), async (c) => c.json(await syncBusiness(c.env, c.get('businessId'))));
+
+/** Sync for one business: every sheet-backed bank account, then the card reports' Drive folder. Also run each morning. */
+export async function syncBusiness(env: AppEnv['Bindings'], bid: string) {
+  const db = env.DB;
   const accounts = await all<{ id: string; name: string }>(db, `SELECT a.id, a.name FROM accounts a JOIN bank_sources s ON s.account_id = a.id
     WHERE a.business_id = ? AND a.kind = 'bank' AND s.sheet_id IS NOT NULL ORDER BY a.name`, bid);
   const results = [];
   for (const a of accounts) {
-    try { results.push({ accountId: a.id, name: a.name, ...(await syncAccount(c.env, db, bid, a.id)) }); }
+    try { results.push({ accountId: a.id, name: a.name, ...(await syncAccount(env, db, bid, a.id)) }); }
     catch (e) { results.push({ accountId: a.id, name: a.name, ok: false, error: (e as Error).message || 'Could not sync.' }); }
   }
   // The card company's reports in the Drive folder, if one is set: read with the bank, so one Sync brings in both.
   let cards: ({ ok: true } & NonNullable<Awaited<ReturnType<typeof syncCardFolder>>>) | { ok: false; error: string } | null = null;
-  try { const r = await syncCardFolder(c.env, bid); cards = r ? { ok: true, ...r } : null; }
+  try { const r = await syncCardFolder(env, bid); cards = r ? { ok: true, ...r } : null; }
   catch (e) { cards = { ok: false, error: (e as Error).message || 'Could not read the card reports.' }; }
-  return c.json({ results, cards });
-});
+  return { results, cards };
+}
 
 // ---- Lines, with what Bookr suggests for each
 
