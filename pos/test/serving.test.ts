@@ -308,7 +308,7 @@ describe('the Staff app on the home screen', () => {
     expect((await new Client().get('/serve/me')).status).toBe(401);
     const { p, r } = await phone(businessId, '482915', '203.0.113.50', '9800011150');
     expect(r.status).toBe(200);
-    expect((await p.get('/serve/me')).json).toEqual({ name: 'Ravi', business: 'Sample Hotel', access: ['serve', 'bar_count'] });
+    expect((await p.get('/serve/me')).json).toEqual({ name: 'Ravi', business: 'Sample Hotel', access: ['serve', 'bar_count'], admin: false });
   });
   it('draws B over the short name: XOXO Hostel gets its own icon', () => {
     expect(staffLabel('XOXO Hostel')).toBe('XOXO');

@@ -1264,6 +1264,10 @@ tr.clickrow:hover td { background: var(--soft); }
 
 /* The Staff app on a phone (28 Nov 2026): the start screen's job buttons, and the bar at the bottom (jobs, business). */
 .st-job { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 14px; background: var(--panel); border: 2px solid var(--line); border-radius: 14px; padding: 18px 16px; cursor: pointer; }
+.st-mode { display: grid; grid-template-columns: 1fr 1fr; background: var(--line); border-radius: 999px; padding: 3px; }
+.st-mode button { all: unset; text-align: center; padding: 9px 0; border-radius: 999px; font-weight: 700; color: var(--quiet); cursor: pointer; }
+.st-mode button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px var(--shadow); }
+.st-mode button:focus-visible { outline: 2px solid var(--focus); }
 .st-job:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
 .st-job b { display: block; font-size: 18px; } .st-job small { color: var(--quiet); font-size: 13px; }
 .st-ic { width: 46px; height: 46px; border-radius: 12px; background: var(--pri-tint); display: grid; place-items: center; font-size: 24px; flex: none; }

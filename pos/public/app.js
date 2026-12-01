@@ -7472,7 +7472,20 @@ if (staffPath()) {
   setInterval(staffCheckVersion, 3 * 60_000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') staffCheckVersion(); });
 }
-const staffJobsOf = (access) => STAFF_JOBS.filter((j) => j.has(access));
+/**
+ * Admin / Staff switch (1 Dec 2026): an admin sees every staff job in Staff mode, and the admin screens (Reports, Approve
+ * counts, and the ones built next) in Admin mode. The phone remembers the switch; the server checks every request anyway.
+ */
+const ADMIN_JOBS = ['reports', 'count'];
+const STAFF_MODE_JOBS = ['serve', 'count', 'proof', 'advances'];
+const staffMode = () => { try { return localStorage.getItem('staffMode') === 'staff' ? 'staff' : 'admin'; } catch { return 'admin'; } };
+const staffJobsOf = (access) => {
+  if (!access.includes('admin')) return STAFF_JOBS.filter((j) => j.has(access));
+  const keys = staffMode() === 'admin' ? ADMIN_JOBS : STAFF_MODE_JOBS;
+  return keys.map((k) => STAFF_JOBS.find((j) => j.key === k)).map((j) => (staffMode() === 'admin' && j.key === 'count'
+    ? { ...j, icon: '✅', name: 'Approve counts', note: 'Bar and kitchen counts' } : j));
+};
+actions.stMode = (d) => { try { localStorage.setItem('staffMode', d.m); } catch { /* the switch then lasts this visit */ } staffApp(staff.bid, 'start'); };
 async function staffApp(bid, job) {
   document.body.classList.remove('desk');
   document.title = document.querySelector('meta[name="apple-mobile-web-app-title"]')?.getAttribute('content') ?? 'Staff';
@@ -7516,8 +7529,10 @@ function paintStaff() {
     return;
   }
   const jobs = staffJobsOf(staff.who.access);
+  const mode = staffMode();
   root.innerHTML = asHtml(html`<main class="sv">${top(`Hi ${staff.who.name}`, true)}<div class="sv-body">
-    <p class="quiet" style="margin:0">What are you doing now?</p>
+    ${staff.who.access.includes('admin') ? html`<div class="st-mode" role="group" aria-label="Admin or Staff">${[['admin', 'Admin'], ['staff', 'Staff']].map(([m, l]) => html`<button type="button" data-act="stMode" data-m="${m}" aria-pressed="${mode === m ? 'true' : 'false'}">${l}</button>`)}</div>` : ''}
+    <p class="quiet" style="margin:0">${staff.who.access.includes('admin') && mode === 'staff' ? 'What you do here is saved under your name.' : 'What are you doing now?'}</p>
     ${jobs.map((j) => html`<button class="st-job" type="button" data-act="stJob" data-j="${j.key}"><span class="st-ic" aria-hidden="true">${j.icon}</span><span><b>${j.name}</b><small>${j.note}</small></span></button>`)}
   </div></main>`);
 }
@@ -8688,19 +8703,20 @@ root.addEventListener('input', (ev) => {
 
 // ----- Settings › Staff and PINs: people on phones (Owner)
 // Tick boxes per person (28 Nov 2026): which phone apps they may use, and whether they approve counts on the phone.
-const PHONE_ACCESS = [['serve', 'Serve'], ['bar_count', 'Bar count'], ['kitchen_count', 'Kitchen count'], ['approve_counts', 'Approve counts'],
+const PHONE_ACCESS = [['admin', 'Admin'], ['serve', 'Serve'], ['bar_count', 'Bar count'], ['kitchen_count', 'Kitchen count'], ['approve_counts', 'Approve counts'],
   ['payment_proof', 'Payment proof (desk)'], ['booking_advances', 'Booking advances (booking team only)'], ['reports', 'Reports']];
 function serversPanel() {
   const link = staffLink();
   const quiet14 = (s) => s.active && Date.now() - (s.lastSeenAt ?? s.createdAt) > 14 * 86_400_000;
   const newTicks = ui.svAccess ?? ['serve'];
   return html`<section class="panel" style="margin-top:16px"><h2>People on phones</h2>
-    <p class="quiet small">Servers, bar staff and others who use the ${staffAppName()} app on their phones. Each signs in on their own phone with their mobile number and a 6-digit PIN, and sees only the jobs you tick: one job opens straight into it; two or more show a start screen. Serve: mark food served. Bar count and Kitchen count: count stock. Approve counts: approve a count, or send rows back, on the phone. Reports: the day's rooms, bookings, sales, money, arrivals and Daily check, read only. Taking a tick away works at once, even on an open phone. Remove a person and their PIN stops at once. Sign-ins end at day close.</p>
+    <p class="quiet small">Servers, bar staff and others who use the ${staffAppName()} app on their phones. Each signs in on their own phone with their mobile number and a 6-digit PIN, and sees only the jobs you tick: one job opens straight into it; two or more show a start screen. Serve: mark food served. Bar count and Kitchen count: count stock. Approve counts: approve a count, or send rows back, on the phone. Reports: the day's rooms, bookings, sales, money, arrivals and Daily check, read only. Admin: everything, with an Admin / Staff switch on the phone, signed in for 7 days. Taking a tick away works at once, even on an open phone. Remove a person and their PIN stops at once. Staff sign-ins end at day close.</p>
     <div class="row"><span class="small">${staffAppName()} app:</span><code class="tag-any">${link}</code><button class="btn" type="button" data-act="svCopyLink" data-l="${link}">Copy</button></div>
     ${ui.servers.length ? html`<p class="small" style="margin:8px 0 0"><b>Tap a tick to change it: it saves at once</b> (no Save button). "Saved" shows next to the name.</p>
     <div class="scroll"><table class="t"><thead><tr><th>Name</th>${PHONE_ACCESS.map(([, l]) => html`<th>${l}</th>`)}<th>Last signed in</th><th></th></tr></thead><tbody>
       ${ui.servers.map((s) => html`<tr><td>${s.name}${s.active ? '' : ' (removed)'}${ui.svSavedId === s.id ? html` <span class="status ok">Saved ✓</span>` : ''}<div class="small quiet">${s.phone ? `${s.phone.slice(0, 5)} ${s.phone.slice(5)}` : html`<span style="color:var(--warn)">No mobile yet: add one (Edit) so they can sign in</span>`}</div></td>
-        ${PHONE_ACCESS.map(([a, l]) => html`<td><input type="checkbox" data-act-change="svAccess" data-id="${s.id}" data-a="${a}" ${s.access.includes(a) ? 'checked' : ''} ${s.active ? '' : 'disabled'} aria-label="${s.name}: ${l}"></td>`)}
+        ${PHONE_ACCESS.map(([a, l]) => { const inAdmin = a !== 'admin' && s.access.includes('admin');
+          return html`<td><input type="checkbox" data-act-change="svAccess" data-id="${s.id}" data-a="${a}" ${s.access.includes(a) || inAdmin ? 'checked' : ''} ${s.active && !inAdmin ? '' : 'disabled'} aria-label="${s.name}: ${l}"${inAdmin ? ' title="Included in Admin"' : ''}></td>`; })}
         <td>${s.lastSeenAt ? dateTime(s.lastSeenAt) : 'Not yet'}${quiet14(s) ? html` <span class="badge new">Not seen 14+ days</span>` : ''}</td>
         <td class="act"><div class="row">${s.active ? html`<a class="btn" href="${waTo(s.phone, staffInvite(s.name))}" target="_blank" rel="noopener">Staff invite on WhatsApp</a><button class="btn" type="button" data-act="svCopyMsg" data-id="${s.id}">Copy message</button><button class="btn" type="button" data-act="svNewPin" data-id="${s.id}">Edit</button><button class="btn danger" type="button" data-act="svRemove" data-id="${s.id}">Remove</button>`
           : html`<button class="btn" type="button" data-act="svNewPin" data-id="${s.id}">Bring back</button>`}</div></td></tr>`)}</tbody></table></div>` : html`<p class="quiet">Nobody yet.</p>`}
@@ -8708,7 +8724,8 @@ function serversPanel() {
       ${ui.svEdit ? '' : html`<label class="f">Name<input class="in" data-model="svName" value="${ui.svName ?? ''}"></label>`}
       <label class="f">Mobile number<input class="in" type="tel" inputmode="numeric" maxlength="14" autocomplete="off" data-model="svPhone" value="${ui.svPhone ?? ''}" placeholder="98xxxxxxxx"></label>
       <label class="f">${ui.svEdit ? 'New PIN (6 digits, empty: keep)' : 'PIN (6 digits)'}<input class="in" inputmode="numeric" maxlength="6" autocomplete="off" data-model="svPin" value="${ui.svPin ?? ''}"></label>
-      ${ui.svEdit ? '' : html`<div class="row" style="grid-column:1/-1">${PHONE_ACCESS.map(([a, l]) => html`<label class="tickline"><input type="checkbox" data-act-change="svNewTick" data-a="${a}" ${newTicks.includes(a) ? 'checked' : ''}> ${l}</label>`)}</div>`}
+      ${ui.svEdit ? '' : html`<div class="row" style="grid-column:1/-1">${PHONE_ACCESS.map(([a, l]) => { const inAdmin = a !== 'admin' && newTicks.includes('admin');
+        return html`<label class="tickline"><input type="checkbox" data-act-change="svNewTick" data-a="${a}" ${newTicks.includes(a) || inAdmin ? 'checked' : ''} ${inAdmin ? 'disabled' : ''}> ${l}</label>`; })}</div>`}
       <div class="row"><button class="btn pri" type="submit" data-act="svSave" data-submit>${ui.svEdit ? 'Save mobile and PIN' : 'Add person'}</button>${ui.svEdit ? html`<button class="btn" type="button" data-act="svEditNo">Cancel</button>` : ''}</div></form></section>`;
 }
 actions.svAccess = async (d, el) => {
@@ -8718,7 +8735,7 @@ actions.svAccess = async (d, el) => {
   s.access = access; ui.svSavedId = s.id;
   flash = { kind: 'ok', text: `${s.name}: ${access.length ? access.map((a) => PHONE_ACCESS.find(([x]) => x === a)[1]).join(', ') : 'nothing ticked'}.` }; rerender();
 };
-actions.svNewTick = (d, el) => { const t = new Set(ui.svAccess ?? ['serve']); if (el.checked) t.add(d.a); else t.delete(d.a); ui.svAccess = PHONE_ACCESS.map(([a]) => a).filter((a) => t.has(a)); };
+actions.svNewTick = (d, el) => { const t = new Set(ui.svAccess ?? ['serve']); if (el.checked) t.add(d.a); else t.delete(d.a); ui.svAccess = PHONE_ACCESS.map(([a]) => a).filter((a) => t.has(a)); if (d.a === 'admin') rerender(); };
 actions.staffCountApprove = async (d, el) => {
   const s = ui.staff.find((x) => x.id === d.id);
   try { await api('PUT', `${B()}/staff/${s.id}/count-approve`, { on: el.checked }); s.countApprove = el.checked ? 1 : 0; flash = { kind: 'ok', text: `${s.name} ${el.checked ? 'may' : 'may not'} approve counts.` }; }
