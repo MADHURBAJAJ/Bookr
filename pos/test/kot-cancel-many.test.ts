@@ -23,7 +23,12 @@ describe('cancel several after the KOT', () => {
     expect(ev).toHaveLength(1);
     expect(ev[0].ref).toMatch(/· 3 × Masala Dosa$/);
     expect((await q('SELECT count(*) AS n FROM kots WHERE order_id = ?', order))[0].n).toBe(before + 1);
-    // A manager signed in does it alone.
+    // A manager or owner signed in types their own PIN too (1 Dec 2026): without it, asked for it.
+    const pin = owner.pin; owner.pin = null;
+    const noPin = await owner.post(`${B}/orders/${order}/items`, { itemId: s.items['Masala Dosa'], delta: -1, reasonId: s.reasons.kot_cancel });
+    expect(noPin).toMatchObject({ status: 403, json: { code: 'approval' } });
+    expect((await owner.post(`${B}/orders/${order}/cancel`, { reasonId: s.reasons.kot_cancel })).status).toBe(403);
+    owner.pin = pin;
     await ok(owner.post(`${B}/orders/${order}/items`, { itemId: s.items['Masala Dosa'], delta: -1, reasonId: s.reasons.kot_cancel }));
     expect((await q("SELECT count(*) AS n FROM pos_events WHERE business_id = ? AND kind = 'kot_cancel'", businessId))[0].n).toBe(2);
   });

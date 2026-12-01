@@ -1012,7 +1012,7 @@ settingsRoutes.post(`${B}/stays`, requireAction('stays.edit'), async (c) => {
     if (bk?.check_in && bk.check_in < checkInDay) {
       daysLate = Math.round((Date.parse(checkInDay) - Date.parse(bk.check_in)) / 86_400_000);
       if (daysLate > 7) fail(409, 'This booking is more than 7 days old: it cannot be checked in late.');
-      if (daysLate > 2 && !isManager(c)) await approverOf(c, data.approverId, data.approverPin);
+      if (daysLate > 2) await approval(c, data, 'Checking in a booking more than 2 days late');
       checkInDay = bk.check_in;
     }
   }
@@ -1317,7 +1317,7 @@ settingsRoutes.post(`${B}/stays/:id/check-out`, requireAction('stays.edit'), asy
   let freeApprovedBy: string | null = null;
   if (!row.group_stay_id && !rentUnknown && rentOnBill <= 0) {
     const data0 = await c.req.raw.clone().json().catch(() => ({})) as Record<string, unknown>;
-    freeApprovedBy = isManager(c) ? c.get('staff').name : (await approverOf(c, data0.approverId, data0.approverPin)).name;
+    freeApprovedBy = (await approval(c, data0, 'Checking out with no room rent on the bill')).name;
   }
   // Who the invoice is made out to (25 Nov 2026): a company that pays or claims GST, typed at check-out or from the reservation.
   let data: Record<string, unknown> = {};

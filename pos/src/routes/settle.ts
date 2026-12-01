@@ -210,12 +210,12 @@ settleRoutes.post(`${B}/settlements`, requireAction('bills.settle'), async (c) =
   // a new credit account, or taking less than the bill by more than the discount limit.
   const b0 = bizOf(c);
   const needs = [
-    pays.some((p) => p.mode === 'comp') && data.nc !== true ? 'A complimentary bill' : null,
+    pays.some((p) => p.mode === 'comp') ? 'A complimentary bill' : null,
     pays.some((p) => p.newCredit) ? 'A new credit account' : null,
     // ₹50 or less is worked out by itself, with no reason and no PIN (owner, 30 Nov 2026).
     paid < due && due - paid > DISCOUNT_FREE_PAISE && (due - paid) * 10000 > due * b0.disc_limit_bp ? `Taking ${rs(due - paid)} less than the bill` : null,
   ].filter(Boolean) as string[];
-  const approver = needs.length && data.nc !== true ? await approval(c, data, needs.join(' and ')) : null;
+  const approver = needs.length ? await approval(c, data, needs.join(' and ')) : null;
   const approved = approver && !isManager(c) ? ` · Approved by ${approver.name}` : '';
 
   // A UPI payment into another billing name's account is asked about first (the bill and the money should agree).

@@ -207,12 +207,15 @@ const errorBox = () => html`${ui.drawerAsk ? html`<div class="msg warn" role="al
     <button class="btn ghost" type="button" data-act="drawerAskNo">Cancel</button></div></div>` : ''}${ui.guestAsk ? html`<div class="msg warn" role="alert"><p style="margin-bottom:8px"><strong>${ui.guestAsk.message}</strong></p>
   <div class="row"><button class="btn pri" type="button" data-act="guestChoice" data-c="saved">Yes, ${ui.guestAsk.savedName}</button>
     <button class="btn" type="button" data-act="guestChoice" data-c="update">Use the name I typed</button><button class="btn ghost" type="button" data-act="guestChoiceNo">Cancel</button></div></div>` : ''}${ui.approval ? approvalBox() : ''}${ui.error && ui.openFood?.length ? html`<div class="row" style="margin:6px 0">${ui.openFood.map((o) => html`<button class="btn sm" type="button" data-act="openFoodGo" data-id="${o.id}">Open ${o.place} · ${rs(o.amountPaise)}</button>`)}</div>` : ''}${ui.error ? html`<div class="msg bad" role="alert">${ui.error}</div>` : ''}`;
-/** The manager's PIN for a step a cashier may not take alone (asked for by the server). */
+/** Who approves with a PIN: a manager or owner signed in, with their own PIN (1 Dec 2026); a cashier picks a manager. */
+const approversNow = async () => (isMgr() ? [{ id: me.staff.id, name: `${me.staff.name} (you)` }]
+  : (await api('GET', `${B()}/approvers`).catch(() => ({ approvers: [] }))).approvers);
+/** The manager's PIN for a step a cashier may not take alone, or the signed-in manager's own PIN (asked for by the server). */
 const approvalBox = () => {
   const a = ui.approval;
   return html`<form class="msg warn approve" role="alert"><p style="margin-bottom:8px"><strong>${a.message}</strong></p>
     ${a.approvers.length ? html`<div class="row"><select class="in" data-model="apId" aria-label="Approved by">${a.approvers.map((x) => html`<option value="${x.id}" ${ui.apId === x.id ? 'selected' : ''}>${x.name}</option>`)}</select>
-      <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="Manager's PIN" aria-label="Manager's or owner's PIN" autofocus></div>
+      <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="${isMgr() ? 'Your PIN' : "Manager's PIN"}" aria-label="${isMgr() ? 'Your PIN' : "Manager's or owner's PIN"}" autofocus></div>
       <div class="row" style="margin-top:8px"><button class="btn pri" type="submit" data-act="approveGo" data-submit>Approve</button><button class="btn ghost" type="button" data-act="approveNo">Cancel</button></div>`
     : html`<p>No manager or owner has a PIN yet. The Owner sets one in Settings, Staff and PINs.</p><button class="btn ghost" type="button" data-act="approveNo">Close</button>`}</form>`;
 };
@@ -330,7 +333,7 @@ async function actionError(e, act, dataset) {
       return;
     }
     if (e instanceof ApiError && e.code === 'approval') {
-      const approvers = (await api('GET', `${B()}/approvers`).catch(() => ({ approvers: [] }))).approvers;
+      const approvers = await approversNow();
       ui.approval = { message: e.message, act, data: { ...dataset }, approvers }; ui.apId = approvers[0]?.id; ui.apPin = ''; ui.error = null;
       rerender(); return;
     }
@@ -1103,10 +1106,10 @@ async function orderScreen(id) {
       ${ui.asking === lineKey(l) ? (ui.approve?.key === lineKey(l)
         ? html`<form class="msg warn approve" role="alert"><p style="margin-bottom:8px"><strong>A manager or owner approves</strong> cancelling ${(ui.lessN ?? 1) > 1 ? `${ui.lessN} ×` : 'one'} ${l.name} (${reasonsOf('kot_cancel').find((r) => r.id === ui.approve.reasonId)?.label ?? ''}).</p>
           ${ui.approvers?.length ? html`<div class="row"><select class="in" data-model="apId" aria-label="Approved by">${ui.approvers.map((a) => html`<option value="${a.id}" ${ui.apId === a.id ? 'selected' : ''}>${a.name}</option>`)}</select>
-            <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="Their PIN" aria-label="Their PIN" autofocus>
+            <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="${isMgr() ? 'Your PIN' : 'Their PIN'}" aria-label="${isMgr() ? 'Your PIN' : 'Their PIN'}" autofocus>
             <button class="btn pri" type="submit" data-act="lessApprove" data-submit>Approve</button><button class="btn ghost" type="button" data-act="lessNo">Keep it</button></div>`
           : html`<p>No manager or owner has a PIN yet. The Owner sets one in Settings, Staff and PINs.</p><button class="btn ghost" type="button" data-act="lessNo">Keep it</button>`}</form>`
-        : html`<div class="msg warn" role="alert"><p style="margin-bottom:8px"><strong>Already sent to the kitchen.</strong> ${l.qty > 1 ? 'How many to cancel, and why?' : 'Why cancel one?'}${isMgr() ? '' : ' A manager or owner approves next, once for all of them.'}</p>
+        : html`<div class="msg warn" role="alert"><p style="margin-bottom:8px"><strong>Already sent to the kitchen.</strong> ${l.qty > 1 ? 'How many to cancel, and why?' : 'Why cancel one?'}${isMgr() ? ' Your PIN next, once for all of them.' : ' A manager or owner approves next, once for all of them.'}</p>
         ${l.qty > 1 ? html`<div class="row" style="align-items:center;gap:8px;margin-bottom:8px"><button class="sq" type="button" data-act="lessN" data-d="-1" aria-label="One fewer to cancel">−</button>
           <strong style="min-width:28px;text-align:center;font-size:18px">${ui.lessN ?? 1}</strong><button class="sq" type="button" data-act="lessN" data-d="1" data-max="${l.qty}" aria-label="One more to cancel">+</button>
           <button type="button" class="chip" aria-pressed="${(ui.lessN ?? 1) === l.qty}" data-act="lessN" data-all="${l.qty}">All ${l.qty}</button>
@@ -1348,8 +1351,7 @@ actions.less = (d) => {
 };
 // Cancelling what the kitchen already has: a manager or owner does it themselves, or approves it with their PIN (21 Nov 2026).
 actions.lessWhy = async (d) => {
-  if (isMgr()) { ui.asking = null; change({ key: d.id }, -(ui.lessN ?? 1), d.r); ui.lessN = 1; return; }
-  ui.approvers = (await api('GET', `${B()}/approvers`)).approvers;
+  ui.approvers = await approversNow();
   ui.approve = { key: d.id, reasonId: d.r }; ui.apId = ui.approvers[0]?.id; ui.apPin = '';
   rerender();
 };
@@ -1368,21 +1370,22 @@ function wholeCancelBox(o) {
   const sent = o.lines.filter((l) => l.sentQty > 0 && !l.noKot);
   return html`<form class="msg warn approve" role="alert" style="margin-top:10px"><p style="margin-bottom:8px"><strong>Cancel the whole order?</strong> ${plural(sent.reduce((t, l) => t + l.sentQty, 0), 'item')} already with the kitchen get a cancel KOT.</p>
     <div class="chips">${reasonsOf('kot_cancel').map((r) => html`<button type="button" class="chip" aria-pressed="${w.reasonId === r.id}" data-act="wholeWhy" data-r="${r.id}">${r.label}</button>`)}</div>
-    ${isMgr() ? '' : ui.approvers?.length ? html`<div class="row" style="margin-top:8px"><select class="in" data-model="apId" aria-label="Approved by">${ui.approvers.map((a) => html`<option value="${a.id}" ${ui.apId === a.id ? 'selected' : ''}>${a.name}</option>`)}</select>
-        <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="Manager's PIN" aria-label="Manager's or owner's PIN"></div>`
+    ${ui.approvers?.length ? html`<div class="row" style="margin-top:8px"><select class="in" data-model="apId" aria-label="Approved by">${ui.approvers.map((a) => html`<option value="${a.id}" ${ui.apId === a.id ? 'selected' : ''}>${a.name}</option>`)}</select>
+        <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="${isMgr() ? 'Your PIN' : "Manager's PIN"}" aria-label="${isMgr() ? 'Your PIN' : "Manager's or owner's PIN"}"></div>`
       : html`<p>No manager or owner has a PIN yet. The Owner sets one in Settings, Staff and PINs.</p>`}
     <div class="row" style="margin-top:8px"><button class="btn danger" type="submit" data-act="wholeGo" data-submit ${w.reasonId ? '' : 'disabled'}>Cancel whole order</button><button class="btn ghost" type="button" data-act="wholeNo">Keep the order</button></div></form>`;
 }
 actions.wholeAsk = async () => {
   await saved();
-  if (!isMgr()) { ui.approvers = (await api('GET', `${B()}/approvers`)).approvers; ui.apId = ui.approvers[0]?.id; }
+  // A manager or owner signed in types their own PIN too (owner, 1 Dec 2026).
+  ui.approvers = await approversNow(); ui.apId = ui.approvers[0]?.id;
   ui.wholeCancel = { reasonId: null }; ui.apPin = ''; ui.error = null; rerender();
 };
 actions.wholeWhy = (d) => { ui.wholeCancel.reasonId = d.r; rerender(); };
 actions.wholeNo = () => { ui.wholeCancel = null; ui.apPin = ''; rerender(); };
 actions.wholeGo = async () => {
-  if (!isMgr() && !/^\d{4,6}$/.test(ui.apPin ?? '')) throw new Error("Type the manager's or owner's 4 to 6 digit PIN.");
-  const r = await api('POST', `${B()}/orders/${ui.order.id}/cancel`, { reasonId: ui.wholeCancel.reasonId, ...(isMgr() ? {} : { approverId: ui.apId, approverPin: ui.apPin }) });
+  if (!/^\d{4,6}$/.test(ui.apPin ?? '')) throw new Error(isMgr() ? 'Type your 4 to 6 digit PIN.' : "Type the manager's or owner's 4 to 6 digit PIN.");
+  const r = await api('POST', `${B()}/orders/${ui.order.id}/cancel`, { reasonId: ui.wholeCancel.reasonId, approverId: ui.apId, approverPin: ui.apPin });
   printKots(r.kots.filter((k) => k.printAt === 'counter'));
   flash = { kind: 'ok', text: `${ui.order.place}: order cancelled. ${r.kots.length ? kotSummary(r.kots) : ''}` };
   go('#/');
@@ -1497,7 +1500,7 @@ async function billScreen(orderId) {
     const anyDisc = disc > 0;
     const ready = e && !(anyDisc && !ui.discReason) && total > 0;
     const limit = me.business.disc_limit_bp ?? 1000;
-    const needsMgr = !isMgr() && anyDisc && (disc * 10000 > gross * limit || billed.some((l) => ui.lineBp[l.id] === 10000));
+    const needsMgr = anyDisc && (disc * 10000 > gross * limit || billed.some((l) => ui.lineBp[l.id] === 10000));
     paint(shell('#/', html`
       ${pageHead(html`Bill for ${o.place}`, 'Check the name on the bill and any discount, then print. A printed bill cannot be edited.', html`<a class="btn" href="#/order/${o.id}">Back to the order</a>`)}
       ${errorBox()}
@@ -1512,7 +1515,7 @@ async function billScreen(orderId) {
           ${ui.itemDisc ? html`<div class="paylist">${billed.map((l) => html`<div class="line"><span class="grow">${l.qty} × ${l.name}</span>
             <span class="chips">${[[0, 'None'], [2500, '25% off'], [5000, '50% off'], [10000, 'Free']].map(([bp, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.lineBp[l.id] ?? 0) === bp}" data-act="lineDisc" data-id="${l.id}" data-bp="${bp}">${t}</button>`)}</span></div>`)}</div>` : ''}
           ${anyDisc ? html`<p class="label" style="margin-top:14px">Reason for the discount (required)</p><div class="chips">${reasonsOf('discount').map((r) => html`<button type="button" class="chip" aria-pressed="${ui.discReason === r.id}" data-act="discWhy" data-id="${r.id}">${r.label}</button>`)}</div>` : ''}
-          ${needsMgr ? html`<p class="hint">A discount above ${limit / 100}% or a free item needs a manager's PIN when you print.</p>` : ''}</div>
+          ${needsMgr ? html`<p class="hint">A discount above ${limit / 100}% or a free item needs ${isMgr() ? 'your' : "a manager's"} PIN when you print.</p>` : ''}</div>
         ${scAny ? html`<div><p class="label">Service charge</p>
           <div class="row"><button type="button" class="chip" aria-pressed="${!!ui.noSc}" data-act="noSc">${ui.noSc ? 'Removed: put it back' : 'Remove service charge'}</button>
           <span class="small quiet">${ui.noSc ? 'Taken off because the guest asked.' : `${(me.business.service_charge_bp ?? 0) / 100}% is optional: take it off if the guest asks.`}</span></div></div>` : ''}
