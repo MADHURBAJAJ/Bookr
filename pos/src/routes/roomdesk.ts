@@ -56,7 +56,7 @@ roomDeskRoutes.post(`${B}/stays/:id/transfer`, requireAction('stays.edit'), asyn
       const same = await one<{ id: string; name: string }>(db, "SELECT id, name FROM debtor_accounts WHERE business_id = ? AND kind = 'credit' AND phone = ?", bid, phone);
       if (same) target = same;
       else {
-        const ap = await approval(c, data, 'A new credit account');
+        const ap = await approval(c, data, 'A new credit account', { key: 'new_credit' });
         if (!isManager(c)) approvedBy = ` · Approved by ${ap.name}`;
         const id = newId();
         pre.push(stmt(db, "INSERT INTO debtor_accounts (id, business_id, kind, name, phone, created_by, created_at) VALUES (?, ?, 'credit', ?, ?, ?, ?)", id, bid, name, phone, staff.id, t));
@@ -97,7 +97,7 @@ roomDeskRoutes.post(`${B}/room-invoices/:id/credit-note`, requireAction('bills.r
   const reason = text(data, 'reason', 'A reason', { max: 120 })!;
   const mode = data.refundMode;
   if (mode !== 'cash' && mode !== 'upi' && mode !== 'none') fail(400, 'Say how it goes back: cash, UPI, or none (no money back).');
-  const ap = await approval(c, data, 'A room credit note');
+  const ap = await approval(c, data, 'A room credit note', { key: 'room_cn' });
   const taxable = Math.round((amount * 10000) / (10000 + inv.gst_rate_bp));
   const cgst = Math.floor((amount - taxable) / 2);
   const sgst = amount - taxable - cgst;
@@ -189,7 +189,7 @@ roomDeskRoutes.post(`${B}/stays/:id/extend`, requireAction('stays.edit'), async 
   // Extensions are made in Djubo (26 Nov 2026, owner's choice): the date and rent follow Djubo's mail. This is the fallback
   // when Djubo is down or its mail does not come: a manager, with the reason and the rent per night.
   const why = text(data, 'reason', 'Why it is extended here and not in Djubo', { max: 120 })!;
-  const approver = await approval(c, data, 'Extending a stay without Djubo');
+  const approver = await approval(c, data, 'Extending a stay without Djubo', { key: 'extend_no_djubo' });
   if (!rate) fail(400, 'Type the rent per night: without Djubo, the POS has no rent for these nights.');
   const t = now();
   await c.env.DB.batch([

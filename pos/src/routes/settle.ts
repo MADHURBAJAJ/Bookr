@@ -209,13 +209,14 @@ settleRoutes.post(`${B}/settlements`, requireAction('bills.settle'), async (c) =
   // Steps a cashier may not take alone (21 Nov 2026): a complimentary bill (NC tables are closed by a manager already),
   // a new credit account, or taking less than the bill by more than the discount limit.
   const b0 = bizOf(c);
-  const needs = [
-    pays.some((p) => p.mode === 'comp') ? 'A complimentary bill' : null,
-    pays.some((p) => p.newCredit) ? 'A new credit account' : null,
+  const steps = [
+    pays.some((p) => p.mode === 'comp') ? { what: 'A complimentary bill', key: 'comp_bill' as const, paise: due } : null,
+    pays.some((p) => p.newCredit) ? { what: 'A new credit account', key: 'new_credit' as const } : null,
     // ₹50 or less is worked out by itself, with no reason and no PIN (owner, 30 Nov 2026).
-    paid < due && due - paid > DISCOUNT_FREE_PAISE && (due - paid) * 10000 > due * b0.disc_limit_bp ? `Taking ${rs(due - paid)} less than the bill` : null,
-  ].filter(Boolean) as string[];
-  const approver = needs.length ? await approval(c, data, needs.join(' and ')) : null;
+    paid < due && due - paid > DISCOUNT_FREE_PAISE && (due - paid) * 10000 > due * b0.disc_limit_bp ? { what: `Taking ${rs(due - paid)} less than the bill`, key: 'short_pay' as const, paise: due - paid } : null,
+  ].filter((x) => !!x);
+  const needs = steps.map((x) => x.what);
+  const approver = steps.length ? await approval(c, data, needs.join(' and '), steps.map(({ key, paise }) => ({ key, paise }))) : null;
   const approved = approver && !isManager(c) ? ` · Approved by ${approver.name}` : '';
 
   // A UPI payment into another billing name's account is asked about first (the bill and the money should agree).
@@ -474,7 +475,7 @@ settleRoutes.post(`${B}/desk-advances/:id/refund`, requireAction('debtors.receiv
   const data = await body(c);
   const mode = data.mode;
   if (mode !== 'cash' && mode !== 'upi') fail(400, 'A refund is paid by cash or UPI.');
-  const approver = await approval(c, data, 'A refund');
+  const approver = await approval(c, data, 'A refund', { key: 'refund', paise: a.amount_paise });
   const rno = (await one<{ receipt_no: string | null }>(db, 'SELECT receipt_no FROM settlements WHERE id = ?', a.settlement_id))?.receipt_no ?? '';
   const note = `Advance refunded ${rno} · ${a.guest_name}${isManager(c) ? '' : ` · Approved by ${approver.name}`}`.slice(0, 160);
   await cashGuard(c, mode === 'cash');
@@ -512,7 +513,7 @@ settleRoutes.post(`${B}/debtors/:id/refund`, requireAction('debtors.receive'), a
   if (amount > credit) fail(409, `${acc.name} has only ${rs(credit)} to refund.`);
   const note0 = text(data, 'note', 'Note', { optional: true, max: 120 }) ?? 'Advance refunded';
   // Money out of the drawer: a manager approves (21 Nov 2026).
-  const approver = await approval(c, data, 'A refund');
+  const approver = await approval(c, data, 'A refund', { key: 'refund', paise: amount });
   const note = isManager(c) ? note0 : `${note0} · Approved by ${approver.name}`.slice(0, 160);
   await cashGuard(c, mode === 'cash');
   const { t, shiftDay } = clock(bizOf(c));
@@ -563,7 +564,7 @@ settleRoutes.post(`${B}/payments/:id/change`, requireAction('bills.settle'), asy
   const next = await readPayment(db, bid, { ...data, amount: `${Math.floor(p.amount_paise / 100)}.${String(p.amount_paise % 100).padStart(2, '0')}`, tendered: undefined }, 1, ['cash', 'upi', 'card']);
   if (next.mode === p.mode && next.payAccountId === p.pay_account_id && next.mode !== 'card') fail(400, 'That is how it was taken already.');
   const reason = text(data, 'reason', 'A reason for the change', { max: 120 })!;
-  const approver = await approval(c, data, 'Changing how a bill was paid');
+  const approver = await approval(c, data, 'Changing how a bill was paid', { key: 'pay_change', paise: p.amount_paise });
   const bills = await all<{ bill_no: string }>(db, 'SELECT b.bill_no FROM allocations a JOIN bills b ON b.id = a.bill_id WHERE a.payment_id = ? ORDER BY b.bill_no', id);
   const sentAlready = await one(db, "SELECT 1 FROM outbox WHERE business_id = ? AND kind = 'bill_settled' AND sent_at IS NOT NULL AND body LIKE ?", bid, `%${id}%`);
   if (sentAlready) fail(409, 'This payment has already gone to Bookr. Give the money back with a credit note and bill again.');
@@ -772,7 +773,7 @@ settleRoutes.post(`${B}/restaurant-advances/:id/keep`, requireAction('debtors.re
   const bid = c.get('businessId');
   const data = await body(c);
   const note = text(data, 'note', 'Why it is kept', { max: 160 })!;
-  const approver = await approval(c, data, 'Keeping an advance');
+  const approver = await approval(c, data, 'Keeping an advance', { key: 'advance_keep' });
   const r = await one<{ id: string }>(c.env.DB, "SELECT id FROM restaurant_advances WHERE id = ? AND business_id = ? AND status = 'open'", c.req.param('id'), bid);
   if (!r) fail(404, 'Advance not found.');
   const kept = isManager(c) ? note : `${note} · Approved by ${approver.name}`.slice(0, 200);

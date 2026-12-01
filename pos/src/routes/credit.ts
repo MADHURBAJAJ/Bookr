@@ -116,7 +116,7 @@ creditRoutes.post(`${B}/bills/:id/credit-note`, requireAction('bills.refund'), a
     fail(409, `This bill is on ${open.map((x) => x.name).join(' and ')}, not paid in money. Take it off that bill instead.`);
 
   // Money given back: a manager approves (21 Nov 2026).
-  const approver = await approval(c, data, 'Giving money back');
+  const approver = await approval(c, data, 'Giving money back', { key: 'bill_refund', paise: totals.totalPaise });
   const b = bizOf(c);
   const { t, shiftDay, fy } = clock(b);
   // Its number: the billing name's letter, CN, the date (YYMMDD, India time) and the next number of that day (CCN261119001).

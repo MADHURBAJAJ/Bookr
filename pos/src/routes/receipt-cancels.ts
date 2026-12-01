@@ -5,7 +5,7 @@
 import { Hono, type Context } from 'hono';
 import { all, newId, now, one, stmt, type DB } from '../../../src/db';
 import { body, fail, isUuid, text } from '../../../src/http';
-import { approval, requireAction, requireStaff } from '../auth';
+import { approval, requireAction, requireActionOr, requireStaff } from '../auth';
 import { audit, bizOf, clock } from '../util';
 import { sendSoon } from '../sync';
 import type { AppEnv } from '../types';
@@ -75,14 +75,14 @@ async function blockers(c: Context<AppEnv>, r: Awaited<ReturnType<typeof receipt
   return out;
 }
 
-receiptCancelRoutes.get(`${B}/receipts/:id/cancel`, requireAction('receipts.cancel'), async (c) => {
+receiptCancelRoutes.get(`${B}/receipts/:id/cancel`, requireActionOr('receipts.cancel', 'receipt_cancel'), async (c) => {
   const r = await receiptOf(c.env.DB, c.get('businessId'), c.req.param('id'));
   return c.json({ receipt: { id: r.s.id, receiptNo: r.s.receipt_no, at: r.s.at, shiftDay: r.s.shift_day, who: r.who, totalPaise: r.total,
       modes: r.pays.map((p) => `${MODE[p.mode] ?? p.mode} ${rs(p.amount_paise)}`).join(' + ') },
     blockers: await blockers(c, r), reasons: CANCEL_REASONS });
 });
 
-receiptCancelRoutes.post(`${B}/receipts/:id/cancel`, requireAction('receipts.cancel'), async (c) => {
+receiptCancelRoutes.post(`${B}/receipts/:id/cancel`, requireActionOr('receipts.cancel', 'receipt_cancel'), async (c) => {
   const bid = c.get('businessId');
   const db = c.env.DB;
   const r = await receiptOf(db, bid, c.req.param('id'));
@@ -92,7 +92,7 @@ receiptCancelRoutes.post(`${B}/receipts/:id/cancel`, requireAction('receipts.can
   const reason = typeof data.reason === 'string' && CANCEL_REASONS.includes(data.reason) ? data.reason : fail(400, 'Pick why the receipt is cancelled.');
   const note = text(data, 'note', 'Note', { optional: true, max: 200 }) ?? null;
   // Cancelling needs the manager's or owner's own PIN (1 Dec 2026).
-  await approval(c, data, 'Cancelling a receipt');
+  await approval(c, data, 'Cancelling a receipt', { key: 'receipt_cancel' });
   const staff = c.get('staff');
   const t = now();
   const { shiftDay } = clock(bizOf(c));

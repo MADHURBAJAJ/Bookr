@@ -183,7 +183,7 @@ drawerRoutes.post(`${B}/drawer/takeover`, requireAction('shift.close'), async (c
   const cash = await cashBetween(db, bid, dr.opened_at, t);
   const expected = dr.opening_paise + cash.inPaise - cash.outPaise;
   const { diff, reason } = countResult(data, countedPaise, expected);
-  const approver = await approval(c, data, `Taking the drawer over from ${dr.holder}`);
+  const approver = await approval(c, data, `Taking the drawer over from ${dr.holder}`, { key: 'drawer_takeover' });
   await db.batch([
     ...closeDrawerStmts(db, bid, dr, { kind: 'takeover', t, counted, countedPaise, expected, diff, reason: reason ? `${reason} (${dr.holder} not present)` : null,
       by: me.id, byName: me.name, acceptedBy: me.id, approvedBy: approver.id }),

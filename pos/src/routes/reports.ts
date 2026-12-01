@@ -211,6 +211,12 @@ export async function dailyCheckData(db: DB, b: Business, bid: string, day: stri
     // Djubo bookings that clash from this night on (1 Dec 2026).
     dupes: await doubleBookings(db, b, day),
     // Djubo money reception marked this day that POS receipts on the room bill cover (28 Nov 2026): not asked about, listed.
+    // Steps a cashier approved with their own PIN, as the owner ticked them (1 Dec 2026): each one, for the manager to see.
+    selfApprovals: (await all<{ created_at: number; after: string; name: string | null }>(db, `SELECT a.created_at, a.after, s.name FROM audit_log a LEFT JOIN staff s ON s.id = a.staff_id
+        WHERE a.business_id = ? AND a.action = 'approval.self' AND a.created_at BETWEEN ? AND ? ORDER BY a.created_at`, bid, Date.parse(day) - 86_400_000, Date.parse(day) + 2 * 86_400_000))
+      .filter((r) => shiftDayAt(r.created_at, b.shift_start_hour) === day)
+      .map((r) => { let x: { what?: string; needs?: { paise?: number }[] } = {}; try { x = JSON.parse(r.after); } catch { /* keep */ }
+        return { at: r.created_at, by: r.name, what: x.what ?? '', paise: (x.needs ?? []).reduce((t, n) => t + (n.paise ?? 0), 0) || null }; }),
     djuboCovered: (await deskAll(db, bid)).filter((r) => r.coveredBy.length && r.deskPaidAt && shiftDayAt(r.deskPaidAt, b.shift_start_hour) === day)
       .map((r) => ({ extRef: r.extRef, guestName: r.guestName, enteredBy: r.enteredBy, deskPaidPaise: r.deskPaidPaise, coveredBy: r.coveredBy })),
     sales: { bills: sales!.bills ?? 0, netPaise: sales!.net, totalPaise: sales!.total, voids: sales!.voids ?? 0, ncBills: sales!.nc ?? 0, ncMenuPaise: sales!.ncMenu }, byMode,

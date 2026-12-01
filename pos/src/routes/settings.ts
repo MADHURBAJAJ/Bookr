@@ -12,6 +12,8 @@ import { basePrice, priceKey, readPrices, type Prices } from '../addons';
 import { isOnline, syncItemStations } from '../stations';
 import { doubleBookings } from './frontdesk';
 import { bookingEvents, groupBeds, stayBookings } from '../stay-bookings';
+import { APPROVALS, NIGHT_FROM_HOUR, readApproves } from '../approvals';
+import { parsePaise } from '../../../src/money';
 import { audit, clock, bizOf, dormWhole, loadBusiness, placeOf, SECTION_KINDS, sectionTables, tableLayout, tableList, type SectionKind } from '../util';
 import type { AppEnv } from '../types';
 
@@ -132,8 +134,36 @@ settingsRoutes.put(`${B}/tables`, requireAction('menu.edit'), async (c) => {
 // ---------- staff
 
 settingsRoutes.get(`${B}/staff`, requireAction('staff.manage'), async (c) => {
-  return c.json({ staff: await all(c.env.DB, `SELECT id, name, role, email, pin_hash IS NOT NULL AS hasPin, active, support, role = 'owner' OR count_approve = 1 AS countApprove
-    FROM staff WHERE business_id = ? ORDER BY support, active DESC, name`, c.get('businessId')) });
+  const rows = await all<Record<string, unknown> & { approves: string | null }>(c.env.DB, `SELECT id, name, role, email, pin_hash IS NOT NULL AS hasPin, active, support, role = 'owner' OR count_approve = 1 AS countApprove,
+    approves FROM staff WHERE business_id = ? ORDER BY support, active DESC, name`, c.get('businessId'));
+  return c.json({ staff: rows.map((r) => ({ ...r, approves: readApproves(r.approves) })), approvals: APPROVALS, nightFromHour: NIGHT_FROM_HOUR });
+});
+
+// What a cashier or captain may approve with their own PIN (owner, 1 Dec 2026): ticks, each with an optional cap, and
+// night hours only or any time. Managers and owners approve everything already.
+settingsRoutes.put(`${B}/staff/:id/approves`, requireAction('staff.manage'), async (c) => {
+  const bid = c.get('businessId');
+  const id = c.req.param('id');
+  if (!isUuid(id)) fail(404, 'Person not found.');
+  const before = await one<{ name: string; role: string; approves: string | null; support: number }>(c.env.DB, 'SELECT name, role, approves, support FROM staff WHERE id = ? AND business_id = ?', id, bid);
+  if (!before || before.support) fail(404, 'Person not found.');
+  if (before.role === 'owner' || before.role === 'manager') fail(409, `${before.name} is a ${before.role}: they approve everything already.`);
+  const data = await body(c);
+  const raw = (data.keys && typeof data.keys === 'object' ? data.keys : {}) as Record<string, unknown>;
+  const keys: Record<string, { capPaise: number | null }> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!APPROVALS.some((a) => a.key === k)) fail(400, 'Unknown approval.');
+    const cap = v && typeof v === 'object' ? (v as { cap?: unknown }).cap : undefined;
+    const capPaise = cap === undefined || cap === null || cap === '' ? null : parsePaise(String(cap));
+    if (cap !== undefined && cap !== null && cap !== '' && (capPaise === null || capPaise <= 0)) fail(400, 'A limit must be an amount in rupees above zero, or left empty.');
+    keys[k] = { capPaise };
+  }
+  const next = Object.keys(keys).length ? { keys, nightOnly: data.nightOnly === true } : null;
+  await c.env.DB.batch([
+    stmt(c.env.DB, 'UPDATE staff SET approves = ? WHERE id = ? AND business_id = ?', next ? JSON.stringify(next) : null, id, bid),
+    audit(c.env.DB, bid, c.get('staff').id, 'staff.approves', 'staff', id, { name: before.name, approves: readApproves(before.approves) }, { name: before.name, approves: next }),
+  ]);
+  return c.json({ ok: true, approves: next });
 });
 
 // Bookr POS support: off unless the Owner turns it on. While on, a Bookr POS admin can open this restaurant (as a
@@ -1014,7 +1044,7 @@ settingsRoutes.post(`${B}/stays`, requireAction('stays.edit'), async (c) => {
     if (bk?.check_in && bk.check_in < checkInDay) {
       daysLate = Math.round((Date.parse(checkInDay) - Date.parse(bk.check_in)) / 86_400_000);
       if (daysLate > 7) fail(409, 'This booking is more than 7 days old: it cannot be checked in late.');
-      if (daysLate > 2) await approval(c, data, 'Checking in a booking more than 2 days late');
+      if (daysLate > 2) await approval(c, data, 'Checking in a booking more than 2 days late', { key: 'late_checkin' });
       checkInDay = bk.check_in;
     }
   }
@@ -1263,7 +1293,7 @@ settingsRoutes.post(`${B}/stays/:id/charges`, requireAction('stays.edit'), async
   if (lower) {
     const rent = (await one<{ r: number }>(c.env.DB, "SELECT coalesce(sum(amount_paise), 0) AS r FROM debtor_entries WHERE account_id = ? AND kind = 'room_rent'", s.account_id))!.r;
     if (amount > rent) fail(409, `Only ${rupeesText(rent)} of room rent is on this bill.`);
-    const approver = await approval(c, data, 'Taking rent off a room bill');
+    const approver = await approval(c, data, 'Taking rent off a room bill', { key: 'rent_off', paise: amount });
     if (!isManager(c)) noteOut = `${note} · Approved by ${approver.name}`.slice(0, 120);
   }
   const t = now();
@@ -1328,7 +1358,7 @@ settingsRoutes.post(`${B}/stays/:id/check-out`, requireAction('stays.edit'), asy
   let freeApprovedBy: string | null = null;
   if (!row.group_stay_id && !rentUnknown && rentOnBill <= 0) {
     const data0 = await c.req.raw.clone().json().catch(() => ({})) as Record<string, unknown>;
-    freeApprovedBy = (await approval(c, data0, 'Checking out with no room rent on the bill')).name;
+    freeApprovedBy = (await approval(c, data0, 'Checking out with no room rent on the bill', { key: 'no_rent_checkout' })).name;
   }
   // Who the invoice is made out to (25 Nov 2026): a company that pays or claims GST, typed at check-out or from the reservation.
   let data: Record<string, unknown> = {};

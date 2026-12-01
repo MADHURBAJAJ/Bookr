@@ -833,7 +833,7 @@ frontDeskRoutes.post(`${B}/reservations`, requireAction('stays.edit'), async (c)
   const db = c.env.DB;
   const data = await body(c);
   const r = await readReservation(c, data);
-  const approver = r.lowRate ? await approval(c, data, 'A rate below the room rate') : null;
+  const approver = r.lowRate ? await approval(c, data, 'A rate below the room rate', { key: 'low_rate' }) : null;
   const withMoney = Array.isArray(data.payments) && data.payments.length > 0;
   if (withMoney) await checkReceiptPayments(c, data.payments);
   const t = now();
@@ -878,7 +878,7 @@ frontDeskRoutes.put(`${B}/reservations/:id`, requireAction('stays.edit'), async 
   if (cur.status === 'linked') fail(409, "Djubo has this booking now: change it in Djubo, and its revised mail brings the change here.");
   const data = await body(c);
   const r = await readReservation(c, data, { id: cur.id, checkIn: cur.check_in });
-  const approver = r.lowRate ? await approval(c, data, 'A rate below the room rate') : null;
+  const approver = r.lowRate ? await approval(c, data, 'A rate below the room rate', { key: 'low_rate' }) : null;
   const before = await one(db, 'SELECT guest_name, phone, check_in, check_out, lines, total_paise, status FROM reservations WHERE id = ?', cur.id);
   const status = cur.status === 'linked' ? 'linked' : r.hold ? 'hold' : 'confirmed';
   await db.batch([

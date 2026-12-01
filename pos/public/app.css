@@ -1543,3 +1543,7 @@ button.pf-row { cursor: pointer; }
 .pick-row:hover, .pick-row:focus-visible { background: var(--hover); }
 .pick-wrap { flex: 1 1 260px; min-width: 220px; }
 .pick-chosen { display: inline-flex; align-items: center; gap: 6px; background: var(--pri-tint); border: 1px solid var(--pri-line); border-radius: 999px; padding: 4px 6px 4px 12px; font-weight: 650; }
+/* What a cashier may approve (1 Dec 2026) */
+.ap-grid { display: grid; gap: 4px; }
+.ap-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 4px 0; border-bottom: 1px dashed var(--line); }
+.ap-cap { display: inline-flex; align-items: center; gap: 4px; } .ap-cap .in { width: 110px; }

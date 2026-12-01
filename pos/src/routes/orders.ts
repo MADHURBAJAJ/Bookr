@@ -9,7 +9,8 @@ import { HTTPException } from 'hono/http-exception';
 import { phoneKey } from './settings';
 import { all, newId, now, one, stmt } from '../../../src/db';
 import { body, fail, isUuid, paise, text } from '../../../src/http';
-import { approval, approverOf, isManager, requireAction, requireStaff } from '../auth';
+import { approval, approverOf, isManager, requireAction, requireActionOr, requireStaff } from '../auth';
+import { approvesOf } from '../approvals';
 import { billTaxRows, billTotals, limitState, rs, type Discount, type LineTax, type TaxRow } from '../billing';
 import { audit, clock, dormWhole, event, isNcPlace, isTrigger, bizOf, loadBusiness, placeOf, reasonLabel, sectionTables, tableLayout, tableList } from '../util';
 import { dishMoves, cancelMoves, stockAtKot } from '../stock';
@@ -110,7 +111,11 @@ orderRoutes.get(`${B}/orders`, requireAction('pos.view'), async (c) => {
 export const roomKey = (s: string) => s.toLowerCase().replace(/\broom\b/g, '').replace(/[^a-z0-9]/g, '');
 
 orderRoutes.get(`${B}/approvers`, requireAction('pos.view'), async (c) => {
-  return c.json({ approvers: await all(c.env.DB, "SELECT id, name, role FROM staff WHERE business_id = ? AND active = 1 AND support = 0 AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL ORDER BY role DESC, name", c.get('businessId')) });
+  const me = c.get('staff');
+  // A cashier the owner ticked for some steps (1 Dec 2026) is offered too: the server checks the step, cap and hours.
+  const mine = isManager(c) ? null : await approvesOf(c.env.DB, me.id);
+  return c.json({ approvers: await all(c.env.DB, "SELECT id, name, role FROM staff WHERE business_id = ? AND active = 1 AND support = 0 AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL ORDER BY role DESC, name", c.get('businessId')),
+    self: mine ? { id: me.id, name: me.name } : null });
 });
 
 orderRoutes.post(`${B}/orders`, requireAction('orders.edit'), async (c) => {
@@ -348,7 +353,7 @@ orderRoutes.post(`${B}/orders/:id/items`, requireAction('orders.edit'), async (c
   if (cancelSent > 0) {
     const reason = await reasonLabel(db, bid, 'kot_cancel', data.reasonId, 'A reason for cancelling an item already sent to the kitchen');
     // Cancelling what the kitchen already has needs a manager or owner (21 Nov 2026): their own sign-in, or their PIN here.
-    const approver = await approval(c, data, 'Cancelling an item already sent to the kitchen');
+    const approver = await approval(c, data, 'Cancelling an item already sent to the kitchen', { key: 'kot_line' });
     const what = [line.name, ...chosenOf(line).map((x) => x.name)].join(' + ');
     statements.push(event(db, bid, 'kot_cancel', `${o.place} · ${cancelSent} × ${what}`, cancelSent * line.price_paise, reason, `Approved by ${approver.name}`,
       c.get('staff').id, clock(bizOf(c)).shiftDay));
@@ -573,7 +578,7 @@ orderRoutes.post(`${B}/orders/:id/cancel`, requireAction('orders.edit'), async (
   if (o.kind === 'table' && !isManager(c) && isNcPlace(tableLayout(bizOf(c)), o.place)) fail(403, 'NC tables are for managers and owners.');
   const data = await body(c);
   const reason = await reasonLabel(db, bid, 'kot_cancel', data.reasonId, 'A reason for cancelling an order already sent to the kitchen');
-  const approver = await approval(c, data, 'Cancelling an order already sent to the kitchen');
+  const approver = await approval(c, data, 'Cancelling an order already sent to the kitchen', { key: 'kot_order' });
   const { shiftDay } = clock(bizOf(c));
   const staffId = c.get('staff').id;
   const k = await kotStatements(db, bid, o.id, sent.map((l) => ({ ...l, qty: -l.sent_qty, sent_qty: 0 })), staffId, now(), true, shiftDay);
@@ -659,7 +664,8 @@ orderRoutes.post(`${B}/orders/:id/bill`, requireAction('bills.print'), async (c)
   const freeItems = ls.filter((l) => (lineDisc.get(l.id) ?? 0) >= l.qty * l.price_paise);
   const overLimit = totals.discountPaise * 10000 > totals.grossPaise * b.disc_limit_bp;
   const approver = overLimit || freeItems.length
-    ? await approval(c, data, freeItems.length ? 'Making an item free' : `A discount above ${b.disc_limit_bp / 100}%`) : null;
+    ? await approval(c, data, freeItems.length ? 'Making an item free' : `A discount above ${b.disc_limit_bp / 100}%`,
+      [...(freeItems.length ? [{ key: 'free_item' as const, paise: totals.discountPaise }] : []), ...(overLimit ? [{ key: 'discount' as const, paise: totals.discountPaise }] : [])]) : null;
 
   const year = yearRow!.s;
   const was = limitState(e, year);
@@ -891,7 +897,7 @@ orderRoutes.get(`${B}/bills/:id`, requireAction('pos.view'), async (c) => {
 });
 
 // Void: only a printed bill not yet paid. Its number stays used (shown as void); the order opens again to be billed afresh.
-orderRoutes.post(`${B}/bills/:id/void`, requireAction('bills.void'), async (c) => {
+orderRoutes.post(`${B}/bills/:id/void`, requireActionOr('bills.void', 'bill_void'), async (c) => {
   const bid = c.get('businessId');
   const id = c.req.param('id');
   if (!isUuid(id)) fail(404, 'Bill not found.');
@@ -902,7 +908,7 @@ orderRoutes.post(`${B}/bills/:id/void`, requireAction('bills.void'), async (c) =
   const vdata = await body(c);
   const reason = await reasonLabel(c.env.DB, bid, 'void', vdata.reasonId, 'A reason for the void');
   // Voiding needs the manager's or owner's own PIN (1 Dec 2026).
-  await approval(c, vdata, 'Voiding a bill');
+  await approval(c, vdata, 'Voiding a bill', { key: 'bill_void', paise: bill.total_paise });
   const staffId = c.get('staff').id;
   const t = now();
   const { shiftDay } = clock(bizOf(c), t);

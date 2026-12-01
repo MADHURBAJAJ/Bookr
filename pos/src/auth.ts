@@ -3,6 +3,7 @@
 // - pos_session: the person signed in. Owners and managers sign in with email and password; counter staff with a PIN.
 // Every business route then checks the person's role in that business (requireAction), on every request.
 import type { Context, MiddlewareHandler } from 'hono';
+import { approvesOf, covers, type ApprovalKey, type Need } from './approvals';
 import { HTTPException } from 'hono/http-exception';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { now, one, run, stmt, type DB } from '../../src/db';
@@ -119,8 +120,36 @@ export const isManager = (c: Context<AppEnv>) => ['owner', 'manager'].includes(c
  * manager or owner signed in types their own PIN too (1 Dec 2026, the owner's choice), so a session left open cannot do
  * it. With no PIN sent, the answer is a 403 with code 'approval', and the screen asks for one and tries again.
  */
-export async function approval(c: Context<AppEnv>, data: Record<string, unknown>, what: string): Promise<{ id: string; name: string }> {
+export async function approval(c: Context<AppEnv>, data: Record<string, unknown>, what: string, need?: Need | Need[]): Promise<{ id: string; name: string }> {
   const self = isManager(c);
-  if (data.approverPin === undefined) throw new HTTPException(403, { message: self ? `${what} needs your PIN.` : `${what} needs a manager's or owner's PIN.`, cause: { code: 'approval' } });
-  return approverOf(c, self ? c.get('staff').id : data.approverId, data.approverPin);
+  const me = c.get('staff');
+  // A cashier or captain the owner ticked for this step (1 Dec 2026): their own PIN, within their cap and hours.
+  const needs = need === undefined ? [] : Array.isArray(need) ? need : [need];
+  const mine = !self && needs.length ? await approvesOf(c.env.DB, me.id) : null;
+  const t = now();
+  const cover = mine ? covers(mine, needs, t, c.get('business').shift_start_hour) : null;
+  if (data.approverPin === undefined) {
+    throw new HTTPException(403, { message: self ? `${what} needs your PIN.` : cover?.ok ? `${what} needs your PIN, or a manager's or owner's.` : `${what} needs a manager's or owner's PIN.`,
+      cause: { code: 'approval', ...(cover?.ok ? { self: '1' } : {}) } });
+  }
+  if (!self && data.approverId === me.id) {
+    if (!cover?.ok) fail(403, `${what}: ${cover ? cover.why : 'you may not approve this'}. A manager's or owner's PIN is needed.`);
+    const a = await approverOf(c, me.id, data.approverPin, [me.role]);
+    await stmt(c.env.DB, 'INSERT INTO audit_log (business_id, staff_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      c.get('businessId'), me.id, 'approval.self', 'staff', me.id, null, JSON.stringify({ what, needs }), t).run();
+    return a;
+  }
+  return approverOf(c, self ? me.id : data.approverId, data.approverPin);
+}
+
+/** An action for managers (void a bill, cancel a receipt) that a person ticked for it may also take (1 Dec 2026). */
+export function requireActionOr(action: Action, key: ApprovalKey): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const businessId = c.req.param('businessId');
+    const staff = c.get('staff');
+    if (!isUuid(businessId) || businessId !== staff.businessId) fail(404, 'Business not found.');
+    if (!can(staff.role, action) && !(await approvesOf(c.env.DB, staff.id))?.keys[key]) fail(403, 'Your role does not allow this.');
+    c.set('businessId', businessId);
+    await next();
+  };
 }
