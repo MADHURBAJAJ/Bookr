@@ -14,7 +14,8 @@ import { IST_OFFSET_MS, shiftDayOf } from '../time';
 import { addGroup, editGroup, groupsView, InboxError } from '../waInbox';
 import { askLink, LinkError, linkView } from '../waLink';
 import { recheckAdvance } from '../proof';
-import { contextBills, loadProof, loadShiftBills, matchProof, shiftWindow, type PosMode, type ProofBill } from '../posProof';
+import { loadShiftBills, type PosMode, type ProofBill } from '../posProof';
+import { appProofAnswer } from '../appProof';
 
 export const posRoutes = new Hono<AppEnv>();
 
@@ -382,18 +383,15 @@ function proofBill(raw: unknown): ProofBill {
   };
 }
 
-async function proofAnswer(db: DB, bid: string, day: string, startHour: number, bills: ProofBill[]) {
-  const [from, to] = shiftWindow(day, startHour);
-  const { items, pairs, reading } = await loadProof(db, bid, from, to, bills.map((b) => b.billNo));
-  const context = await contextBills(db, bid, bills, items);
-  const listener = await one<{ last_heartbeat_at: number | null; state: string | null }>(db, 'SELECT last_heartbeat_at, state FROM wa_listener_status WHERE id = 1');
-  const { others: _others, ...list } = matchProof([...bills, ...context], items, pairs, from, to);
-  return { day, ...list, reading, listener: { lastSeenAt: listener?.last_heartbeat_at ?? null, state: listener?.state ?? null }, at: now() };
+// From 1 Dec 2026 the answer comes from Staff app proof only (src/appProof.ts); the Guest payment WhatsApp group is not
+// matched any more. matchProof / loadProof stay for the WhatsApp screens.
+async function proofAnswer(db: DB, bid: string, day: string, _startHour: number, bills: ProofBill[]) {
+  return appProofAnswer(db, bid, day, bills);
 }
 
 // POST /api/pos/proof  Authorization: Bearer <key>  { businessId, shiftDay, startHour, bills: [...] } (up to 600)
-// The POS asks every 10-15 s with its own bills of the shift (printed and settled); Bookr answers each bill's proof and
-// the extras. Reads only.
+// The POS asks every 10-15 s with its own bills of the shift (printed and settled); Bookr answers each bill's proof from
+// the Staff app (source 'app'; each proof entry carries uploadId, by and status, for See the screenshot). Reads only.
 posRoutes.post('/pos/proof', async (c) => {
   const auth = c.req.header('Authorization') ?? '';
   const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
