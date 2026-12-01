@@ -319,8 +319,11 @@ export async function roomIsDirty(db: DB, bid: string, room: string) {
 // ---------- 12: moving a guest to another room (the bill, open orders and history go with them)
 
 // A booking that continues a stay (25 Nov 2026): Djubo made the extension as a new booking. It joins the guest's stay
-// instead of being a new arrival: the stays run to its last day, its rent goes on the first room's bill, and each room
-// can move to the one Djubo gives (the person chooses where Djubo and the POS differ). One invoice at check-out.
+// instead of being a new arrival.
+// Fixed 1 Dec 2026 (owner): only the beds ticked run to its last day (the guest's other beds stay as they were); the rent
+// goes on the bill of the ticked beds' group (its first room, never a bed inside a group), or the bill chosen when they sit
+// on two; each bed can move to the room Djubo gives; or several guests move into one room together ("together"): the first
+// ticked bed moves there and the other ticked beds of its bill are checked out (their guests now share that room).
 roomDeskRoutes.post(`${B}/bookings/:id/continue`, requireAction('stays.edit'), async (c) => {
   const bid = c.get('businessId');
   const db = c.env.DB;
@@ -331,19 +334,41 @@ roomDeskRoutes.post(`${B}/bookings/:id/continue`, requireAction('stays.edit'), a
   if (b.status !== 'approved' || b.stay_id) fail(409, 'This booking is already checked in, or not approved.');
   if (!b.check_in || !b.check_out || b.check_in > clock(bizOf(c)).shiftDay) fail(409, 'This booking starts on a later day.');
   const data = await body(c);
-  const asked = Array.isArray(data.stays) ? (data.stays as { id?: unknown; moveTo?: unknown }[]).slice(0, 10) : [];
-  if (!asked.length) fail(400, 'Choose the guest\'s rooms that this booking continues.');
-  const stays = [];
+  const asked = Array.isArray(data.stays) ? (data.stays as { id?: unknown; moveTo?: unknown }[]).slice(0, 20) : [];
+  if (!asked.length) fail(400, 'Tick the beds or rooms this booking extends.');
+  const together = typeof data.together === 'string' && data.together.trim() ? data.together.trim() : null;
+  const stays: { s: Awaited<ReturnType<typeof openStay>>; moveTo: string | null; billId: string }[] = [];
   for (const a of asked) {
     const s = await openStay(c, typeof a.id === 'string' ? a.id : '', true);
     if (s.checked_out_at || s.room.endsWith(PAST_STAY) || s.room.endsWith(LEFT_ROOM)) fail(409, `${s.room}: this guest is not in house.`);
-    stays.push({ s, moveTo: typeof a.moveTo === 'string' && a.moveTo && a.moveTo !== s.room ? a.moveTo : null });
+    const g = await one<{ g: string | null }>(db, 'SELECT group_stay_id AS g FROM stays WHERE id = ?', s.id);
+    stays.push({ s, moveTo: !together && typeof a.moveTo === 'string' && a.moveTo && a.moveTo !== s.room ? a.moveTo : null, billId: g?.g ?? s.id });
+  }
+  if (new Set(stays.map((x) => x.s.id)).size !== stays.length) fail(400, 'A bed is ticked twice.');
+  // The bill the rent goes on: the ticked beds' group; when they sit on two bills, the one chosen.
+  const bills = [...new Set(stays.map((x) => x.billId))];
+  const billId = bills.length === 1 ? bills[0] : typeof data.billStayId === 'string' && bills.includes(data.billStayId) ? data.billStayId : fail(400, 'The ticked beds are on two bills: choose which bill the rent goes on.');
+  // Several guests into one room: the first ticked bed moves (the bill's own room first, so the bill keeps its head); the
+  // others must be beds of that bill, with nothing on their own account and no food open, and are checked out.
+  let leaving: typeof stays = [];
+  if (together) {
+    if (bills.length > 1) fail(400, 'Beds moving into one room together must be on one bill.');
+    stays.sort((x, y) => Number(y.s.id === billId) - Number(x.s.id === billId));
+    stays[0].moveTo = together === stays[0].s.room ? null : together;
+    leaving = stays.slice(1);
+    for (const l of leaving) {
+      if (l.s.id === l.billId) fail(400, `${l.s.room} is the bill's own room: move it first.`);
+      const bal = (await one<{ v: number }>(db, 'SELECT coalesce(sum(amount_paise), 0) AS v FROM debtor_entries WHERE account_id = ?', l.s.account_id))!.v;
+      if (bal !== 0) fail(409, `${l.s.room} has money on its own bill: move it to the first room's bill first.`);
+      if (await one(db, `SELECT 1 FROM orders WHERE business_id = ? AND stay_id = ? AND status IN ${LIVE}`, bid, l.s.id)) fail(409, `${l.s.room} has food open: put it on the room bill or take payment first.`);
+    }
   }
   const rooms = (tableLayout(bizOf(c)) ?? []).filter((x) => x.kind === 'rooms' || x.kind === 'dorms').flatMap((x) => x.tables);
   const t = now();
   const staff = c.get('staff').id;
   const batch = [];
-  for (const { s, moveTo } of stays) {
+  const keep = stays.filter((x) => !leaving.includes(x));
+  for (const { s, moveTo } of keep) {
     if (moveTo) {
       if (!rooms.includes(moveTo)) fail(400, `${moveTo} is not a room in Settings.`);
       batch.push(
@@ -353,11 +378,15 @@ roomDeskRoutes.post(`${B}/bookings/:id/continue`, requireAction('stays.edit'), a
         dirtyUpsert(db, bid, s.room, 'dirty', staff, t, `Guest moved to ${moveTo} (Djubo ${b.ext_ref})`),
         audit(db, bid, staff, 'stay.move', 'stays', s.id, { room: s.room }, { room: moveTo, reason: `Djubo's room for booking ${b.ext_ref}` }));
     }
+    // Only the ticked bed runs on (1 Dec 2026); the group's other beds keep their own dates.
     batch.push(stmt(db, 'UPDATE stays SET check_out_plan = max(coalesce(check_out_plan, ?), ?) WHERE id = ?', b.check_out, b.check_out, s.id),
-      // Its group's other rooms and beds run as long (26 Nov 2026).
-      stmt(db, 'UPDATE stays SET check_out_plan = max(coalesce(check_out_plan, ?), ?) WHERE group_stay_id = ? AND checked_out_at IS NULL', b.check_out, b.check_out, s.id),
       audit(db, bid, staff, 'stay.continue', 'stays', s.id, null, { booking: b.ext_ref, till: b.check_out }));
   }
+  // The others moving in together: checked out of their beds, which go to housekeeping.
+  for (const { s } of leaving) batch.push(
+    stmt(db, 'UPDATE stays SET checked_out_at = ? WHERE id = ?', t, s.id),
+    dirtyUpsert(db, bid, s.room, 'dirty', staff, t, `Guest moved to ${together} (Djubo ${b.ext_ref})`),
+    audit(db, bid, staff, 'stay.check_out', 'stays', s.id, null, { movedTo: together, booking: b.ext_ref }));
   try {
     await db.batch(batch);
   } catch (e) {
@@ -367,15 +396,16 @@ roomDeskRoutes.post(`${B}/bookings/:id/continue`, requireAction('stays.edit'), a
   // Extra nights typed by hand ("Extend stay" before the booking came) give way to the booking's rent, on every joined
   // room, so nothing is counted twice. Rent typed for the stay's own nights stays as it is.
   const handOff = [];
-  for (const { s } of stays) {
+  for (const { s } of keep) {
     const hand = (await one<{ s: number }>(db, `SELECT coalesce(sum(amount_paise), 0) AS s FROM debtor_entries WHERE account_id = ? AND kind = 'room_rent'
       AND booking_id IS NULL AND lower(note) LIKE 'room rent · % extra night%'`, s.account_id))!.s;
     if (hand > 0) handOff.push(stmt(db, "INSERT INTO debtor_entries (id, business_id, account_id, kind, amount_paise, note, at) VALUES (?, ?, ?, 'room_rent', ?, ?, ?)",
-      newId(), bid, s.account_id, -hand, `Extra nights by hand, replaced by Djubo ${b.ext_ref}${s.id === stays[0].s.id ? '' : ` (on ${stays[0].s.room}'s bill)`}`, t));
+      newId(), bid, s.account_id, -hand, `Extra nights by hand, replaced by Djubo ${b.ext_ref}${s.id === billId ? '' : ' (on the first room\'s bill)'}`, t));
   }
   if (handOff.length) await db.batch(handOff);
-  await linkStay(db, bid, b.id, stays[0].s.id, false);
-  return c.json(await stayBill(c, stays[0].s.id));
+  // The rent on the bill of the ticked beds' group, never on a bed inside a group (1 Dec 2026).
+  await linkStay(db, bid, b.id, billId, false);
+  return c.json(await stayBill(c, billId));
 });
 
 // Swapping two in-house guests' rooms (25 Nov 2026): each guest takes the other's room in one step, with their bill and

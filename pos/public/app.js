@@ -4080,44 +4080,76 @@ actions.ciOutTog = (_d, el) => {
   if (hits.length) { ui.room = usable[0] ?? null; ui.ciRooms = usable.slice(1); }
   rerender();
 };
-/** A booking that continues a guest already in house (25 Nov 2026): pairs each of their rooms with one Djubo gives. */
+/**
+ * A booking that continues a guest already in house (25 Nov 2026; fixed 1 Dec 2026). The beds Djubo names are ticked; the
+ * guest's other beds are listed, not ticked. Djubo giving other rooms for all of them: each pairs with one (Move or Keep).
+ * Djubo giving one room the party is not in (two of a group moving to a room): nothing ticked; the desk ticks who moves
+ * there, any number. A room still taken: Move is off, saying whose check-out it waits for.
+ */
 function ctPrepare(a, hits) {
   if (!hits) {
     const flat = (t) => String(t).toLowerCase().replace(/\s+/g, '');
     const names = (ui.roomSecs ?? []).flatMap((x) => x.tables ?? []);
     hits = [...new Set((a.roomLabels ?? '').split(',').map(flat).filter(Boolean).map((l) => names.find((t) => flat(t) === l)).filter(Boolean))];
   }
-  if (a.continues) {
-    const left = [...hits];
-    const pairs = a.continues.map((x) => ({ ...x, djubo: null }));
-    for (const p of pairs) { const i = left.indexOf(p.room); if (i >= 0) { p.djubo = p.room; left.splice(i, 1); } }
-    for (const p of pairs) if (!p.djubo && left.length) p.djubo = left.shift();
-    ui.ctPairs = pairs; ui.ctExtra = left;
-    for (const p of pairs) {
-      const takenBy = p.djubo && p.djubo !== p.room ? (cache.stays ?? []).find((x) => roomKeyOf(x.room) === roomKeyOf(p.djubo) && !a.continues.some((y) => y.id === x.id)) : null;
-      p.takenBy = takenBy?.guestName ?? null;
-      ui[`ct_${p.id}`] = p.djubo && p.djubo !== p.room && !takenBy ? 'move' : 'keep';
-    }
-  } else { ui.ctPairs = null; ui.ctExtra = null; }
+  if (!a.continues) { ui.ctPairs = null; ui.ctExtra = null; ui.ctNew = null; return; }
+  const left = [...hits];
+  const pairs = a.continues.map((x) => ({ ...x, djubo: null }));
+  for (const p of pairs) { const i = left.indexOf(p.room); if (i >= 0) { p.djubo = p.room; left.splice(i, 1); } }
+  const matched = pairs.some((p) => p.djubo);
+  ui.ctNew = null; ui.ctHow = null; ui.ctBill = null; ui.ctTick = {};
+  if (!matched && left.length === 1 && pairs.length > 1) { ui.ctNew = left.shift(); }
+  else if (!matched) for (const p of pairs) if (left.length) p.djubo = left.shift();
+  // Who is in a room Djubo gives now (not this guest's party): the move waits for their check-out.
+  const occupant = (room) => (cache.stays ?? []).find((x) => roomKeyOf(x.room) === roomKeyOf(room) && !a.continues.some((y) => y.id === x.id))?.guestName ?? null;
+  for (const p of pairs) {
+    p.takenBy = p.djubo && p.djubo !== p.room ? occupant(p.djubo) : null;
+    ui.ctTick[p.id] = !!p.djubo;
+    ui[`ct_${p.id}`] = p.djubo && p.djubo !== p.room && !p.takenBy ? 'move' : 'keep';
+  }
+  ui.ctNewBy = ui.ctNew ? occupant(ui.ctNew) : null;
+  ui.ctPairs = pairs; ui.ctExtra = left;
 }
-/** The extension box (25 Nov 2026): the guest's rooms against Djubo's, a choice where they differ, and one button. */
+const ctTicked = () => (ui.ctPairs ?? []).filter((p) => ui.ctTick?.[p.id]);
+/** The extension box. */
 function continueBox(a) {
   const pairs = ui.ctPairs ?? [];
-  return html`<div class="msg ok" style="display:block;margin-top:8px"><strong>${a.guestName} is already in house: this booking continues the stay.</strong>
-    <div class="small">Djubo made the extension as a new booking. It is added to the guest's stay: the stay runs to ${dayName(a.checkOut)}, its rent goes on the bill of ${pairs[0]?.room ?? 'the first room'}, and the booking leaves the arrivals.</div>
-    ${pairs.map((p) => html`<div class="line" style="gap:8px;border-top:1px solid var(--go-line);padding:6px 0;flex-wrap:wrap"><span class="grow"><strong>${p.room}</strong> · ${p.guestName}${p.djubo ? (p.djubo === p.room ? html` <span class="status ok">Djubo has ${p.djubo} too</span>` : html` <span class="status warn">Djubo has ${p.djubo}</span>`) : html` <span class="status mute">no room in Djubo for it</span>`}</span>
-      ${p.djubo && p.djubo !== p.room ? (p.takenBy ? html`<span class="small">${p.djubo} has ${p.takenBy}: keeps ${p.room} (change it in Djubo, or free ${p.djubo} first)</span>`
-        : html`<span class="chips"><button type="button" class="chip" aria-pressed="${ui[`ct_${p.id}`] === 'move'}" data-act="pick" data-k="ct_${p.id}" data-id="move">Move to ${p.djubo} (Djubo's room)</button>
-          <button type="button" class="chip" aria-pressed="${ui[`ct_${p.id}`] === 'keep'}" data-act="pick" data-k="ct_${p.id}" data-id="keep">Keep ${p.room} (change it in Djubo)</button></span>`) : ''}</div>`)}
-    ${(ui.ctExtra ?? []).length ? html`<div class="small" style="margin-top:4px">Djubo also has ${ui.ctExtra.join(', ')} for this booking: check that room in separately if the guest takes it.</div>` : ''}
-    <div class="row" style="margin-top:8px"><button class="btn pri" type="button" data-act="ciContinue" data-id="${a.id}">Extend the stay to ${dayName(a.checkOut)}</button></div></div>`;
+  const ticked = ctTicked();
+  const bills = [...new Map(ticked.map((p) => [p.billId, p.billRoom])).entries()];
+  const bill = bills.length === 1 ? bills[0] : bills.find(([id]) => id === ui.ctBill) ?? null;
+  const isNew = !!ui.ctNew;
+  const pend = (who) => (who ? ` (check-out pending of ${who})` : '');
+  const ready = ticked.length && bill && (!isNew || ui.ctHow === 'keep' || (ui.ctHow === 'move' && !ui.ctNewBy));
+  return html`<div class="msg ${isNew ? 'warn' : 'ok'}" style="display:block;margin-top:8px">
+    <strong>${isNew ? `Djubo puts ${a.guests ? `${a.guests} of the party` : 'part of the party'} in ${ui.ctNew} tonight.` : `${a.guestName} is already in house: this booking continues the stay.`}</strong>
+    <div class="small">${isNew ? `Tick the beds of the guests who move to ${ui.ctNew}${a.guests ? ` (Djubo booked ${a.guests}; more can share the room)` : ''}.` : 'The beds Djubo names are ticked. Only ticked beds run to the new date; tick another only if this booking is for it too.'}</div>
+    ${pairs.map((p) => html`<div class="line" style="gap:8px;border-top:1px solid var(--line);padding:6px 0;flex-wrap:wrap">
+      <label class="grow" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-act-change="ctTick" data-id="${p.id}" ${ui.ctTick?.[p.id] ? 'checked' : ''}>
+        <span><strong>${p.room}</strong>${p.djubo ? (p.djubo === p.room ? html` <span class="status ok">Djubo has ${p.djubo}</span>` : html` <span class="status warn">Djubo has ${p.djubo}</span>`) : html` <span class="status mute">not in this booking</span>`}
+          <span class="small quiet">${p.billRoom}'s bill</span></span></label>
+      ${ui.ctTick?.[p.id] && p.djubo && p.djubo !== p.room ? html`<span class="chips">
+        <button type="button" class="chip" aria-pressed="${ui[`ct_${p.id}`] === 'move'}" data-act="pick" data-k="ct_${p.id}" data-id="move" ${p.takenBy ? 'disabled' : ''}>Move to ${p.djubo}${pend(p.takenBy)}</button>
+        <button type="button" class="chip" aria-pressed="${ui[`ct_${p.id}`] === 'keep'}" data-act="pick" data-k="ct_${p.id}" data-id="keep">Keep ${p.room} (change it in Djubo)</button></span>` : ''}</div>`)}
+    ${isNew ? html`<div class="chips" style="margin-top:6px">
+        <button type="button" class="chip" aria-pressed="${ui.ctHow === 'move'}" data-act="pick" data-k="ctHow" data-id="move" ${ui.ctNewBy ? 'disabled' : ''}>Move them to ${ui.ctNew} (Djubo's room)${pend(ui.ctNewBy)}</button>
+        <button type="button" class="chip" aria-pressed="${ui.ctHow === 'keep'}" data-act="pick" data-k="ctHow" data-id="keep">Keep their beds (change it in Djubo)</button></div>` : ''}
+    ${!isNew && (ui.ctExtra ?? []).length ? html`<div class="small" style="margin-top:4px">Djubo also has ${ui.ctExtra.join(', ')} for this booking: check that room in separately if the guest takes it.</div>` : ''}
+    ${bills.length > 1 ? html`<div class="small" style="margin-top:6px"><strong>The ticked beds are on ${bills.length} bills.</strong> The rent goes on:</div>
+      <div class="chips">${bills.map(([id, room]) => html`<button type="button" class="chip" aria-pressed="${ui.ctBill === id}" data-act="pick" data-k="ctBill" data-id="${id}">${room}'s bill</button>`)}</div>` : ''}
+    <div class="small" style="margin-top:6px">${ticked.length ? html`The rent goes on <strong>${bill ? `${bill[1]}'s bill` : 'the bill you choose'}</strong>. ${isNew && ui.ctHow === 'move' && ticked.length > 1 ? `${ticked.map((p) => p.room).join(', ')} move into ${ui.ctNew} together; the beds they leave go to housekeeping.` : `Only ${ticked.map((p) => p.room).join(', ')} run${ticked.length === 1 ? 's' : ''} to ${dayName(a.checkOut)}.`}` : 'Tick at least one bed.'}</div>
+    <div class="row" style="margin-top:8px"><button class="btn pri" type="button" data-act="ciContinue" data-id="${a.id}" ${ready ? '' : 'disabled'}>${isNew && ui.ctHow === 'move' ? `Move to ${ui.ctNew} and extend to ${dayName(a.checkOut)}` : `Extend ${ticked.map((p) => p.room).join(', ') || 'the stay'} to ${dayName(a.checkOut)}`}</button></div></div>`;
 }
+actions.ctTick = (d, el) => { ui.ctTick = { ...(ui.ctTick ?? {}), [d.id]: el.checked }; ui.ctBill = null; rerender(); };
 actions.ciContinue = async (d) => {
-  const pairs = ui.ctPairs ?? [];
-  const bill = await api('POST', `${B()}/bookings/${d.id}/continue`, { stays: pairs.map((p) => ({ id: p.id, moveTo: ui[`ct_${p.id}`] === 'move' ? p.djubo : undefined })) });
-  const moved = pairs.filter((p) => ui[`ct_${p.id}`] === 'move');
+  const ticked = ctTicked();
+  const together = ui.ctNew && ui.ctHow === 'move' ? ui.ctNew : undefined;
+  const bills = [...new Set(ticked.map((p) => p.billId))];
+  const bill = await api('POST', `${B()}/bookings/${d.id}/continue`, {
+    stays: ticked.map((p) => ({ id: p.id, moveTo: !together && ui[`ct_${p.id}`] === 'move' && p.djubo !== p.room ? p.djubo : undefined })),
+    together, billStayId: bills.length > 1 ? ui.ctBill : undefined });
+  const moved = together ? [`${ticked.map((p) => p.room).join(', ')} → ${together}`] : ticked.filter((p) => ui[`ct_${p.id}`] === 'move' && p.djubo !== p.room).map((p) => `${p.room} → ${p.djubo}`);
   reopenStay = bill.stay.id;
-  flash = { kind: 'ok', text: `Stay extended${moved.length ? `; moved ${moved.map((p) => `${p.room} → ${p.djubo}`).join(', ')}` : ''}. The booking's rent is on ${bill.stay.room}'s bill.` };
+  flash = { kind: 'ok', text: `Stay extended${moved.length ? `; moved ${moved.join(', ')}` : ''}. The booking's rent is on ${bill.stay.room}'s bill.` };
   await refreshDeskAlerts(); go('#/rooms');
 };
 actions.ciMultiTog = () => { ui.ciMulti = !ui.ciMulti; if (!ui.ciMulti) ui.ciRooms = []; rerender(); };

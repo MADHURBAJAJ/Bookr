@@ -33,7 +33,7 @@ describe('continuing a stay', () => {
     expect(arr.continues.map((x: any) => x.room)).toEqual(['XX', 'XXIII']);
 
     // Joined: XXIII moves to XXIV as Djubo has it; both run to tomorrow; the rent goes on XX's bill.
-    const bill = await ok(counter.post(`${B}/bookings/${ext}/continue`, { stays: [{ id: xx }, { id: x23, moveTo: 'XXIV' }] }));
+    const bill = await ok(counter.post(`${B}/bookings/${ext}/continue`, { stays: [{ id: xx }, { id: x23, moveTo: 'XXIV' }], billStayId: xx }));
     expect(bill.stay).toMatchObject({ id: xx, room: 'XX', checkOutPlan: add(today, 1) });
     expect(bill.rentPaise).toBe(750_000);
     expect((await q('SELECT room, check_out_plan AS p FROM stays WHERE id = ?', x23))[0]).toEqual({ room: 'XXIV', p: add(today, 1) });
