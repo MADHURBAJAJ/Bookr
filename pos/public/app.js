@@ -7978,6 +7978,8 @@ const pfRef = (it) => it.key ?? `${PF_REF[it.kind] ?? 'b'}:${it.id}`;
 const pfCardRef = (ref) => ref.startsWith('cb:') || ref.startsWith('cr:');
 /** 'card' or 'upi' for what is ticked now, or '' when nothing is. A photo is one or the other, never both. */
 const pfSelMode = (sv) => { const r = [...sv.sel][0]; return r ? (pfCardRef(r) ? 'card' : 'upi') : ''; };
+/** Who uploaded it and when (1 Dec 2026): Bookr sends the phone's person as `by`, the upload time as `at`. */
+const pfBy = (u) => (u.by ? `by ${u.by}${u.at ? ` · ${time(u.at)}` : ''}` : '');
 const pfChip = (it) => (it.mode === 'card' ? html` <span class="pf-card">CARD</span>` : '');
 const pfDay = (d) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '');
 const pfStay = (a) => [pfDay(a.stayFrom), pfDay(a.stayTo)].filter(Boolean).join('–');
@@ -8071,9 +8073,9 @@ function proofDesk(sv, d) {
     return html`${grouped(recent)}<button type="button" class="pf-fold" data-act="pfOlder">Earlier this shift · ${older.length} more ▾</button>`;
   };
   let list;
-  if (sv.tab === 'n') list = (d.needs ?? []).length ? (d.needs ?? []).map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}<br><span class="m">${u.note ?? ''}</span></span></button>`)
+  if (sv.tab === 'n') list = (d.needs ?? []).length ? (d.needs ?? []).map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}<br><span class="m">${u.note ?? ''}</span></span></button>`)
     : html`<div class="pf-quiet">Nothing needs you.</div>`;
-  else if (sv.tab === 'd') list = (d.done ?? []).length ? (d.done ?? []).map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}</span></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)
+  else if (sv.tab === 'd') list = (d.done ?? []).length ? (d.done ?? []).map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)
     : html`<div class="pf-quiet">Nothing matched yet today.</div>`;
   else {
     const q = sv.q.trim();
@@ -8087,7 +8089,7 @@ function proofDesk(sv, d) {
           ${grey.map((it) => html`<div class="pf-it grey"><span style="width:18px"></span><span class="grow">${it.no} · on ${it.mode ?? it.kind}${it.shiftDay && it.shiftDay !== d.shiftDay ? ` · ${pfDay(it.shiftDay)} shift` : ''}<br><span class="m">paid through a receipt, not ticked here</span></span><span class="amt">${rs(it.amountPaise)}</span></div>`)}
           ${tick.length ? '' : html`<div class="m" style="padding:0 4px">Nothing to tick now. Money for these bills comes in on a receipt in the POS; it then shows here.</div>`}`; });
     list = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="Name, phone, room, bill no. or amount" aria-label="Search guest, room or bill">
-      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b></span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
+      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
       <div class="pf-list">${body}</div>`;
   }
   const places = [...new Set(sel.map(pfPlace))];
