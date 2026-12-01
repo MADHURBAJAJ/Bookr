@@ -95,7 +95,22 @@ cashBookRoutes.get('/businesses/:businessId/cashbooks', requireRole('business.vi
     booksOf(db, bid, user.id, role, 'only'),
   ]) : [[], []];
   const used = new Set(usedRows.map((r) => r.id));
-  return c.json({
+  // A day at a glance (owner's Cash, 1 Dec 2026): for each book, that day's fee, spending and lines. Fee: the sheet's
+  // lines when the sheet is in, else what the cashier typed. Rejected lines are not spending.
+  const dayQ = c.req.query('day');
+  const dayOf = dayQ && /^\d{4}-\d{2}-\d{2}$/.test(dayQ) && seesAllBooks(role) ? dayQ : null;
+  const dayRows = dayOf ? await all<{ id: string; feeLines: number; feePaise: number | null; spentPaise: number; inPaise: number; lines: number; waiting: number }>(db, `
+    SELECT account_id AS id, sum(kind = 'fee') AS feeLines,
+      coalesce(sum(CASE WHEN kind = 'fee' AND fee_report_id IS NOT NULL THEN amount_paise END), sum(CASE WHEN kind = 'fee' THEN amount_paise END)) AS feePaise,
+      coalesce(sum(CASE WHEN kind IN ('expense', 'other_out') AND coalesce(review_status, '') <> 'rejected' THEN amount_paise END), 0) AS spentPaise,
+      coalesce(sum(CASE WHEN kind = 'other_in' AND coalesce(review_status, '') <> 'rejected' THEN amount_paise END), 0) AS inPaise,
+      sum(kind <> 'fee') AS lines, sum(kind = 'expense' AND review_status IS NULL) AS waiting
+    FROM cash_entries WHERE business_id = ? AND day = ? GROUP BY account_id`, bid, dayOf) : [];
+  const dayBy = new Map(dayRows.map((r) => [r.id, r]));
+  return c.json({ day: dayOf, dayStats: dayOf ? Object.fromEntries(books.map((b) => {
+    const r = dayBy.get(b.id);
+    return [b.id, { fee: !!r?.feeLines, feePaise: r?.feePaise ?? 0, spentPaise: r?.spentPaise ?? 0, inPaise: r?.inPaise ?? 0, lines: r?.lines ?? 0, waiting: r?.waiting ?? 0 }];
+  })) : null,
     today: t, branches, codes, books: booksShown.map((b) => ({ ...b, used: used.has(b.id) })),
     pendingHolders: pendingHolders.map((b) => ({ ...b, used: used.has(b.id) })), closed, handovers: openShown, done: done.filter(visible),
     members, banks, can: { setup, invite, approve: can(role, 'rows.approve'), write: can(role, 'rows.edit') },
@@ -731,8 +746,12 @@ cashBookRoutes.get('/businesses/:businessId/cashbooks/:accountId/days', requireR
   const book = await bookFor(db, bid, id404(c.req.param('accountId'), 'Cash book'), user.id, c.get('role'));
   const through = today();
   const from = new Date(Date.parse(`${through}T00:00:00Z`) - 44 * 86400000).toISOString().slice(0, 10);
-  const days = await bookDays(db, book, from, through);
-  return c.json({ book, today: through, days: days.reverse() });
+  const [days, marks] = await Promise.all([bookDays(db, book, from, through),
+    // A dot on days with an expense waiting or rejected (1 Dec 2026).
+    all<{ day: string; waiting: number; rejected: number }>(db, `SELECT day, sum(kind = 'expense' AND review_status IS NULL) AS waiting,
+      sum(review_status = 'rejected') AS rejected FROM cash_entries WHERE account_id = ? AND day >= ? AND day <= ? GROUP BY day`, book.id, from, through)]);
+  const markOf = new Map(marks.map((m) => [m.day, m]));
+  return c.json({ book, today: through, days: days.reverse().map((x) => ({ ...x, waiting: markOf.get(x.day)?.waiting ?? 0, rejected: markOf.get(x.day)?.rejected ?? 0 })) });
 });
 
 // ---- Report (approved 28 Nov 2026): one book or all of them (Owner, Accountant, Viewer), Today, last 7 days or chosen
