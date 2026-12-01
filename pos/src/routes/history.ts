@@ -190,7 +190,7 @@ async function receiptHistory(db: DB, bid: string, id: string) {
   const state = cancel ? 'Cancelled' : adv ? ({ held: 'Held for booking', applied: 'On the room bill', refunded: 'Given back', kept: 'Kept', cancelled: 'Cancelled' } as Record<string, string>)[adv.status] ?? adv.status
     : 'Taken';
   return { kind: 'receipt' as const, id: s.id, no: s.receipt_no ?? 'Receipt', state, guest: forWhom, totalPaise: total, money, by: s.who, steps, links,
-    checkDay: cancel ? null : s.shift_day };
+    checkDay: cancel ? null : s.shift_day, stayId };
 }
 
 async function invoiceHistory(db: DB, bid: string, id: string) {

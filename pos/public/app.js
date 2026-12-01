@@ -3569,7 +3569,7 @@ function historyView(h) {
     <ol class="h-tl">${steps}</ol>
     ${h.links.length ? html`<div class="h-links small">See also: ${h.links.map((l, i) => html`${i ? ', ' : ''}${HIST_KIND[l.kind]} ${linkTo(l)}`)}</div>` : ''}
     ${bookrBox}
-    ${h.kind === 'invoice' && h.stayId ? html`<p class="small" style="margin:0"><button type="button" class="linkbtn" data-act="counterBill" data-id="${h.stayId}">Open the room bill</button></p>` : ''}</div>`;
+    ${(h.kind === 'invoice' || h.kind === 'receipt') && h.stayId ? html`<p class="small" style="margin:0"><button type="button" class="linkbtn" data-act="counterBill" data-id="${h.stayId}">Open the room bill</button></p>` : ''}</div>`;
 }
 async function historyScreen(kind, id) {
   const h = await api('GET', `${B()}/history/${kind}/${id}?bookr=0`);
@@ -3869,7 +3869,7 @@ async function paymentsScreen(tab = '') {
     const row = (r) => {
       const [tone, label] = PROOF_STATUS[r.status] ?? PROOF_STATUS.unknown;
       return html`<tr><td>${payWhen(r.at)}</td><td class="mono">${r.billNo && r.kind !== 'receipt' ? html`<a href="#/done/${r.key}">${r.billNo}</a>`
-        : r.kind === 'receipt' ? (r.stayId ? html`<button type="button" class="linkbtn" data-act="counterBill" data-id="${r.stayId}" title="Open the room bill">${r.receiptNo ?? 'Receipt'}</button>` : (r.receiptNo ?? 'Receipt'))
+        : r.kind === 'receipt' ? html`<a href="#/history/receipt/${r.key}" title="What this receipt was for, who took it, its print">${r.receiptNo ?? 'Receipt'}</a>`
         : r.billNo ?? 'Receipt'}</td><td>${r.label ?? ''}</td><td class="num">${rs(r.totalPaise)}</td>
         <td>${r.modes.length ? r.modes.map((m) => `${PROOF_MODE[m.mode] ?? m.mode} ${rs(m.amountPaise)}`).join(' + ') : html`<span class="quiet">not paid</span>`}</td>
         <td class="small">${r.proof.length ? r.proof.map((e) => html`<div>${proofText(e)}</div>`) : html`<span class="quiet">—</span>`}</td>
