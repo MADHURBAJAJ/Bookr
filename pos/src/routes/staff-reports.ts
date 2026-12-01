@@ -56,6 +56,8 @@ staffReportRoutes.get('/serve/reports/rooms', async (c) => {
       roomsSlept: slept.filter((u) => !u.bed).length, bedsSlept: slept.filter((u) => u.bed).length, leftEarly: bk.leftEarly,
       ota: by('ota'), advToday: by('adv', on), advEarlier: by('adv', (at) => !on(at)), deskToday: by('desk', on), deskEarlier: by('desk', (at) => !on(at)),
       moved: by('moved'), due: bk.leftPaise,
+      // Tonight, counted by booking (1 Dec 2026): not checked in yet, or an extension not joined yet (and where they are now).
+      pending: bk.pending, extRef: bk.extRef, nowIn: bk.nowIn, wasDue: bk.wasDue,
     };
   });
   const avail = { rooms: n.layout.filter((x) => x.kind === 'rooms').reduce((t, x) => t + x.units.length, 0), beds: n.layout.filter((x) => x.kind !== 'rooms').reduce((t, x) => t + x.units.length, 0) };

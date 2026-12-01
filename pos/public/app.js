@@ -2107,7 +2107,7 @@ function todayView() {
     // A guest who left the room with the bill open (27 Nov 2026): still in house, tagged, until checked out.
     const left = all.some((x) => String(x.room).endsWith(' (left room)'));
     const sub = left ? 'left the room · bill open, check out when paid' : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`;
-    const tag = left ? html` <span class="status warn">Left room</span>` : '';
+    const tag = left ? html` <span class="status warn">Left room</span>` : all.some((x) => (fd.autoExtended ?? []).includes(x.id)) ? html` <span class="status ok">Extended by itself</span>` : '';
     // One tile per guest or party (27 Nov 2026): a group's beds or bills open inside its own tile.
     if (all.length === 1) return html`<div class="dtile ${left ? 'left' : ''}">${row(html`data-act="roomBill" data-id="${first.id}"`, html`<strong>${roomShow(first.room)} · ${first.guestName}${tag}</strong><small>${sub}</small>`, right)}</div>`;
     const two = t.bills.length > 1;
@@ -4599,12 +4599,16 @@ function roomNightPanel(n) {
   const paidBy = (b, k = 1) => (b.unknown ? html`<span class="rn-pill unk"><b>Rent not known</b></span>`
     : html`${b.covered.map((c) => html`<span class="rn-pill ${c.kind}"><b>${rs(Math.round(c.paise / k))}</b><span>${k > 1 ? RN_KIND[c.kind][0] : `${c.label}${c.at ? ` · ${dateTime(c.at)}` : c.kind === 'ota' && b.bookedAt ? ` · booked ${dayName(b.bookedAt.slice(0, 10))}` : ''}${c.kind === 'ota' ? ' · payout due' : ''}`}</span></span>`)}${b.leftPaise ? html`<span class="rn-pill due"><b>${rs(Math.round(b.leftPaise / k))}</b><span>not paid yet</span></span>` : ''}`);
   const early = (b) => (b.leftEarly ? html`<div class="small" style="color:var(--warn)"><b>Empty</b> · left ${dateTime(b.leftEarly)} · night paid, kept</div>` : '');
+  // Tonight counted by booking (1 Dec 2026): a booking not checked in yet, or an extension not joined yet.
+  const pend = (b) => (b.pending === 'arrival' ? html`<div><span class="status warn">not checked in yet${b.wasDue ? ` · was due ${dayName(b.wasDue)}` : ''}</span></div>`
+    : b.pending === 'extension' ? html`<div><span class="status info">extension, not joined${b.nowIn ? ` · now in ${b.nowIn}` : ''}</span></div>` : '');
+  const pendN = (k) => bk.filter((b) => b.pending === k).reduce((t, b) => t + b.units.length, 0);
   const F = ui.rrF ?? 'all';
   const fbk = bk.filter((b) => F === 'all' || (F === 'ota' ? b.via !== 'Direct' && b.via !== 'Walk-in' : F === 'direct' ? b.via === 'Direct' || b.via === 'Walk-in' : b.leftPaise || b.unknown || b.stayLeftPaise));
   const byBooking = html`<div class="row between" style="flex-wrap:wrap;gap:8px"><b>${plural(fbk.length, 'booking')}</b><div class="chips">${[['all', 'All'], ['ota', 'OTA'], ['direct', 'Direct'], ['open', 'Not fully paid']].map(([v, t]) => html`<button type="button" class="chip" aria-pressed="${F === v}" data-act="rrPick" data-k="rrF" data-v="${v}">${t}</button>`)}</div></div>
     <div class="scroll"><table class="t"><thead><tr><th>Room / beds</th><th>Guest</th><th>Booked via</th><th>Stay</th><th class="num">Rent this night</th><th>Paid by · when</th><th class="num">Left to take</th></tr></thead><tbody>
       ${fbk.map((b) => html`<tr><td><b>${b.units.map((u) => u.name).join(', ')}</b>${b.units.length > 1 ? html`<div class="small quiet">${b.units.length} together</div>` : ''}</td>
-        <td>${b.guest}${early(b)}</td><td>${b.via}</td><td class="small">${dayName(b.checkIn)} → ${dayName(addDaysIso(b.lastNight, 1))}${b.nightNo ? html`<div class="quiet">night ${b.nightNo} of ${b.nights}</div>` : ''}</td>
+        <td>${b.guest}${early(b)}${pend(b)}</td><td>${b.via}</td><td class="small">${dayName(b.checkIn)} → ${dayName(addDaysIso(b.lastNight, 1))}${b.nightNo ? html`<div class="quiet">night ${b.nightNo} of ${b.nights}</div>` : ''}</td>
         <td class="num">${b.unknown ? '—' : rs(b.nightPaise)}${b.unknown ? '' : html`<div class="small quiet">${rs(b.rentPaise)} whole stay</div>`}</td>
         <td><div class="rn-pay">${paidBy(b)}</div>${b.stayLeftPaise && !b.unknown ? html`<div class="small quiet">Whole stay: ${rs(b.stayLeftPaise)} still to take</div>` : ''}</td>
         <td class="num">${b.unknown ? '?' : b.leftPaise ? rs(b.leftPaise) : '—'}</td></tr>`)}
@@ -4624,7 +4628,7 @@ function roomNightPanel(n) {
         return html`<tr class="rn-sec"><td colspan="6"><b>${sec.name}</b> <span class="small quiet">· ${sec.kind === 'dorms' ? 'dorm beds' : 'private rooms'} · ${sec.units.filter(isSlept).length} of ${sec.units.length} slept in · ${rs(Math.round(secRent))}</span></td></tr>
           ${units.map((name) => { const x = unitBk[name]; if (!x) return html`<tr class="rn-empty"><td><b>${name}</b></td><td colspan="5" class="quiet">Empty</td></tr>`;
             const k = x.b.units.length;
-            return html`<tr><td><b>${name}</b></td><td>${x.b.guest}${k > 1 ? html`<div class="small quiet">with ${x.b.units.filter((u) => u.name !== name).map((u) => u.name).join(', ')}</div>` : ''}${x.u.slept ? '' : early(x.b)}</td><td>${x.b.via}</td>
+            return html`<tr><td><b>${name}</b></td><td>${x.b.guest}${pend(x.b)}${k > 1 ? html`<div class="small quiet">with ${x.b.units.filter((u) => u.name !== name).map((u) => u.name).join(', ')}</div>` : ''}${x.u.slept ? '' : early(x.b)}</td><td>${x.b.via}</td>
               <td class="num">${x.b.unknown ? '—' : rs(Math.round(x.b.nightPaise / k))}</td><td><div class="rn-pay row">${paidBy(x.b, k)}</div></td><td class="num">${x.b.unknown ? '?' : x.b.leftPaise ? rs(Math.round(x.b.leftPaise / k)) : '—'}</td></tr>`; })}`;
       })}</tbody></table></div>
     <p class="small quiet" style="margin:0">A booking with several rooms or beds is split equally between them.</p>`;
@@ -4634,6 +4638,7 @@ function roomNightPanel(n) {
     <div class="kpis">${kpi('Rent for the night', rs(total), `${bk.reduce((t, b) => t + slept(b), 0)} rooms and beds slept in · ${plural(bk.length, 'booking')}`)}
       ${parts.map(([k, v]) => kpi(RN_KIND[k][0], rs(v), `${pct(v)} · ${RN_KIND[k][1]}`, k === 'due' && v ? 'bad' : ''))}
       ${kpi('Rent not known', String(unknown.length), unknown.map((b) => b.units.map((u) => u.name).join(', ')).join('; ') || 'none', unknown.length ? 'warn' : '')}</div>
+    ${pendN('arrival') || pendN('extension') ? html`<div class="msg warn" style="display:block">Tonight includes <b>${pendN('arrival')} not checked in yet</b>${pendN('extension') ? html` and <b>${pendN('extension')} in extensions not joined yet</b>` : ''}, as Djubo has them. A no-show drops out when marked "Did not arrive".</div>` : ''}
     <div class="rn-bar" aria-hidden="true">${parts.map(([k, v]) => html`<span class="${k}" style="width:${total ? (v * 100) / total : 0}%"></span>`)}</div>
     <p class="small quiet" style="margin:0">Each booking's rent is split over its nights; the money that came first pays the first nights. Rent is with GST, as on the bill. "Prepaid to OTA" is money the guest paid the booking site: the site pays you later, less its commission. Deposits are not rent. Under ₹5 is rounding; a rent under ₹100 a night (like ₹1 in Djubo) is "not known".</p>
     <div class="segs"><button type="button" class="chip" aria-pressed="${(ui.rrView ?? 'book') === 'book'}" data-act="rrPick" data-k="rrView" data-v="book">By booking</button><button type="button" class="chip" aria-pressed="${ui.rrView === 'room'}" data-act="rrPick" data-k="rrView" data-v="room">By room</button></div>
@@ -7689,6 +7694,9 @@ function paintReports() {
 }
 
 // ----- 1. Rooms tonight
+/** Tonight counted by booking (1 Dec 2026): a booking not checked in yet, or an extension not joined yet. */
+const rpPend = (b) => (b.pending === 'arrival' ? html` <span class="rp-chip warn">not checked in yet${b.wasDue ? ` · was due ${rpDd(b.wasDue)}` : ''}</span>`
+  : b.pending === 'extension' ? html` <span class="rp-chip info">extension, not joined${b.nowIn ? ` · now in ${b.nowIn}` : ''}</span>` : '');
 const RP_RN = (today) => [
   { k: 'ota', col: 'pri', lbl: 'Prepaid to OTA', sub: 'payout due' },
   { k: 'advToday', col: 'tab', lbl: 'Booking team', sub: today ? 'taken today' : 'taken that day' },
@@ -7704,11 +7712,12 @@ function rpRooms(d, sv, today) {
   const K = RP_RN(today);
   if (sv.sub) {
     const kind = K.find((x) => x.k === sv.sub);
-    const xs = kind ? N.filter((b) => b[sv.sub] > 0) : sv.sub === 'unknown' ? N.filter((b) => b.unknown) : N.filter((b) => (sv.sub === 'rooms' ? !b.allBeds : b.allBeds));
+    const xs = kind ? N.filter((b) => b[sv.sub] > 0) : sv.sub === 'unknown' ? N.filter((b) => b.unknown) : sv.sub === 'pending' ? N.filter((b) => b.pending)
+      : N.filter((b) => (sv.sub === 'rooms' ? !b.allBeds : b.allBeds));
     const amt = (b) => (kind ? b[sv.sub] : b.night);
     const how = (b) => K.filter((x) => b[x.k] > 0).map((x) => html`<span class="rp-chip">${x.lbl}${/^(adv|desk)/.test(x.k) ? ` ${x.sub}` : ''} ${rr(b[x.k])}</span>`);
     return html`<div class="rp-card">${rpTot('Total', rpPl(xs.length, 'booking'), sv.sub === 'unknown' ? '—' : rr(rpSum(xs, amt)))}
-      ${[...xs].sort((a, z) => amt(z) - amt(a)).map((b) => rpLst(html`<b>${b.units}</b> · ${b.guest}<div class="rp-small">${b.via} · ${rpDd(b.checkIn)} → ${rpDd(rpAdd(b.lastNight, 1))}${b.nightNo ? ` · night ${b.nightNo} of ${b.nights}` : ' · left early, night paid'}</div>
+      ${[...xs].sort((a, z) => amt(z) - amt(a)).map((b) => rpLst(html`<b>${b.units}</b> · ${b.guest}${rpPend(b)}<div class="rp-small">${b.via} · ${rpDd(b.checkIn)} → ${rpDd(rpAdd(b.lastNight, 1))}${b.nightNo ? ` · night ${b.nightNo} of ${b.nights}` : ' · left early, night paid'}</div>
         ${!kind ? html`<div class="rp-chips">${b.unknown ? html`<span class="rp-chip">Rent not known</span>` : how(b)}</div>` : ''}`, '', sv.sub === 'unknown' ? '?' : rr(amt(b))))}</div>
       <p class="rp-small">Read only. Amounts are this night's rent, with GST.</p>`;
   }
@@ -7720,6 +7729,8 @@ function rpRooms(d, sv, today) {
   const rSold = rpSum(N.filter(room), (b) => b.roomsSlept), bSold = rpSum(N.filter((b) => b.allBeds), (b) => b.bedsSlept);
   return html`<div class="rp-card"><div class="rp-h">Night of ${rpDd(d.day)}: how rent is paid</div>
     ${rpTot('Rent for the night', `with GST · ${slept} rooms and beds · ${rpPl(N.length, 'booking')}`, rr(total))}
+    ${(() => { const nci = N.filter((b) => b.pending === 'arrival'), ext = N.filter((b) => b.pending === 'extension'); const u = (xs) => rpSum(xs, (b) => b.roomsSlept + b.bedsSlept);
+      return nci.length || ext.length ? html`<div class="rp-ud" data-act="rpSub" data-k="pending" role="button" tabindex="0"><div class="rp-small" style="color:var(--warn)">Includes ${u(nci)} not checked in yet${ext.length ? ` and ${u(ext)} in extensions not joined yet` : ''}. A no-show drops out when marked "Did not arrive". ›</div></div>` : ''; })()}
     ${rpMeter(parts, total)}
     ${parts.map((x) => rpRow({ k: x.k, col: x.col, lbl: x.lbl, sub: x.sub, amt: rr(x.v), pct: rpPct(x.v, total), cls: x.cls && x.v ? x.cls : '' }))}
     ${unknown.length ? rpRow({ k: 'unknown', col: 'warn', lbl: 'Rent not known', sub: `${rpPl(unknown.length, 'booking')} · ${unknown.map((b) => b.units).join(', ')}`, amt: '—', cls: 'warn' }) : ''}</div>
@@ -8010,7 +8021,7 @@ function rpBody(rep, d, sv, today) {
 }
 /** The title of a list opened from a report. */
 function rpSubTitle(rep, k, d, today) {
-  if (rep === 'rooms') { const x = RP_RN(today).find((y) => y.k === k); return x ? `${x.lbl}${/^(adv|desk)/.test(k) ? ` · ${x.sub}` : ''}` : k === 'unknown' ? 'Rent not known' : k === 'rooms' ? 'Rooms' : 'Dorm beds'; }
+  if (rep === 'rooms') { const x = RP_RN(today).find((y) => y.k === k); return x ? `${x.lbl}${/^(adv|desk)/.test(k) ? ` · ${x.sub}` : ''}` : k === 'unknown' ? 'Rent not known' : k === 'pending' ? 'Not checked in / extensions' : k === 'rooms' ? 'Rooms' : 'Dorm beds'; }
   if (rep === 'bookings') return RP_SRC[k]?.[0] ?? { tonight: 'For tonight', week: 'Next 7 days', later: 'Later', cancelled: 'Cancelled' }[k];
   if (rep === 'restaurant') return k === 'bills' ? 'Bills' : k === 'open' ? 'Open tables now' : k === 'items' ? 'All items' : k.startsWith('m:') ? RP_MODE[k.slice(2)]?.[0] ?? k.slice(2) : RP_SEC.find((s) => `s:${s[0]}` === k)?.[1];
   if (rep === 'money') return { rest: 'Restaurant', desk: 'Reception', team: 'Booking team', refund: 'Refunds', 'm:upi': 'UPI', 'm:cash': 'Cash', 'm:card': 'Card' }[k];
