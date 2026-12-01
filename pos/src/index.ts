@@ -1,5 +1,6 @@
 import { app, staffIcon, staffLabel } from './app';
 import { advancesAll } from './booking-advances';
+import { autoExtendAll } from './auto-extend';
 import { sendAll } from './sync';
 import { buildHistory, receiveMail } from './mail';
 import { autoCloseAll, sendMissedCloses } from './routes/shifts';
@@ -42,6 +43,8 @@ export default {
       .then(() => sendMissedCloses(env.DB)).catch((e) => console.error('missed closes', e))
       // Booking team advances (30 Nov 2026): new ones to Bookr, and receipts for those Bookr confirmed.
       .then(() => advancesAll(env)).catch((e) => console.error('advances', e)).then(() => sendAll(env))
+      // Extensions for rooms the guest already has join the stay by themselves (1 Dec 2026).
+      .then(() => autoExtendAll(env)).catch((e) => console.error('auto extend', e))
       // Each booking's mail history (26 Nov 2026): the mails kept before it began are added a batch at a time.
       .then(() => buildHistory(env)).catch((e) => console.error('mail history', e)));
   },

@@ -1460,6 +1460,7 @@ button.pf-row { cursor: pointer; }
 .rp-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .rp-chip { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--rule); color: var(--ink); }
 .rp-chip.warn { background: var(--warn-tint); color: var(--warn); }
+.rp-chip.info { background: var(--stay-tint); color: var(--stay); }
 .rp-inl { margin: -2px 0 6px 18px; padding-left: 10px; border-left: 2px solid var(--rule); }
 .rp-inl .rp-lst { padding: 6px 0; font-size: 13px; } .rp-inl .rp-lst:first-child { border-top: 0; }
 .rp-cat { background: var(--rule); margin: 8px -6px 0; padding: 6px; border-radius: 6px; border-top: 0; }

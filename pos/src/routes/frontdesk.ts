@@ -9,7 +9,7 @@ import { approval, isManager, requireAction, requireStaff } from '../auth';
 import { audit, bizOf, clock, dormBed, dormWhole, tableLayout, type Business } from '../util';
 import { phoneKey } from './settings';
 import { checkReceiptPayments, deskAdvance } from './settle';
-import { bookingTeam, bookingUnits, nightsNotCharged, roomTax } from '../rooms';
+import { bookingTeam, bookingUnits, continuesOf, nightsNotCharged, roomTax } from '../rooms';
 import { ADVANCES_FROM } from '../booking-advances';
 import { djuboPays, oldDeskPending } from '../djubo-desk';
 import { heldChanges } from './bookings';
@@ -366,7 +366,48 @@ export async function roomNight(db: DB, b: Business, day: string, t = now()) {
       lastNight: r.stayNights[r.stayNights.length - 1], units, nightPaise, rentPaise: rentAll, covered: unknown ? [] : covered,
       leftPaise: leftPaise < ROUNDING_PAISE ? 0 : leftPaise, stayLeftPaise: stayLeft < ROUNDING_PAISE ? 0 : stayLeft, unknown,
       leftEarly: !slept && r.outDay != null ? st.out : null,
+      pending: null as 'extension' | 'arrival' | null, extRef: null as string | null, nowIn: null as string | null, wasDue: null as string | null,
     });
+  }
+  // Tonight is counted by booking (owner, 1 Dec 2026): hardly anyone booked does not come, and guests extend with an advance
+  // in Djubo. So tonight also counts Djubo's bookings not checked in yet, and extensions not joined yet (in Djubo's rooms).
+  // A no-show marked "Did not arrive" drops out. Past nights stay as they were: who actually stayed.
+  if (day === today) {
+    const counted = new Set(bookings.flatMap((x) => x.units.filter((u) => u.slept).map((u) => u.name)));
+    const pend = await all<{ id: string; ext_ref: string; guest_name: string | null; phone: string | null; room_labels: string | null; room_type: string | null; rooms: number | null;
+      check_in: string; check_out: string; channel: string | null; source: string; amount_paise: number | null; paid_paise: number | null; desk_paid_paise: number; booked_at: string | null }>(db, `
+      SELECT id, ext_ref, guest_name, phone, room_labels, room_type, rooms, check_in, check_out, channel, source, amount_paise, paid_paise, coalesce(desk_paid_paise, 0) AS desk_paid_paise, booked_at
+      FROM bookings k WHERE business_id = ? AND source = 'djubo' AND status IN ('new', 'approved') AND stay_id IS NULL AND unplaced = 0 AND no_show_at IS NULL
+        AND check_in IS NOT NULL AND check_out IS NOT NULL AND check_in <= ? AND check_out > ? ORDER BY guest_name`, b.id, day, day);
+    const conts = await continuesOf(db, b.id, pend.map((k) => ({ id: k.id, phone: k.phone, guestName: k.guest_name, checkIn: k.check_in })));
+    for (const k of pend) {
+      const cont = conts.get(k.id) ?? null;
+      const names = (k.room_labels ?? '').split(',').map((x) => x.trim()).filter(Boolean).flatMap(unitsOf);
+      // Already counted tonight (a room the guest holds past today): not twice.
+      if (names.length && names.every((n) => counted.has(n))) continue;
+      const units = names.length ? names.filter((n) => !counted.has(n)).map((n) => ({ name: n, bed: !rooms.includes(n), slept: true }))
+        : Array.from({ length: Math.max(1, k.rooms ?? 1) }, () => ({ name: `${k.room_type ?? 'Room'} (no room no.)`, bed: false, slept: true }));
+      for (const u of units) counted.add(u.name);
+      const nightsN = Math.max(1, Math.round((Date.parse(k.check_out) - Date.parse(k.check_in)) / 86_400_000));
+      const per = (v: number) => Math.round(v / nightsN);
+      const nightPaise = per(Math.max(0, k.amount_paise ?? 0));
+      const paid = Math.min(Math.max(0, k.paid_paise ?? 0), Math.max(0, k.amount_paise ?? 0));
+      const via = viaName(k.channel, k.source);
+      const ota = /make\s*my\s*trip|\bmmt\b|goibibo|agoda|booking\.com|expedia/i.test(k.channel ?? '');
+      const covered: NightMoney[] = [];
+      const desk = Math.min(paid, k.desk_paid_paise);
+      if (paid - desk > 0) covered.push({ kind: ota ? 'ota' : 'adv', paise: per(paid - desk), label: ota ? `Paid to ${via}` : 'Advance in Djubo', at: null });
+      if (desk > 0) covered.push({ kind: 'desk', paise: per(desk), label: 'Paid at reception, in Djubo', at: t });
+      const left = Math.max(0, nightPaise - covered.reduce((x, m) => x + m.paise, 0));
+      bookings.push({
+        stayId: '', guest: k.guest_name ?? '', via, bookedAt: k.booked_at, checkIn: k.check_in, nightNo: Math.round((Date.parse(day) - Date.parse(k.check_in)) / 86_400_000) + 1,
+        nights: nightsN, lastNight: addDays(k.check_out, -1), units, nightPaise, rentPaise: per(Math.max(0, k.amount_paise ?? 0)) * nightsN, covered,
+        leftPaise: left < ROUNDING_PAISE ? 0 : left, stayLeftPaise: Math.max(0, (k.amount_paise ?? 0) - paid), unknown: nightPaise / units.length < RENT_FLOOR_PAISE,
+        leftEarly: null,
+        // What it is: an extension not joined yet (and the rooms the guest is in now), or a booking not checked in yet.
+        pending: cont ? 'extension' : 'arrival', extRef: k.ext_ref, nowIn: cont ? cont.map((x) => x.room).join(', ') : null, wasDue: k.check_in < day ? k.check_in : null,
+      });
+    }
   }
   bookings.sort((a, z) => a.units[0].name.localeCompare(z.units[0].name, 'en', { numeric: true }));
   return { day, today, layout, bookings };
@@ -601,6 +642,9 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
     nightsNotCharged: await nightsNotCharged(db, b.id),
     // A room booked twice in Djubo (1 Dec 2026).
     dupes: await doubleBookings(db, b, today),
+    // Stays extended by themselves from Djubo in the last day (1 Dec 2026): shown on the guest's tile.
+    autoExtended: (await all<{ id: string }>(db, `SELECT DISTINCT row_id AS id FROM audit_log WHERE business_id = ? AND action = 'stay.continue'
+      AND json_extract(after, '$.auto') = 1 AND created_at >= ?`, b.id, t - 86_400_000)).map((x) => x.id),
     stats: { arriving: arrivals.length + live.length, inHouse: stays.length, leaving: stays.filter((s) => s.plan && s.plan <= today).length, freeTonight: Math.max(0, rooms - busy), toCollectPaise: toCollect },
     alerts: { notInDjubo: alerts, formC: await formCPending(db, b.id, t), deskToTake: desk.filter((d) => d.status !== 'checked_in').length, unplaced: unplaced?.n ?? 0,
       djuboToMode: djOpen.length, djuboLowered: dj.lowered.length, rentTwice: rentTwice.filter((x) => x.handPaise > 0) },
