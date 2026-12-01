@@ -8067,7 +8067,8 @@ function paintProof() {
   const desk = sv.job === 'proof';
   const now = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
   const head = html`<header class="pf-top"><span class="t">${desk ? 'Payment proof · Reception' : `Booking advances · ${d?.name ?? staff?.who?.name ?? ''}`}</span>
-    <span class="s">${desk ? (d?.shiftDay ? `Shift of ${pfDay(d.shiftDay)} (till 8 am) · now ${now}` : `Now ${now}`) : pfDay(d?.shiftDay ?? '')}</span></header>`;
+    <span class="s">${desk ? (d?.shiftDay ? `Shift of ${pfDay(d.shiftDay)} (till 8 am) · now ${now}` : `Now ${now}`) : pfDay(d?.shiftDay ?? '')}</span>
+    ${sv.screen === 'list' ? html`<button type="button" class="pf-out" data-act="svOut">Sign out</button>` : ''}</header>`;
   if (!d) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${sv.err ?? 'Loading…'}</p></main>`); return; }
   if (!d.ready) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${d.message}</p></main>`); return; }
   root.innerHTML = asHtml(html`<main class="sv pf">${head}${desk ? proofDesk(sv, d) : proofAdvances(sv, d)}</main>`);
