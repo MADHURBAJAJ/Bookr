@@ -9,7 +9,8 @@ import { approval, isManager, requireAction, requireStaff } from '../auth';
 import { audit, bizOf, clock, dormBed, dormWhole, tableLayout, type Business } from '../util';
 import { phoneKey } from './settings';
 import { checkReceiptPayments, deskAdvance } from './settle';
-import { bookingUnits, nightsNotCharged, roomTax } from '../rooms';
+import { bookingTeam, bookingUnits, nightsNotCharged, roomTax } from '../rooms';
+import { ADVANCES_FROM } from '../booking-advances';
 import { djuboPays, oldDeskPending } from '../djubo-desk';
 import { heldChanges } from './bookings';
 import { missingBeds } from './settings';
@@ -207,7 +208,8 @@ const RENT_FLOOR_PAISE = 10_000;
 /** Gaps smaller than this (₹5) are rounding, not money owed (29 Nov 2026). */
 const ROUNDING_PAISE = 500;
 
-export interface NightMoney { kind: 'ota' | 'adv' | 'desk' | 'moved'; paise: number; label: string; at: number | null }
+/** `mode`: how desk money was paid (cash, upi, card), for the Staff app's Restaurant sales (1 Dec 2026). */
+export interface NightMoney { kind: 'ota' | 'adv' | 'desk' | 'moved'; paise: number; label: string; at: number | null; mode?: string | null }
 /**
  * The money on a stay's bill that can pay rent (29 Nov 2026), in the order it came: prepaid to the OTA and advances to the
  * booking team (before arrival), then money taken at the desk by time (receipts, advances at the hotel, and payments typed
@@ -215,12 +217,14 @@ export interface NightMoney { kind: 'ota' | 'adv' | 'desk' | 'moved'; paise: num
  * refund take their money back (a refund from the newest). Food and other charges are left to whatever is over once the
  * rent is paid.
  */
-async function stayMoney(db: DB, accountId: string): Promise<NightMoney[]> {
-  const rows = await all<{ kind: string; amount_paise: number; note: string | null; at: number; mode: string | null; receipt_no: string | null }>(db,
-    `SELECT e.kind, e.amount_paise, e.note, e.at, p.mode, st.receipt_no FROM debtor_entries e LEFT JOIN payments p ON p.id = e.payment_id
+export async function stayMoney(db: DB, accountId: string): Promise<NightMoney[]> {
+  const rows = await all<{ kind: string; amount_paise: number; note: string | null; at: number; mode: string | null; via: string | null; receipt_no: string | null;
+    source: string | null }>(db,
+    `SELECT e.kind, e.amount_paise, e.note, e.at, p.mode, p.via, st.receipt_no, st.source FROM debtor_entries e LEFT JOIN payments p ON p.id = e.payment_id
       LEFT JOIN settlements st ON st.id = p.settlement_id WHERE e.account_id = ? ORDER BY e.at, e.rowid`, accountId);
-  const ota = new Map<string, number>(); let adv = 0;
+  const ota = new Map<string, number>(); let adv = 0; let pending = 0;
   const desk: (NightMoney & { no: string | null; pre: boolean })[] = [];
+  const team: NightMoney[] = [];
   const moved: NightMoney[] = [];
   const takeBack = (paise: number, pick: (x: (typeof desk)[number]) => boolean) => {
     let left = paise;
@@ -232,9 +236,13 @@ async function stayMoney(db: DB, accountId: string): Promise<NightMoney[]> {
     if (e.kind === 'prepaid') {
       const o = /^paid to (.+)$/i.exec(note);
       if (o && e.amount_paise < 0) ota.set(o[1], (ota.get(o[1]) ?? 0) - e.amount_paise);
+      else if (note === PENDING_TEAM) pending -= e.amount_paise;
       else adv -= e.amount_paise;
+    } else if ((e.kind === 'receipt' || e.kind === 'advance') && e.source === 'djubo') {
+      // A booking team advance Bookr confirmed (from 1 Dec 2026): the booking team's money, dated by its receipt.
+      if (e.amount_paise < 0) team.push({ kind: 'adv', paise: -e.amount_paise, label: `Booking team · ${e.via === 'bank' ? 'bank transfer' : 'UPI'}${e.receipt_no ? ` · ${e.receipt_no}` : ''}`, at: e.at });
     } else if (e.kind === 'receipt' || e.kind === 'advance') {
-      if (e.amount_paise < 0) desk.push({ kind: 'desk', paise: -e.amount_paise, label: `Desk${e.mode ? ` · ${MODE_NAME[e.mode] ?? e.mode}` : ''}${e.receipt_no ? ` · ${e.receipt_no}` : ''}`, at: e.at, no: e.receipt_no, pre: false });
+      if (e.amount_paise < 0) desk.push({ kind: 'desk', paise: -e.amount_paise, label: `Desk${e.mode ? ` · ${MODE_NAME[e.mode] ?? e.mode}` : ''}${e.receipt_no ? ` · ${e.receipt_no}` : ''}`, at: e.at, mode: e.mode, no: e.receipt_no, pre: false });
       else { const left = e.receipt_no ? takeBack(e.amount_paise, (x) => x.no === e.receipt_no) : e.amount_paise; takeBack(left, () => true); }
     } else if (e.kind === 'refund' && e.amount_paise > 0) takeBack(e.amount_paise, () => true);
     else if (e.kind === 'room_rent' && isRentMoney(e)) {
@@ -246,10 +254,64 @@ async function stayMoney(db: DB, accountId: string): Promise<NightMoney[]> {
   }
   return [
     ...[...ota].filter(([, v]) => v > 0).map(([name, v]): NightMoney => ({ kind: 'ota', paise: v, label: `Prepaid to ${viaName(name, null)}`, at: null })),
-    ...(adv > 0 ? [{ kind: 'adv' as const, paise: adv, label: 'Advance before arrival (booking team)', at: null }] : []),
-    ...desk.filter((x) => x.paise > 0).map(({ kind, paise, label, at }) => ({ kind, paise, label, at })),
+    ...(await teamPieces(db, accountId, adv, pending)), ...team,
+    ...desk.filter((x) => x.paise > 0).map(({ kind, paise, label, at, mode }) => ({ kind, paise, label, at, ...(mode ? { mode } : {}) })),
     ...moved,
   ];
+}
+
+/** The room bill's line for booking team advances not yet confirmed (as in rooms.ts). */
+const PENDING_TEAM = 'Advance (booking team), pending confirmation';
+/** Pieces of money as dated as the records allow; what they do not explain is one piece with no date, so the total holds. */
+function fitPieces(pieces: { paise: number; at: number }[], total: number, label: string, rest: string): NightMoney[] {
+  if (total <= 0) return [];
+  const out: NightMoney[] = [];
+  let left = total;
+  for (const x of pieces) { if (left <= 0) break; const k = Math.min(x.paise, left); if (k > 0) { out.push({ kind: 'adv', paise: k, label, at: x.at }); left -= k; } }
+  if (left > 0) out.unshift({ kind: 'adv', paise: left, label: rest, at: null });
+  return out;
+}
+/**
+ * The booking team's money on a stay (owner, 1 Dec 2026), on its own "Booking team" line whenever it was taken, never as
+ * "paid at desk". Before 1 Dec it is Djubo's paid amount less what reception entered, dated by each Djubo mail in which the
+ * booking team raised it; from 1 Dec an advance waits for Bookr's confirmation (dated by its Djubo entry) and then is its
+ * receipt (dated by the receipt, added by the caller).
+ */
+async function teamPieces(db: DB, accountId: string, adv: number, pendingIn: number): Promise<NightMoney[]> {
+  let pending = pendingIn;
+  if (adv <= 0 && pending <= 0) return [];
+  const acc = await one<{ stay_id: string | null; business_id: string }>(db, 'SELECT stay_id, business_id FROM debtor_accounts WHERE id = ?', accountId);
+  if (!acc?.stay_id) return [...fitPieces([], adv, 'Booking team', 'Booking team'), ...fitPieces([], pending, 'Booking team · pending confirmation', 'Booking team · pending confirmation')];
+  const ids = (await all<{ id: string }>(db, `SELECT DISTINCT k.id FROM bookings k JOIN stays s ON s.id = k.stay_id WHERE coalesce(s.group_stay_id, s.id) = ?1
+      UNION SELECT m.id FROM bookings m WHERE m.match_id IN (SELECT k.id FROM bookings k JOIN stays s ON s.id = k.stay_id WHERE coalesce(s.group_stay_id, s.id) = ?1)`, acc.stay_id)).map((r) => r.id);
+  const teamNames = await bookingTeam(db, acc.business_id);
+  const pre: { paise: number; at: number }[] = [];
+  if (adv > 0 && ids.length && teamNames.length) {
+    const log = await all<{ booking_id: string; paid_paise: number; entered_by: string | null; received_at: number }>(db,
+      `SELECT booking_id, paid_paise, entered_by, received_at FROM booking_paid_log WHERE booking_id IN (SELECT value FROM json_each(?)) ORDER BY booking_id, received_at, mail_id`,
+      JSON.stringify(ids));
+    let prev = 0; let last = '';
+    for (const r of log) {
+      if (r.booking_id !== last) { prev = 0; last = r.booking_id; }
+      const d = r.paid_paise - prev; prev = r.paid_paise;
+      if (r.received_at >= ADVANCES_FROM || !teamNames.includes((r.entered_by ?? '').trim().toLowerCase())) continue;
+      if (d > 0) pre.push({ paise: d, at: r.received_at });
+      else if (d < 0) { let k = -d; for (let i = pre.length - 1; i >= 0 && k > 0; i--) { const t = Math.min(pre[i].paise, k); pre[i].paise -= t; k -= t; } }
+    }
+  }
+  // Confirmed after check-out: the pending line stays on the closed bill, but the money has its receipt now.
+  const late = pending > 0 && ids.length ? await all<{ amount: number; at: number; via: string | null; no: string | null }>(db, `SELECT a.amount_paise AS amount, st.at, st.receipt_no AS no,
+      (SELECT max(via) FROM payments p WHERE p.settlement_id = st.id) AS via FROM booking_advances a JOIN settlements st ON st.id = a.settlement_id
+    WHERE a.booking_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM debtor_entries e JOIN payments p ON p.id = e.payment_id WHERE p.settlement_id = st.id)
+    ORDER BY st.at`, JSON.stringify(ids)) : [];
+  const lateOut: NightMoney[] = [];
+  for (const x of late) { if (pending <= 0) break; const k = Math.min(x.amount, pending); pending -= k;
+    lateOut.push({ kind: 'adv', paise: k, label: `Booking team · ${x.via === 'bank' ? 'bank transfer' : 'UPI'}${x.no ? ` · ${x.no}` : ''}`, at: x.at }); }
+  const waiting = pending > 0 && ids.length ? (await all<{ amount_paise: number; entered_at: number }>(db,
+    `SELECT amount_paise, entered_at FROM booking_advances WHERE booking_id IN (SELECT value FROM json_each(?)) AND cancelled = 0 AND settlement_id IS NULL ORDER BY entered_at`,
+    JSON.stringify(ids))).map((r) => ({ paise: r.amount_paise, at: r.entered_at })) : [];
+  return [...fitPieces(pre.filter((x) => x.paise > 0), adv, 'Booking team · in Djubo', 'Booking team'),
+    ...lateOut, ...fitPieces(waiting, pending, 'Booking team · pending confirmation', 'Booking team · pending confirmation')];
 }
 
 /**

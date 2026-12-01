@@ -1012,7 +1012,7 @@ settingsRoutes.post(`${B}/stays`, requireAction('stays.edit'), async (c) => {
     if (bk?.check_in && bk.check_in < checkInDay) {
       daysLate = Math.round((Date.parse(checkInDay) - Date.parse(bk.check_in)) / 86_400_000);
       if (daysLate > 7) fail(409, 'This booking is more than 7 days old: it cannot be checked in late.');
-      if (daysLate > 2 && !isManager(c)) await approverOf(c, data.approverId, data.approverPin);
+      if (daysLate > 2) await approval(c, data, 'Checking in a booking more than 2 days late');
       checkInDay = bk.check_in;
     }
   }
@@ -1177,7 +1177,7 @@ async function invoiceOut(c: Context<AppEnv>, stayId: string) {
 export async function stayBill(c: Context<AppEnv>, id: string) {
   const db = c.env.DB;
   const s = await openStay(c, id);
-  const [lines, booking, invoice, group] = await Promise.all([
+  const [rawLines, booking, invoice, group] = await Promise.all([
     folioLines(db, s.account_id),
     one(db, `SELECT id, ext_ref AS extRef, source, guest_name AS guestName, channel, room_type AS roomType, room_labels AS roomLabels, rooms, guests, check_in AS checkIn, check_out AS checkOut,
         amount_paise AS amountPaise, paid_paise AS paidPaise, booked_at AS bookedAt, changed_at AS changedAt, meal_plan AS mealPlan, requests, ota_ref AS otaRef, pnr,
@@ -1186,13 +1186,19 @@ export async function stayBill(c: Context<AppEnv>, id: string) {
     invoiceOut(c, s.id),
     groupOf(db, s.id),
   ]);
+  // The booking team's advances waiting for Bookr (owner, 1 Dec 2026): one line, gone once confirmed (its receipt shows instead).
+  const PENDING = 'Advance (booking team), pending confirmation';
+  const pend = rawLines.filter((l) => l.kind === 'prepaid' && l.note === PENDING);
+  const pendSum = pend.reduce((t, l) => t + l.amountPaise, 0);
+  const lines = [...rawLines.filter((l) => !(l.kind === 'prepaid' && l.note === PENDING)), ...(pendSum ? [{ ...pend[0], amountPaise: pendSum }] : [])]
+    .sort((a, z) => a.at - z.at);
   const sum = (k: string[]) => lines.filter((l) => k.includes(l.kind)).reduce((t, l) => t + l.amountPaise, 0);
   const extra = await one<{ plan: string | null; foreign_info: string | null; form_c_at: number | null; company: string | null; gstin: string | null }>(db, `SELECT
       coalesce(s.check_out_plan, (SELECT max(k.check_out) FROM bookings k WHERE k.stay_id = s.id)) AS plan, s.foreign_info, s.form_c_at, r.company, r.gstin
     FROM stays s LEFT JOIN reservations r ON r.id = s.reservation_id WHERE s.id = ?`, s.id);
   return { stay: { id: s.id, room: s.room, guestName: s.guest_name, phone: s.phone, checkIn: s.check_in, checkedOutAt: s.checked_out_at, accountId: s.account_id,
       checkOutPlan: extra?.plan ?? null, foreign: !!extra?.foreign_info, formCAt: extra?.form_c_at ?? null, company: extra?.company ?? null, gstin: extra?.gstin ?? null, group },
-    booking, lines, invoice, balancePaise: lines.reduce((t, l) => t + l.amountPaise, 0),
+    booking, lines, invoice, balancePaise: lines.reduce((t, l) => t + l.amountPaise, 0), teamPendingPaise: -pendSum,
     // Money reception marked in Djubo for this stay, waiting for how it was paid (26 Nov 2026).
     djubo: (await djuboPays(db, c.get('businessId'), bizOf(c).shift_start_hour)).pays.filter((x) => x.stayId === s.id && !x.settlementId),
     // Djubo money covered by POS receipts on this bill (28 Nov 2026): shown with the bill's balance to take, not asked about.
@@ -1311,7 +1317,7 @@ settingsRoutes.post(`${B}/stays/:id/check-out`, requireAction('stays.edit'), asy
   let freeApprovedBy: string | null = null;
   if (!row.group_stay_id && !rentUnknown && rentOnBill <= 0) {
     const data0 = await c.req.raw.clone().json().catch(() => ({})) as Record<string, unknown>;
-    freeApprovedBy = isManager(c) ? c.get('staff').name : (await approverOf(c, data0.approverId, data0.approverPin)).name;
+    freeApprovedBy = (await approval(c, data0, 'Checking out with no room rent on the bill')).name;
   }
   // Who the invoice is made out to (25 Nov 2026): a company that pays or claims GST, typed at check-out or from the reservation.
   let data: Record<string, unknown> = {};

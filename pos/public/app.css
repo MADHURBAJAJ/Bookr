@@ -1264,6 +1264,10 @@ tr.clickrow:hover td { background: var(--soft); }
 
 /* The Staff app on a phone (28 Nov 2026): the start screen's job buttons, and the bar at the bottom (jobs, business). */
 .st-job { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 14px; background: var(--panel); border: 2px solid var(--line); border-radius: 14px; padding: 18px 16px; cursor: pointer; }
+.st-mode { display: grid; grid-template-columns: 1fr 1fr; background: var(--line); border-radius: 999px; padding: 3px; }
+.st-mode button { all: unset; text-align: center; padding: 9px 0; border-radius: 999px; font-weight: 700; color: var(--quiet); cursor: pointer; }
+.st-mode button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px var(--shadow); }
+.st-mode button:focus-visible { outline: 2px solid var(--focus); }
 .st-job:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
 .st-job b { display: block; font-size: 18px; } .st-job small { color: var(--quiet); font-size: 13px; }
 .st-ic { width: 46px; height: 46px; border-radius: 12px; background: var(--pri-tint); display: grid; place-items: center; font-size: 24px; flex: none; }
@@ -1398,3 +1402,54 @@ button.pf-row { cursor: pointer; }
 .pf-view-in img { max-width: 100%; height: auto; border-radius: 8px; }
 .pf-view-in iframe { width: 100%; height: 100%; min-height: 70vh; border: 0; background: #fff; border-radius: 8px; }
 .pf-view-x { justify-self: center; border: 0; border-radius: 12px; padding: 12px 28px; font: 700 15px inherit; background: #fff; color: #134e4a; cursor: pointer; }
+
+/* Reports in the Staff app (1 Dec 2026): read only; each line shows its amount and share in fixed columns, taps open lists. */
+.rpt .rp-top { display: flex; align-items: center; gap: 10px; justify-content: flex-start; }
+.rpt .rp-top > span { flex: 1; } .rpt .rp-top small { color: var(--top-quiet); font-weight: 500; font-size: 13px; }
+.rpt .rp-back { border: 0; font-size: 22px; line-height: 1; padding: 0 6px 2px 0; }
+.rp-h { font-size: 12px; font-weight: 700; color: var(--quiet); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }
+.rp-tile { justify-content: space-between; padding: 14px 16px; }
+.rp-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.rp-small { font-size: 12px; color: var(--quiet); }
+.rp-days { display: flex; gap: 6px; }
+.rp-days button, .rp-days label { flex: 1; font: inherit; font-weight: 600; padding: 9px 0; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); text-align: center; cursor: pointer; position: relative; }
+.rp-days .on { background: var(--pri); color: var(--on-pri); border-color: var(--pri); }
+.rp-days button:disabled { opacity: .55; cursor: default; }
+.rp-days label input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.rp-tot { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin: 2px 0 10px; }
+.rp-lbl { font-weight: 500; }
+.rp-big { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rp-vs { font-size: 12px; font-weight: 600; margin: -4px 0 6px; }
+.rp-meter { height: 8px; background: var(--rule); border-radius: 99px; overflow: hidden; display: flex; margin-bottom: 4px; }
+.rp-meter i { display: block; height: 100%; }
+.rp-pay { display: grid; grid-template-columns: 10px 1fr auto 46px 12px; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--rule); cursor: pointer; }
+.rp-pay.still { cursor: default; }
+.rp-pay > div { min-width: 0; }
+.rp-pay.bad .rp-lbl, .rp-pay.bad .rp-amt, .rp-pay.bad .rp-pct { color: var(--bad); }
+.rp-pay.warn .rp-lbl, .rp-pay.warn .rp-amt { color: var(--warn); }
+.rp-pay.bad { background: var(--bad-tint); margin: 0 -8px; padding-inline: 8px; border-radius: 8px; }
+.rp-pay:focus-visible, .rp-ud:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.rp-sw { width: 10px; height: 10px; border-radius: 3px; display: block; }
+.rp-amt { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.rp-pct { text-align: right; color: var(--quiet); font-size: 13px; font-variant-numeric: tabular-nums; }
+.rp-chev { color: var(--quiet); }
+.rp-kv { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
+.rp-kv > span { color: var(--quiet); } .rp-kv b { white-space: nowrap; }
+.rp-ud { display: grid; grid-template-columns: 1fr auto 70px; gap: 10px; padding: 7px 0; border-top: 1px solid var(--rule); align-items: baseline; font-variant-numeric: tabular-nums; cursor: pointer; }
+.rp-ud > * { min-width: 0; white-space: nowrap; } .rp-ud > :nth-child(2), .rp-ud > :nth-child(3) { text-align: right; }
+.rp-ud-h { border-top: 0; padding-top: 0; font-size: 12px; color: var(--quiet); cursor: default; }
+.rp-lst { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--rule); align-items: baseline; }
+.rp-min { min-width: 0; }
+.rp-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.rp-chip { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--rule); color: var(--ink); }
+.rp-chip.warn { background: var(--warn-tint); color: var(--warn); }
+.rp-inl { margin: -2px 0 6px 18px; padding-left: 10px; border-left: 2px solid var(--rule); }
+.rp-inl .rp-lst { padding: 6px 0; font-size: 13px; } .rp-inl .rp-lst:first-child { border-top: 0; }
+.rp-cat { background: var(--rule); margin: 8px -6px 0; padding: 6px; border-radius: 6px; border-top: 0; }
+.rp-sec { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.rp-oc { display: grid; grid-template-columns: 1fr 84px 84px; gap: 8px; align-items: center; padding: 7px 0; border-top: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
+.rp-oc-h { border-top: 0; padding-top: 0; font-size: 12px; color: var(--quiet); } .rp-oc-h span:not(:first-child) { text-align: right; }
+.rp-oc > * { min-width: 0; } .rp-oc b { white-space: nowrap; }
+.rp-oc-c { display: flex; justify-content: flex-end; gap: 6px; white-space: nowrap; } .rp-oc-n { font-weight: 600; }
+.rp-oc-p { color: var(--quiet); width: 32px; text-align: right; font-size: 12px; }
+.rp-more { margin-top: 8px; width: 100%; font: inherit; font-weight: 600; padding: 9px; border-radius: 10px; border: 1px solid var(--pri-line); background: var(--pri-tint); color: var(--pri); cursor: pointer; }

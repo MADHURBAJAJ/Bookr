@@ -5,7 +5,7 @@
 import { Hono, type Context } from 'hono';
 import { all, newId, now, one, stmt, type DB } from '../../../src/db';
 import { body, fail, isUuid, text } from '../../../src/http';
-import { requireAction, requireStaff } from '../auth';
+import { approval, requireAction, requireStaff } from '../auth';
 import { audit, bizOf, clock } from '../util';
 import { sendSoon } from '../sync';
 import type { AppEnv } from '../types';
@@ -91,6 +91,8 @@ receiptCancelRoutes.post(`${B}/receipts/:id/cancel`, requireAction('receipts.can
   const data = await body(c);
   const reason = typeof data.reason === 'string' && CANCEL_REASONS.includes(data.reason) ? data.reason : fail(400, 'Pick why the receipt is cancelled.');
   const note = text(data, 'note', 'Note', { optional: true, max: 200 }) ?? null;
+  // Cancelling needs the manager's or owner's own PIN (1 Dec 2026).
+  await approval(c, data, 'Cancelling a receipt');
   const staff = c.get('staff');
   const t = now();
   const { shiftDay } = clock(bizOf(c));

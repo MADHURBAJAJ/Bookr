@@ -47,7 +47,7 @@ tab age limit, menu and reason lists are settings per business.
 ## What it does
 
 - **Sign-in.** Owners and managers: email and password. Counter staff (cashier, captain): a 4–6 digit PIN, only on a counter
-  device an Owner set up; 5 wrong PINs lock PIN sign-in on that device for 15 minutes. Every business route checks the role
+  device an Owner set up; 5 wrong PINs lock PIN sign-in on that device for 5 minutes. Every business route checks the role
   in that business on every request (`src/permissions.ts`, `requireAction` in `src/auth.ts`).
 - **Orders and KOT.** Table, room or takeaway orders; one KOT per station (kitchen, bar). Taking away an item already sent to
   the kitchen needs a reason. An order can be kept as a tab across shifts.

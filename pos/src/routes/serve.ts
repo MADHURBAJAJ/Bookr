@@ -16,6 +16,7 @@ import { DUMMY_HASH, hashPassword, randomToken, sha256, verifyPassword } from '.
 import { body, fail, isUuid, text } from '../../../src/http';
 import { requireAction, requireStaff } from '../auth';
 import { isWaiting, kotTiles, lineOut, SERVER_UNDO_MS, timedLines } from '../serving';
+import { shiftDayAt } from '../billing';
 import { audit, bizOf, clock, event, loadBusiness } from '../util';
 import type { AppEnv } from '../types';
 
@@ -36,28 +37,36 @@ const connOf = (c: Context<AppEnv>, bid: string) => sha256(`serve-conn:${bid}:${
 const photoKey = (bid: string, batch: string) => `pos/${bid}/served/${batch}.jpg`;
 
 /** What a person on a phone may use (28 Nov 2026): tick boxes the Owner sets in Settings › Staff and PINs › People on phones. */
-// Payment proof for desk staff, Booking advances for the booking team (30 Nov 2026).
-export const ACCESS = ['serve', 'bar_count', 'kitchen_count', 'approve_counts', 'payment_proof', 'booking_advances'] as const;
+// Payment proof for desk staff, Booking advances for the booking team (30 Nov 2026). Reports: the owner's reports on the
+// phone, read only (1 Dec 2026).
+// Admin (1 Dec 2026): everything above, an Admin / Staff switch on the phone, and a sign-in that lasts 7 days and is not
+// ended by closing the day. The switch only changes what the phone shows; the server checks the ticks on every request.
+export const ACCESS = ['serve', 'bar_count', 'kitchen_count', 'approve_counts', 'payment_proof', 'booking_advances', 'reports', 'admin'] as const;
 export type Access = (typeof ACCESS)[number];
-export interface Server { id: string; name: string; businessId: string; businessName: string; shiftDay: string; access: Access[] }
+export interface Server { id: string; name: string; businessId: string; businessName: string; shiftDay: string; access: Access[]; admin: boolean }
+const ADMIN_SESSION_MS = 7 * 24 * 60 * MIN;
+const isAdmin = (v: string | null) => accessOf(v).includes('admin');
 const accessOf = (v: string | null): Access[] => { try { const a = JSON.parse(v ?? '[]'); return Array.isArray(a) ? ACCESS.filter((x) => a.includes(x)) : []; } catch { return []; } };
 
 /** The person signed in on this phone, still active, from a shift not yet closed; with `need`, only if ticked for it. */
 export async function currentServer(c: Context<AppEnv>, need?: Access): Promise<Server> {
   const token = getCookie(c, SERVE_COOKIE);
   if (!token) fail(401, 'Please sign in with your PIN.');
-  const row = await one<{ id: string; name: string; business_id: string; b_name: string; shift_day: string; access: string }>(c.env.DB, `
-    SELECT sv.id, sv.name, sv.business_id, b.name AS b_name, ss.shift_day, sv.access FROM serve_sessions ss
-    JOIN servers sv ON sv.id = ss.server_id JOIN businesses b ON b.id = sv.business_id
-    WHERE ss.id = ? AND ss.expires_at > ? AND sv.active = 1 AND b.status = 'active'
-      AND NOT EXISTS (SELECT 1 FROM shift_closes x WHERE x.business_id = b.id AND x.shift_day >= ss.shift_day)`, await sha256(token), now());
-  if (!row) {
+  const t = now();
+  const row = await one<{ id: string; name: string; business_id: string; b_name: string; shift_day: string; access: string; closed: number; ssh: number }>(c.env.DB, `
+    SELECT sv.id, sv.name, sv.business_id, b.name AS b_name, ss.shift_day, sv.access, b.shift_start_hour AS ssh,
+      EXISTS (SELECT 1 FROM shift_closes x WHERE x.business_id = b.id AND x.shift_day >= ss.shift_day) AS closed
+    FROM serve_sessions ss JOIN servers sv ON sv.id = ss.server_id JOIN businesses b ON b.id = sv.business_id
+    WHERE ss.id = ? AND ss.expires_at > ? AND sv.active = 1 AND b.status = 'active'`, await sha256(token), t);
+  // Closing the day ends a staff sign-in; an admin's lasts its 7 days.
+  const admin = !!row && isAdmin(row.access);
+  if (!row || (row.closed && !admin)) {
     deleteCookie(c, SERVE_COOKIE, { path: '/', secure: true });
     fail(401, 'Please sign in with your PIN.');
   }
-  const access = accessOf(row.access);
+  const access = admin ? [...ACCESS] : accessOf(row.access);
   if (need && !access.includes(need)) fail(403, need === 'serve' ? 'You are not set up for the Serve app. Ask the owner.' : 'You are not set up for this. Ask the owner.');
-  return { id: row.id, name: row.name, businessId: row.business_id, businessName: row.b_name, shiftDay: row.shift_day, access };
+  return { id: row.id, name: row.name, businessId: row.business_id, businessName: row.b_name, shiftDay: admin ? shiftDayAt(t, row.ssh) : row.shift_day, access, admin };
 }
 
 /** Wrong PINs from this connection in the last 5 minutes, and how many it may have. */
@@ -89,20 +98,21 @@ serveRoutes.post('/serve/signin', async (c) => {
   const tr = await tries(c.env.DB, bid, conn, t);
   if (tr.wrong >= tr.limit) fail(429, 'Too many wrong tries. Wait 5 minutes and try again, or ask a manager to unlock it (Counter › Serving).');
   // The mobile number says who it is (28 Nov 2026); the PIN proves it.
-  const sv = /^\d{6}$/.test(pin) && phone ? await one<{ id: string; pin_hash: string }>(c.env.DB,
-    'SELECT id, pin_hash FROM servers WHERE business_id = ? AND phone = ? AND active = 1', bid, phone) : null;
+  const sv = /^\d{6}$/.test(pin) && phone ? await one<{ id: string; pin_hash: string; access: string }>(c.env.DB,
+    'SELECT id, pin_hash, access FROM servers WHERE business_id = ? AND phone = ? AND active = 1', bid, phone) : null;
   const ok = await verifyPassword(pin, sv?.pin_hash ?? DUMMY_HASH);
   if (!sv || !ok) {
     await stmt(c.env.DB, 'INSERT INTO serve_signins (business_id, conn, ok, server_id, shift_day, at) VALUES (?, ?, 0, NULL, ?, ?)', bid, conn, day, t).run();
     fail(401, tr.wrong + 1 >= tr.limit ? 'Wrong mobile number or PIN. Too many wrong tries: wait 5 minutes and try again.' : 'Wrong mobile number or PIN.');
   }
   const token = randomToken();
+  const life = isAdmin(sv.access) ? ADMIN_SESSION_MS : SESSION_MS;
   await c.env.DB.batch([
-    stmt(c.env.DB, 'INSERT INTO serve_sessions (id, server_id, business_id, shift_day, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)', await sha256(token), sv.id, bid, day, t, t + SESSION_MS),
+    stmt(c.env.DB, 'INSERT INTO serve_sessions (id, server_id, business_id, shift_day, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)', await sha256(token), sv.id, bid, day, t, t + life),
     stmt(c.env.DB, 'INSERT INTO serve_signins (business_id, conn, ok, server_id, shift_day, at) VALUES (?, ?, 1, ?, ?, ?)', bid, conn, sv.id, day, t),
     stmt(c.env.DB, 'UPDATE servers SET last_seen_at = ? WHERE id = ?', t, sv.id),
   ]);
-  setCookie(c, SERVE_COOKIE, token, { httpOnly: true, secure: true, sameSite: 'Strict', path: '/', maxAge: SESSION_MS / 1000 });
+  setCookie(c, SERVE_COOKIE, token, { httpOnly: true, secure: true, sameSite: 'Strict', path: '/', maxAge: life / 1000 });
   return c.json({ ok: true });
 });
 
@@ -117,7 +127,7 @@ serveRoutes.post('/serve/signout', async (c) => {
 // right job (or a start screen when there are two or more). Nothing but the person's own name and ticks.
 serveRoutes.get('/serve/me', async (c) => {
   const s = await currentServer(c);
-  return c.json({ name: s.name, business: s.businessName, access: s.access });
+  return c.json({ name: s.name, business: s.businessName, access: s.access, admin: s.admin });
 });
 
 // The running KOTs, most late first, with the server's own taps they may still undo.
@@ -436,6 +446,8 @@ serveRoutes.put(`${B}/servers/:id`, requireAction('staff.manage'), async (c) => 
     ...(phoneChanged ? [stmt(c.env.DB, 'DELETE FROM serve_sessions WHERE server_id = ?', id)] : []),
     ...(active ? [] : [stmt(c.env.DB, 'DELETE FROM serve_sessions WHERE server_id = ?', id)]),
     ...(p ? [stmt(c.env.DB, 'DELETE FROM serve_sessions WHERE server_id = ?', id)] : []),
+    // Admin taken away: the 7-day sign-in ends at once.
+    ...(isAdmin(before.access) && !access.includes('admin') ? [stmt(c.env.DB, 'DELETE FROM serve_sessions WHERE server_id = ?', id)] : []),
     audit(c.env.DB, bid, c.get('staff').id, 'server.update', 'servers', id, before, { name, active, pinChanged: !!p, access }),
   ]);
   return c.json({ ok: true });
