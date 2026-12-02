@@ -1,7 +1,7 @@
 // The Cash book (owner, 2 Dec 2026): cash in and out that is not a bill, held deposits, total-only counts, and a manager
 // holding the drawer when no cashier does. Names and amounts are invented.
 import { afterAll, describe, expect, it } from 'vitest';
-import { billed, db, dispose, q, setupBusiness } from './helpers';
+import { billed, Client, db, dispose, q, setupBusiness } from './helpers';
 import { autoCloseAll } from '../src/routes/shifts';
 
 afterAll(dispose);
@@ -115,6 +115,30 @@ describe('cash book', () => {
     const open = (await q('SELECT opened_at, opening_paise FROM drawers WHERE business_id = ? AND closed_at IS NULL', s.businessId))[0];
     expect(open).toEqual({ opened_at: mid, opening_paise: a.totalPaise });
     expect((await counter.post(`${B}/drawer/count`, { counted: { loose: '0' } })).json).toMatchObject({ code: 'count_differs', expectedPaise: String(a.totalPaise + b.totalPaise) });
+  });
+
+  it('changes cashier when the holder has left: the person taking over types their PIN, a manager confirms unless they are one', async () => {
+    const s = await setupBusiness();
+    const { B, counter, owner, ok, mgr, managerId, businessId } = s;
+    const meeraId = (await ok(owner.post(`${B}/staff`, { name: 'Meera', role: 'cashier', pin: '1122' }))).id;
+    const a = (await billed(s, [['Masala Chai', 1]])).bill;
+    await ok(counter.post(`${B}/settlements`, { billIds: [a.id], payments: [{ mode: 'cash', amount: String(a.totalPaise / 100) }] }));
+    // Ravi has left; Meera, signed in, takes over: a manager confirms.
+    const meera = new Client();
+    meera.cookies = new Map(counter.cookies);
+    meera.cookies.delete('pos_session');
+    await ok(meera.post('/auth/pin', { staffId: meeraId, pin: '1122' }));
+    const body = { counted: { loose: String(a.totalPaise / 100) } };
+    expect((await meera.post(`${B}/drawer/takeover`, body)).json.code).toBe('approval');
+    // Naming someone else needs their PIN.
+    expect((await meera.post(`${B}/drawer/takeover`, { ...body, toId: managerId, toPin: '0000' })).status).toBe(403);
+    const r = await ok(meera.post(`${B}/drawer/takeover`, { ...body, ...mgr }));
+    expect(r).toMatchObject({ to: 'Meera', differencePaise: 0 });
+    expect((await q('SELECT held_by FROM drawers WHERE business_id = ? AND closed_at IS NULL', businessId))[0].held_by).toBe(meeraId);
+    // Meera has left too: the manager takes it with their own PIN, nobody else asked.
+    const m = await ok(owner.post(`${B}/drawer/takeover`, { toId: managerId, toPin: mgr.approverPin, counted: { loose: String(a.totalPaise / 100) } }));
+    expect(m.message).toMatch(/not present, confirmed by/);
+    expect((await q('SELECT held_by, approved_by FROM drawers WHERE business_id = ? ORDER BY opened_at DESC LIMIT 2', businessId)).map((x: any) => x.held_by)).toContain(managerId);
   });
 
   it('lets a manager hold the drawer when no cashier does', async () => {

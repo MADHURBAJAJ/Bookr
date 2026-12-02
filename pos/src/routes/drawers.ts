@@ -8,6 +8,7 @@ import { HTTPException } from 'hono/http-exception';
 import { all, isUniqueViolation, newId, now, one, stmt, type DB } from '../../../src/db';
 import { parsePaise } from '../../../src/money';
 import { body, fail, isUuid, text } from '../../../src/http';
+import { approvesOf, managerCovers } from '../approvals';
 import { approval, approverOf, currentDevice, endSession, isManager, requireAction, requireStaff, startSession } from '../auth';
 import { rs, shiftDayAt } from '../billing';
 import { audit, bizOf } from '../util';
@@ -203,7 +204,8 @@ drawerRoutes.post(`${B}/drawer/handover`, requireAction('shift.close'), async (c
     message: `Drawer handed from ${dr.holder} to ${to.name}.${signedIn ? ` ${to.name} is signed in on this counter.` : ''} ${diff === 0 ? 'It agrees.' : `It was ${diff < 0 ? 'short' : 'over'} by ${rs(Math.abs(diff))}.`}` });
 });
 
-// Take the drawer over when its holder has left: the signed-in cashier counts it and a manager confirms.
+// Take the drawer over when its holder has left: the person taking it counts it (their PIN if someone else is signed in)
+// and a manager confirms, unless the one taking it is a manager or owner (owner, 2 Dec 2026: one "Change cashier" button).
 drawerRoutes.post(`${B}/drawer/takeover`, requireAction('shift.close'), async (c) => {
   const db = c.env.DB;
   const bid = c.get('businessId');
@@ -211,23 +213,34 @@ drawerRoutes.post(`${B}/drawer/takeover`, requireAction('shift.close'), async (c
   const data = await body(c);
   const dr = await openDrawer(db, bid);
   if (!dr) fail(409, 'Nobody holds the cash drawer now: the next person to take cash starts it.');
-  if (dr.held_by === me.id) fail(400, 'You already hold the drawer.');
+  const toId = data.toId === undefined || data.toId === me.id ? me.id : typeof data.toId === 'string' && isUuid(data.toId) ? data.toId : fail(400, 'Choose who takes the drawer.');
+  if (dr.held_by === toId) fail(400, toId === me.id ? 'You already hold the drawer.' : `${dr.holder} already holds the drawer.`);
+  const to = toId === me.id ? { id: me.id, name: me.name } : await approverOf(c, toId, data.toPin, TILL);
   const { counted, countedPaise } = readCounted(data);
   const t = now();
   const cash = await cashBetween(db, bid, dr.opened_at, t);
   const expected = dr.opening_paise + cash.inPaise - cash.outPaise;
   const { diff, reason } = countResult(data, countedPaise, expected);
-  const approver = await approval(c, data, `Taking the drawer over from ${dr.holder}`, { key: 'drawer_takeover' });
+  // A manager or owner taking it confirms it themselves (signed in, or their PIN just typed), within the owner's ticks.
+  const role = (await one<{ role: string }>(db, 'SELECT role FROM staff WHERE id = ?', to.id))!.role;
+  const selfOk = role === 'owner' || (role === 'manager' && managerCovers(await approvesOf(db, to.id), [{ key: 'drawer_takeover' }], t, c.get('business').shift_start_hour).ok);
+  const approver = selfOk ? to : await approval(c, data, `Taking the drawer over from ${dr.holder}`, { key: 'drawer_takeover' });
   await db.batch([
     ...closeDrawerStmts(db, bid, dr, { kind: 'takeover', t, counted, countedPaise, expected, diff, reason: reason ? `${reason} (${dr.holder} not present)` : null,
-      by: me.id, byName: me.name, acceptedBy: me.id, approvedBy: approver.id }),
-    stmt(db, "INSERT INTO drawers (id, business_id, held_by, opened_at, opening_paise, opening_from) VALUES (?, ?, ?, ?, ?, 'handover')", newId(), bid, me.id, t, countedPaise),
-    handOrders(db, bid, dr.held_by, me.id, t),
-    audit(db, bid, me.id, 'drawer.takeover', 'drawers', dr.id, null, { from: dr.holder, countedPaise, expected, diff, approvedBy: approver.name }),
+      by: to.id, byName: to.name, acceptedBy: to.id, approvedBy: approver.id }),
+    stmt(db, "INSERT INTO drawers (id, business_id, held_by, opened_at, opening_paise, opening_from) VALUES (?, ?, ?, ?, ?, 'handover')", newId(), bid, to.id, t, countedPaise),
+    handOrders(db, bid, dr.held_by, to.id, t),
+    audit(db, bid, me.id, 'drawer.takeover', 'drawers', dr.id, null, { from: dr.holder, to: to.name, countedPaise, expected, diff, approvedBy: approver.name }),
   ]);
   sendSoon(c, bid);
-  return c.json({ ok: true, countedPaise, expectedPaise: expected, differencePaise: diff,
-    message: `You hold the drawer now (${dr.holder} not present, confirmed by ${approver.name}). ${diff === 0 ? 'It agrees.' : `It was ${diff < 0 ? 'short' : 'over'} by ${rs(Math.abs(diff))}.`}` });
+  // As at a handover: on a counter device, the person taking it is signed in.
+  let signedIn: string | null = null;
+  if (to.id !== me.id) {
+    const device = await currentDevice(c);
+    if (device && device.business_id === bid) { await endSession(c, db); await startSession(c, db, to.id, 'pin', device.id); signedIn = to.name; }
+  }
+  return c.json({ ok: true, to: to.name, signedIn, countedPaise, expectedPaise: expected, differencePaise: diff,
+    message: `${to.id === me.id ? 'You hold' : `${to.name} holds`} the drawer now (${dr.holder} not present, confirmed by ${approver.name}).${signedIn ? ` ${to.name} is signed in on this counter.` : ''} ${diff === 0 ? 'It agrees.' : `It was ${diff < 0 ? 'short' : 'over'} by ${rs(Math.abs(diff))}.`}` });
 });
 
 // Count the drawer without handing it over: after a day closed by itself at 8 am, or any time. The holder keeps it.

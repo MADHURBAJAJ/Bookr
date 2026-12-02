@@ -4603,8 +4603,9 @@ async function cashBookScreen(dayArg) {
   ui.cbF ??= null; ui.cbKind ??= null;
   // Arriving to hand over before signing out, or to take over from a cashier who signed out (2 Dec 2026).
   if (pendingCbForm && day === today && dz.drawer) {
-    const f = pendingCbForm === 'takeover' && dz.drawer.heldBy === me.staff.id ? 'handover' : pendingCbForm;
-    Object.assign(ui, { cbF: f, cbKind: null, cbCounted: '', cbReason: '', cbDiff: null, cbTo: '', cbFromPin: '', cbToPin: '' });
+    const f = pendingCbForm === 'takeover' ? 'handover' : pendingCbForm;
+    const left = pendingCbForm === 'takeover' && dz.drawer.heldBy !== me.staff.id;
+    Object.assign(ui, { cbF: f, cbKind: null, cbCounted: '', cbReason: '', cbDiff: null, cbTo: left ? me.staff.id : '', cbFromPin: '', cbToPin: '', cbHere: left ? 'no' : null });
   }
   pendingCbForm = null;
   rerender = () => paint(shell('#/cashbook', cashBookView()));
@@ -4639,19 +4640,23 @@ function cashBookView() {
         ${ui.cbKind === 'staff_advance' ? html`<label class="f">Which staff<input class="in" data-model="cbPerson" value="${ui.cbPerson ?? ''}"></label>` : ''}
         <label class="f">${ui.cbKind === 'expense' ? 'What for' : 'Note (optional)'}<input class="in" data-model="cbNote" value="${ui.cbNote ?? ''}"></label></div>
         <div class="row"><button class="btn pri" type="submit" data-act="cbSave" data-dir="out" data-submit>Save</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div>` : ''}</form>`;
+    // One "Change cashier" (owner, 2 Dec 2026): the person taking over types their PIN; if the holder is here they confirm the
+    // count with theirs, if they left a manager confirms (not needed when a manager or owner takes it).
     if (f === 'handover') {
       const staff = (ui.cbDz?.staff ?? []).filter((x) => x.id !== dz?.heldBy);
       const to = staff.find((x) => x.id === ui.cbTo);
-      return html`<form class="panel cbform"><h3>Hand over (change cashier)</h3>
+      const toBoss = to && (to.role === 'owner' || to.role === 'manager');
+      return html`<form class="panel cbform"><h3>Change cashier</h3>
         <label class="f">Taking over<select class="in" data-model="cbTo"><option value="">Choose</option>${staff.map((x) => html`<option value="${x.id}" ${ui.cbTo === x.id ? 'selected' : ''}>${x.name}${x.id === me.staff.id ? ' (you)' : ''}</option>`)}</select></label>
+        ${ui.cbTo && ui.cbTo !== me.staff.id ? html`<label class="f">${to?.name ?? 'Their'} PIN<input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="cbToPin"></label>` : ''}
         ${countBox}
-        ${!mine ? html`<label class="f">${dz?.holder}'s PIN (handing over)<input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="cbFromPin"></label>` : ''}
-        ${ui.cbTo && ui.cbTo !== me.staff.id ? html`<label class="f">${to?.name ?? 'Their'} PIN (accepting)<input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="cbToPin"></label>` : ''}
-        <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="handover" data-submit>Count and hand over</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
+        ${!mine ? html`<div class="f"><span>Is ${dz?.holder} here?</span><div class="chips">
+            <button type="button" class="chip" aria-pressed="${ui.cbHere === 'yes'}" data-act="pick" data-k="cbHere" data-id="yes">Yes</button>
+            <button type="button" class="chip" aria-pressed="${ui.cbHere === 'no'}" data-act="pick" data-k="cbHere" data-id="no">No, ${dz?.holder} left</button></div></div>
+          ${ui.cbHere === 'yes' ? html`<label class="f">${dz?.holder}'s PIN<input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="cbFromPin"></label>` : ''}
+          ${ui.cbHere === 'no' ? html`<p class="small quiet">${toBoss || (!ui.cbTo && ['owner', 'manager'].includes(me.staff.role)) ? `${to?.name ?? 'You'} confirm${to ? 's' : ''} it as a manager.` : 'A manager confirms with their PIN when you save.'} Any difference stays with ${dz?.holder}.</p>` : ''}` : ''}
+        <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="handover" data-submit>Change cashier</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
     }
-    if (f === 'takeover') return html`<form class="panel cbform"><h3>Take over from ${dz?.holder} (not here)</h3>${countBox}
-      <p class="small quiet">A manager confirms with their PIN (a manager taking over uses their own). Any difference stays with ${dz?.holder}.</p>
-      <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="takeover" data-submit>Count and take over</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
     // A day closed by itself and was not counted (2 Dec 2026): ask whether this is the cash at that close or the cash now.
     const ask = ui.cbAsk ?? (cb.uncounted && (!dz || cb.uncounted.closed_at > dz.since) ? { day: cb.uncounted.shift_day, closedAt: cb.uncounted.closed_at } : null);
     const which = ask ? html`<div class="f"><span>Which cash is this?</span><div class="small quiet">${dayName(ask.day)} closed by itself at ${time(ask.closedAt)}.</div>
@@ -4681,7 +4686,7 @@ function cashBookView() {
     ${day === today ? html`<div class="cbdrawer"><div><span class="small quiet">Cash drawer</span><strong>${dz ? `Held by ${dz.holder} · since ${dateTime(dz.since)}` : 'Nobody holds it: the next cash taken starts it'}</strong>
         ${dz ? html`<span class="small quiet">started with ${rs(dz.openingPaise)} (${dz.openingFrom === 'float' ? 'the float' : 'handed over or counted'})</span>` : ''}</div>
       <div class="row"><button class="btn" type="button" data-act="cbForm" data-f="in">+ Cash in</button><button class="btn" type="button" data-act="cbForm" data-f="out">− Cash out</button>
-        ${dz ? html`${mine ? '' : html`<button class="btn" type="button" data-act="cbForm" data-f="takeover">Take over</button>`}<button class="btn" type="button" data-act="cbForm" data-f="handover">Hand over</button>
+        ${dz ? html`<button class="btn" type="button" data-act="cbForm" data-f="handover">Change cashier</button>
           <button class="btn" type="button" data-act="cbForm" data-f="count">Count</button>` : ''}
         ${cb.counting && !cb.closed ? html`<button class="btn pri" type="button" data-act="cbForm" data-f="close">Count and close the day</button>` : ''}</div></div>` : ''}
     ${form()}
@@ -4713,7 +4718,7 @@ function cashBookView() {
 }
 actions.cbDayPick = (d, el) => { const v = el?.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) go(`#/cashbook/${v}`); };
 actions.cbForm = (d) => {
-  Object.assign(ui, { cbF: d.f || null, cbKind: null, cbHead: null, cbAmt: '', cbPerson: '', cbNote: '', cbCounted: '', cbReason: '', cbDiff: null, cbTo: '', cbFromPin: '', cbToPin: '', cbCountFor: d.for || null, cbWhich: null, cbAsk: null });
+  Object.assign(ui, { cbF: d.f || null, cbKind: null, cbHead: null, cbAmt: '', cbPerson: '', cbNote: '', cbCounted: '', cbReason: '', cbDiff: null, cbTo: '', cbFromPin: '', cbToPin: '', cbCountFor: d.for || null, cbWhich: null, cbAsk: null, cbHere: null });
   ui.error = null; rerender();
 };
 actions.cbSave = async (d) => {
@@ -4736,7 +4741,9 @@ const cbTry = async (fn) => {
   }
 };
 actions.cbDrawer = async (d) => {
-  const path = d.f === 'takeover' ? 'takeover' : d.f === 'count' ? 'count' : 'handover';
+  const away = d.f === 'handover' && ui.cbDz?.drawer?.heldBy !== me.staff.id;
+  if (away && !ui.cbHere) { ui.error = `Say whether ${ui.cbDz.drawer.holder} is here.`; rerender(); return; }
+  const path = d.f === 'takeover' || (away && ui.cbHere === 'no') ? 'takeover' : d.f === 'count' ? 'count' : 'handover';
   const r = await cbTry(() => api('POST', `${B()}/drawer/${path}`, { counted: cbCount(), reason: ui.cbReason, toId: ui.cbTo, fromPin: ui.cbFromPin, toPin: ui.cbToPin, which: ui.cbWhich || undefined }));
   if (!r) return;
   flash = { kind: r.differencePaise ? 'warn' : 'ok', text: r.message }; ui.cbF = null; me = await api('GET', '/me'); route();
