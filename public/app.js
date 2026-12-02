@@ -13641,6 +13641,59 @@ async function daysView(biz, day) {
         <a class="note" style="margin-left:auto" href="#/b/${biz.id}/days">Close ✕</a></div>` : ''}
     </section>`;
   })() : '';
+  // Day check, the new way (approved 2 Dec 2026): UPI found in the bank by UTR or amount and time, card in the card
+  // report, cash in the POS Day close. Read only: the buttons open the screens that deal with each.
+  const checkCards = d?.check ? (() => {
+    const k = d.check;
+    const hm = (t) => (t ? new Date(t + 19800000).toISOString().slice(11, 16) : '');
+    const yes = html`<span style="color:var(--ok, #15803d)">✓</span>`;
+    const no = html`<span style="color:#B91C1C">✗</span>`;
+    const chip = (n, cls, word) => html`<span class="chip ${cls}">${word ?? n}</span>`;
+    const head = (icon, label, right, c) => html`<div class="dy-head" style="display:flex;gap:8px;align-items:center"><strong>${icon} ${label}</strong>${c ?? ''}<span class="amount" style="margin-left:auto">${right}</span></div>`;
+    const proofHref = `#/b/${biz.id}/proof`;
+    const sub = (title, chipCls, chipWord, figures, btn) => html`<div style="border-top:1px solid var(--line-soft, #e5e7eb);padding-top:8px;display:grid;gap:4px">
+      <div style="display:flex;gap:8px;align-items:center"><span class="mono" style="font-family:ui-monospace,monospace">${title}</span><span class="chip ${chipCls}">${chipWord}</span></div>
+      <div class="note">${figures}</div>${btn ? html`<div style="display:flex;gap:8px"><a class="btn plain" style="min-height:32px" href="${btn[1]}">${btn[0]}</a></div>` : ''}</div>`;
+    const UPI_WORD = { notInBank: ['bad', 'Not in bank'], differs: ['wait', 'Amount differs'], noShot: ['wait', 'No screenshot'], reading: ['mute', 'Being read'], waiting: ['mute', 'Bank not synced yet'] };
+    const upiItem = (i) => {
+      const [cls, word] = UPI_WORD[i.state];
+      const what = `${i.what.join(', ') || 'payment'}${i.n ? ` · screenshot ${i.n}` : ''}`;
+      const figs = i.state === 'noShot' ? html`POS ₹${rs(i.bankPaise)} · ${hm(i.at)} · screenshot ${no}`
+        : i.state === 'differs' ? html`screenshot ₹${rs(i.shotPaise)} · ${i.utr ? html`UTR ${i.utr} found ${yes}` : html`same time ${yes}`} · bank ₹${rs(i.bankPaise)} ${no}`
+        : html`screenshot ₹${i.shotPaise == null ? '?' : rs(i.shotPaise)} ${i.shotPaise == null ? no : yes} · ${i.utr ? `UTR ${i.utr} · ` : 'no UTR · '}bank ${i.state === 'notInBank' ? no : '…'} · ${hm(i.at)}`;
+      return sub(what, cls, word, figs, i.state === 'notInBank' || i.state === 'differs' || i.state === 'noShot' ? ['Ask staff', proofHref] : null);
+    };
+    const upiOpen = k.upi.items.filter((i) => i.state !== 'reading' && i.state !== 'waiting');
+    const upiWait = k.upi.items.filter((i) => i.state === 'reading' || i.state === 'waiting');
+    const modeWords = { upi: 'UPI', card: 'card', cash: 'cash', bank: 'bank', room: 'room', credit: 'credit', comp: 'comp', advance: 'advance' };
+    const salesLine = Object.entries(k.sales.byMode).sort((a, b) => b[1] - a[1]).map(([m, p]) => `${modeWords[m] ?? m} ₹${rs(p)}`).join(' + ');
+    const cashWord = { done: ['ok', 'Done'], notClosed: ['wait', 'Day not closed'], notCounted: ['wait', 'Not counted'], short: ['bad', `Short ₹${rs(Math.abs(k.cash.diffPaise ?? 0))}`], extra: ['wait', `Extra ₹${rs(Math.abs(k.cash.diffPaise ?? 0))}`], none: ['mute', 'No cash'] }[k.cash.state];
+    const cardWord = { done: ['ok', 'Done'], noReport: ['mute', 'No card report yet'], sort: ['wait', `${k.card.missing.length} to sort`], none: ['mute', 'No card'] }[k.card.state];
+    const upiChip = upiOpen.length ? chip(0, 'wait', `${upiOpen.length} to sort`) : upiWait.length ? chip(0, 'mute', `${upiWait.length} waiting`) : chip(0, 'ok', 'Done');
+    const leftParts = [upiOpen.length ? `UPI ${upiOpen.length}` : null, k.bankNoBill.length ? `bank ${k.bankNoBill.length}` : null,
+      k.card.state === 'sort' ? `card ${k.card.missing.length}` : k.card.state === 'none' ? null : k.card.state === 'done' ? 'card ✓' : 'card …',
+      k.cash.state === 'done' ? 'cash ✓' : k.cash.state === 'none' ? null : 'cash 1'].filter(Boolean);
+    return html`<section class="card dy-tile" style="gap:6px">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><h2 style="margin:0">${dayLabel(d.day)} · day check</h2>
+          ${k.status === 'done' ? chip(0, 'ok', 'All agree ✓') : k.status === 'waiting' ? chip(0, 'mute', 'Waiting for the bank') : chip(0, 'wait', `${k.left} to sort`)}
+          <span class="tiny note" style="margin-left:auto">bank up to ${k.upi.bankUpTo ? `${short(new Date(k.upi.bankUpTo + 19800000).toISOString().slice(0, 10))} ${hm(k.upi.bankUpTo)}` : '–'}</span></div></section>
+      <section class="card dy-tile">${head('🧾', 'Sales', `${nOf(k.sales.bills, 'bill')} · ₹${rs(k.sales.billsPaise)}`)}
+        <div class="note">${salesLine || 'no bills'}${k.sales.receiptsPaise || k.sales.advancesPaise ? ` · receipts ₹${rs(k.sales.receiptsPaise + k.sales.advancesPaise)}` : ''}</div></section>
+      <section class="card dy-tile" style="gap:6px">${head('▦', 'UPI', `${k.upi.n} · ₹${rs(k.upi.paise)}`, upiChip)}
+        <div class="note">${k.upi.found} found in the bank ${yes} · ₹${rs(k.upi.foundPaise)}</div>
+        ${upiOpen.map(upiItem)}
+        ${upiWait.length ? html`<details class="cmp-fold"><summary class="note">${upiWait.length} waiting for the bank or being read</summary>${upiWait.map(upiItem)}</details>` : ''}</section>
+      ${k.bankNoBill.length ? html`<section class="card dy-tile" style="gap:6px">${head('🏦', 'Bank credits with no bill', '', chip(0, 'wait', String(k.bankNoBill.length)))}
+        ${k.bankNoBill.map((b) => sub(b.description.split('/').slice(0, 2).join('/'), 'wait', 'No bill', html`bank ₹${rs(b.amountPaise)} · ${hm(b.at)} · screenshot ${no}`, ['Find bill', `#/b/${biz.id}/bank?tab=in&${range([d.day])}`]))}</section>` : ''}
+      ${k.card.state !== 'none' ? html`<section class="card dy-tile" style="gap:6px">${head('💳', 'Card', `${nOf(k.card.n, 'swipe')} · ₹${rs(k.card.paise)}`, chip(0, cardWord[0], cardWord[1]))}
+        <div class="note">${k.card.state === 'noReport' ? html`card report ${no} not in Bookr yet` : html`card report ${k.card.found}/${k.card.n} ${k.card.missing.length ? no : yes}`}${k.card.payouts.length ? ` · payout ${k.card.payouts.map((x) => `${short(new Date(x.at + 19800000).toISOString().slice(0, 10))} ₹${rs(x.amountPaise)}`).join(', ')}` : ''}</div>
+        ${k.card.missing.map((m) => sub(m.what, 'wait', 'Not in report', html`POS ₹${rs(m.amountPaise)}${m.approval ? ` · approval ${m.approval}` : ''}${m.last4 ? ` · card ${m.last4}` : ''} · report ${no}`, ['Card settlements', `#/b/${biz.id}/cards`]))}</section>` : ''}
+      ${k.cash.state !== 'none' ? html`<section class="card dy-tile">${head('💵', 'Cash', `₹${rs(k.cash.paise)}`, chip(0, cashWord[0], cashWord[1]))}
+        <div class="note">POS ₹${rs(k.cash.expectedPaise ?? k.cash.paise)} · ${k.cash.state === 'notClosed' ? html`Day close ${no}` : k.cash.state === 'notCounted' ? html`Day close without a count ${no}`
+          : html`Day close counted ₹${rs(k.cash.countedPaise ?? 0)} ${k.cash.state === 'done' ? yes : no}${k.cash.reason ? ` · ${k.cash.reason}` : ''}`}</div></section>` : ''}
+      <section class="card dy-tile">${head('✓', 'Close day', '', k.status === 'done' ? chip(0, 'ok', 'All agree') : k.left ? chip(0, 'wait', `${k.left} left`) : chip(0, 'mute', 'waiting'))}
+        <div class="note">${leftParts.join(' · ')}${k.status === 'done' ? ' · closes by itself, no lock' : ''}</div></section>`;
+  })() : '';
   const groupTile = (g) => {
     const [label, href] = act(g.cause, g.days);
     return html`<section class="card dy-tile"><div class="dy-head"><strong>${g.label}</strong><span class="amount">${g.n} · ₹ ${rs(g.paise)}</span></div>
@@ -13657,7 +13710,8 @@ async function daysView(biz, day) {
       <div class="note">${p.closed === p.days.length ? 'Every day\'s money is finished' : `${nOf(p.left.credits, 'credit')} and ${nOf(p.left.bills, 'bill')} left · oldest ${short(p.oldestOpen)}`}</div></div></section>
     <section class="card" style="gap:8px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><h2>Days</h2><span class="note">Press a day to see it add up</span></div>
       <div class="td-strip">${strip}</div><div class="note" style="display:flex;gap:14px;flex-wrap:wrap">${legend}</div></section>
-    ${dayCard}
+    ${checkCards}
+    ${checkCards ? html`<details class="cmp-fold"><summary class="note">Bank money in, line by line (the old way)</summary>${dayCard}</details>` : dayCard}
     ${p.groups.length || p.billGroups.length ? html`<h2 style="margin:8px 0 0">What is left · biggest first</h2>${p.groups.map(groupTile)}${p.billGroups.map(billTile)}` : ''}`));
   wireShell();
   if (day) document.querySelector('.dy-on')?.scrollIntoView({ block: 'nearest' });

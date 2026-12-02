@@ -13,6 +13,7 @@ import { cashCheck } from '../cash';
 import { cardReportsStatus } from '../cardDrive';
 import { daysWithoutReport } from '../reportDays';
 import { daysPicture } from '../days';
+import { dayCheck } from '../dayCheck';
 
 export const homeRoutes = new Hono<AppEnv>();
 const isDay = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
@@ -214,5 +215,6 @@ homeRoutes.get('/businesses/:businessId/days/:day', requireRole('bank.link'), as
   const day = c.req.param('day');
   if (!isDay(day)) return c.json({ error: 'A day is YYYY-MM-DD.' }, 400);
   const p = await daysPicture(c.env.DB, c.get('businessId'), istDay(Date.now()));
-  return c.json({ ...p.detail(day), start: p.start, lastDay: p.lastDay });
+  // The new way (2 Dec 2026): POS days also carry their day check (UPI by UTR, card report, cash count).
+  return c.json({ ...p.detail(day), start: p.start, lastDay: p.lastDay, check: await dayCheck(c.env.DB, c.get('businessId'), day) });
 });
