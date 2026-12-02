@@ -13654,6 +13654,7 @@ async function daysView(biz, day) {
     const sub = (title, chipCls, chipWord, figures, btn) => html`<div style="border-top:1px solid var(--line-soft, #e5e7eb);padding-top:8px;display:grid;gap:4px">
       <div style="display:flex;gap:8px;align-items:center"><span class="mono" style="font-family:ui-monospace,monospace">${title}</span><span class="chip ${chipCls}">${chipWord}</span></div>
       <div class="note">${figures}</div>${btn ? html`<div style="display:flex;gap:8px"><a class="btn plain" style="min-height:32px" href="${btn[1]}">${btn[0]}</a></div>` : ''}</div>`;
+    const CASH_KIND = { money_added: 'Money added', other_income: 'Other income', staff_back: 'Staff paid back', deposit: 'Guest deposit', expense: 'Expense', staff_advance: 'Staff advance', deposit_back: 'Deposit returned', deposit_used: 'Deposit used' };
     const UPI_WORD = { notInBank: ['bad', 'Not in bank'], differs: ['wait', 'Amount differs'], noShot: ['wait', 'No screenshot'], reading: ['mute', 'Being read'], waiting: ['mute', 'Bank not synced yet'] };
     const upiItem = (i) => {
       const [cls, word] = UPI_WORD[i.state];
@@ -13690,7 +13691,11 @@ async function daysView(biz, day) {
         ${k.card.missing.map((m) => sub(m.what, 'wait', 'Not in report', html`POS ₹${rs(m.amountPaise)}${m.approval ? ` · approval ${m.approval}` : ''}${m.last4 ? ` · card ${m.last4}` : ''} · report ${no}`, ['Card settlements', `#/b/${biz.id}/cards`]))}</section>` : ''}
       ${k.cash.state !== 'none' ? html`<section class="card dy-tile">${head('💵', 'Cash', `₹${rs(k.cash.paise)}`, chip(0, cashWord[0], cashWord[1]))}
         <div class="note">POS ₹${rs(k.cash.expectedPaise ?? k.cash.paise)} · ${k.cash.state === 'notClosed' ? html`Day close ${no}` : k.cash.state === 'notCounted' ? html`Day close without a count ${no}`
-          : html`Day close counted ₹${rs(k.cash.countedPaise ?? 0)} ${k.cash.state === 'done' ? yes : no}${k.cash.reason ? ` · ${k.cash.reason}` : ''}`}</div></section>` : ''}
+          : html`Day close counted ₹${rs(k.cash.countedPaise ?? 0)} ${k.cash.state === 'done' ? yes : no}${k.cash.reason ? ` · ${k.cash.reason}` : ''}`}</div>
+        ${k.cash.book?.n ? html`<div class="note">sales ₹${rs(k.cash.paise)} + cash book in ₹${rs(k.cash.book.inPaise)} − out ₹${rs(k.cash.book.outPaise)} = should hold ₹${rs(k.cash.shouldHoldPaise)}</div>
+          <details class="cmp-fold"><summary class="note">${nOf(k.cash.book.n, 'cash book entry')}${k.cash.book.byKind.other_income ? ` · other income ₹${rs(k.cash.book.byKind.other_income)}` : ''}${k.cash.book.byKind.expense ? ` · expenses ₹${rs(k.cash.book.byKind.expense)}` : ''}</summary>
+            ${k.cash.book.entries.map((e) => html`<div class="dy-line"><span class="tiny note" style="width:46px">${hm(e.at)}</span><span style="flex:1;min-width:0;overflow-wrap:anywhere">${CASH_KIND[e.kind] ?? e.kind}${e.what ? html` <span class="tiny note">· ${e.what}</span>` : ''}</span>
+              <span class="amount">${e.dir === 'in' ? '+' : e.dir === 'out' ? '−' : ''}₹ ${money(e.amountPaise)}</span></div>`)}</details>` : ''}</section>` : ''}
       <section class="card dy-tile">${head('✓', 'Close day', '', k.status === 'done' ? chip(0, 'ok', 'All agree') : k.left ? chip(0, 'wait', `${k.left} left`) : chip(0, 'mute', 'waiting'))}
         <div class="note">${leftParts.join(' · ')}${k.status === 'done' ? ' · closes by itself, no lock' : ''}</div></section>`;
   })() : '';

@@ -249,6 +249,41 @@ async function fileAdvance(db: DB, bid: string, id: string, body: Obj | null, t:
   }
 }
 
+const CASH_KINDS = ['money_added', 'other_income', 'staff_back', 'deposit', 'expense', 'staff_advance', 'deposit_back', 'deposit_used'];
+/** Files one cash_entry message (POS Cash book, 2 Dec 2026): the entry as the POS now has it, and the message itself. */
+async function fileCashEntry(db: DB, bid: string, id: string, body: Obj | null, t: number): Promise<{ ok: true } | { ok: false; error: string }> {
+  const keep = (outcome: 'stored' | 'rejected', entryId: string | null, note: string | null) => stmt(db,
+    'INSERT INTO pos_cash_messages (id, business_id, entry_id, body, outcome, note, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    id, bid, entryId, JSON.stringify(body ?? {}), outcome, note, t);
+  try {
+    if (!body) throw new Bad('body is missing.');
+    const entryId = str(body, 'entryId')!;
+    const day = str(body, 'shiftDay')!;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Bad('shiftDay must be a date.');
+    const dir = str(body, 'dir')!;
+    if (!['in', 'out', 'none'].includes(dir)) throw new Bad('dir must be in, out or none.');
+    const kind = str(body, 'kind')!;
+    if (!CASH_KINDS.includes(kind)) throw new Bad(`kind must be one of ${CASH_KINDS.join(', ')}.`);
+    const amount = int(body, 'amountPaise')!;
+    if (amount <= 0) throw new Bad('amountPaise must be above zero.');
+    const row = [day, int(body, 'at'), dir, kind, str(body, 'head', true), str(body, 'person', true), amount, str(body, 'note', true), str(body, 'refId', true),
+      str(body, 'by'), str(body, 'approvedBy', true), id, t];
+    await db.batch([
+      keep('stored', entryId, null),
+      stmt(db, `INSERT INTO pos_cash_entries (business_id, entry_id, shift_day, at, dir, kind, head, person, amount_paise, note, ref_id, by_name, approved_by, message_id, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (business_id, entry_id) DO UPDATE SET shift_day = excluded.shift_day, at = excluded.at, dir = excluded.dir, kind = excluded.kind, head = excluded.head,
+          person = excluded.person, amount_paise = excluded.amount_paise, note = excluded.note, ref_id = excluded.ref_id, by_name = excluded.by_name,
+          approved_by = excluded.approved_by, message_id = excluded.message_id, updated_at = excluded.updated_at`, bid, entryId, ...row),
+    ]);
+    return { ok: true };
+  } catch (e) {
+    if (!(e instanceof Bad)) throw e;
+    await keep('rejected', null, e.message).run();
+    return { ok: false, error: e.message };
+  }
+}
+
 posRoutes.post('/pos/messages', async (c) => {
   const auth = c.req.header('Authorization') ?? '';
   const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
@@ -266,7 +301,7 @@ posRoutes.post('/pos/messages', async (c) => {
     const m = raw && typeof raw === 'object' ? (raw as Obj) : {};
     const id = typeof m.id === 'string' && isUuid(m.id) ? m.id : null;
     if (!id) { results.push({ id: String(m.id ?? ''), result: 'rejected', error: 'Message id must be a UUID.' }); continue; }
-    const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_event_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_advance_messages WHERE id = ?', id, id, id);
+    const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_event_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_advance_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_cash_messages WHERE id = ?', id, id, id, id);
     if (have) { results.push({ id, result: have.business_id === bid ? 'duplicate' : 'rejected', ...(have.business_id === bid ? {} : { error: 'Message id already used.' }) }); continue; }
     const kind = typeof m.kind === 'string' ? m.kind : '';
     const body = m.body && typeof m.body === 'object' ? (m.body as Obj) : null;
@@ -274,6 +309,12 @@ posRoutes.post('/pos/messages', async (c) => {
     // A Djubo booking advance (30 Nov 2026): kept in pos_advance_messages and pos_booking_advances.
     if (kind === 'booking_advance') {
       const r = await fileAdvance(db, bid, id, body, t);
+      results.push(r.ok ? { id, result: 'stored' } : { id, result: 'rejected', error: r.error });
+      continue;
+    }
+    // A POS Cash book entry (2 Dec 2026): kept in pos_cash_messages and pos_cash_entries.
+    if (kind === 'cash_entry') {
+      const r = await fileCashEntry(db, bid, id, body, t);
       results.push(r.ok ? { id, result: 'stored' } : { id, result: 'rejected', error: r.error });
       continue;
     }

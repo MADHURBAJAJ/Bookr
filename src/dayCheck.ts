@@ -9,7 +9,8 @@
  * - Bank: a UPI credit of the shift into the account the screenshots are paid into that no screenshot claims: "No bill".
  * - Card: each card payment of the POS is found in the card company's report (by approval code, else amount and last 4
  *   digits). No report for the shift yet: waiting. The next mornings' card payouts are shown beside it.
- * - Cash: the POS Day close count against what the POS expected. Closed without a count: "Not counted".
+ * - Cash: the POS Day close count against what the POS expected. Closed without a count: "Not counted". The POS Cash book's
+ *   entries (money added, expenses, deposits ...) are shown beside it: cash sales + book in - book out = what the drawer should hold.
  * The day is done when nothing is left to sort and nothing waits.
  */
 import { all, one, type DB } from './db';
@@ -35,7 +36,8 @@ export interface DayCheck {
   bankNoBill: { id: string; at: number; amountPaise: number; description: string }[];
   card: { n: number; paise: number; state: 'done' | 'noReport' | 'sort' | 'none'; found: number; missing: { what: string; amountPaise: number; approval: string | null; last4: string | null }[];
     payouts: { at: number; amountPaise: number; description: string }[] };
-  cash: { paise: number; state: 'done' | 'notClosed' | 'notCounted' | 'short' | 'extra' | 'none'; countedPaise: number | null; expectedPaise: number | null; diffPaise: number | null; reason: string | null };
+  cash: { paise: number; book: { n: number; inPaise: number; outPaise: number; byKind: Record<string, number>; entries: { kind: string; dir: string; amountPaise: number; what: string | null; at: number }[] };
+    shouldHoldPaise: number; state: 'done' | 'notClosed' | 'notCounted' | 'short' | 'extra' | 'none'; countedPaise: number | null; expectedPaise: number | null; diffPaise: number | null; reason: string | null };
   left: number; waiting: number; status: 'done' | 'waiting' | 'sort';
 }
 
@@ -163,10 +165,19 @@ export async function dayCheck(db: DB, bid: string, day: string): Promise<DayChe
   const cashPaise = sum(lines.filter((l) => l.mode === 'cash'));
   const close = await one<{ counted_paise: number | null; expected_paise: number | null; difference_paise: number | null; difference_reason: string | null; drawer_counted: number }>(db,
     'SELECT counted_paise, expected_paise, difference_paise, difference_reason, drawer_counted FROM pos_shift_closes WHERE business_id = ? AND shift_day = ?', bid, day);
+  // The POS Cash book (2 Dec 2026): money put in or taken out of the drawer besides sales. Only other_income is income.
+  const book = await all<{ kind: string; dir: string; amount_paise: number; head: string | null; person: string | null; note: string | null; at: number }>(db,
+    'SELECT kind, dir, amount_paise, head, person, note, at FROM pos_cash_entries WHERE business_id = ? AND shift_day = ? ORDER BY at', bid, day);
+  const byKind: Record<string, number> = {};
+  for (const e of book) byKind[e.kind] = (byKind[e.kind] ?? 0) + e.amount_paise;
+  const bookIn = book.filter((e) => e.dir === 'in').reduce((t, e) => t + e.amount_paise, 0);
+  const bookOut = book.filter((e) => e.dir === 'out').reduce((t, e) => t + e.amount_paise, 0);
   const diff = close?.drawer_counted ? close.difference_paise ?? (close.counted_paise ?? 0) - (close.expected_paise ?? 0) : null;
-  const cash: DayCheck['cash'] = { paise: cashPaise, countedPaise: close?.drawer_counted ? close.counted_paise : null, expectedPaise: close?.expected_paise ?? null,
+  const cash: DayCheck['cash'] = { paise: cashPaise, shouldHoldPaise: cashPaise + bookIn - bookOut,
+    book: { n: book.length, inPaise: bookIn, outPaise: bookOut, byKind,
+      entries: book.map((e) => ({ kind: e.kind, dir: e.dir, amountPaise: e.amount_paise, what: [e.head, e.person, e.note].filter(Boolean).join(' · ') || null, at: e.at })) }, countedPaise: close?.drawer_counted ? close.counted_paise : null, expectedPaise: close?.expected_paise ?? null,
     diffPaise: diff, reason: close?.difference_reason ?? null,
-    state: !cashPaise && !close ? 'none' : !close ? 'notClosed' : !close.drawer_counted ? 'notCounted' : diff ? (diff < 0 ? 'short' : 'extra') : 'done' };
+    state: !cashPaise && !close && !book.length ? 'none' : !close ? 'notClosed' : !close.drawer_counted ? 'notCounted' : diff ? (diff < 0 ? 'short' : 'extra') : 'done' };
 
   const upiLeft = items.filter((i) => i.state === 'notInBank' || i.state === 'differs' || i.state === 'noShot').length;
   const left = upiLeft + bankNoBill.length + card.missing.length + (cash.state === 'done' || cash.state === 'none' ? 0 : 1);
