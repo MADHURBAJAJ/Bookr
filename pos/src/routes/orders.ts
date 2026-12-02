@@ -124,7 +124,8 @@ orderRoutes.post(`${B}/orders`, requireAction('orders.edit'), async (c) => {
   const data = await body(c);
   const kind = data.kind;
   if (kind !== 'table' && kind !== 'room' && kind !== 'takeaway') fail(400, 'Order kind must be table, room or takeaway.');
-  let place = kind === 'takeaway' ? 'Takeaway' : text(data, 'place', kind === 'room' ? 'Room' : 'Table', { max: 40 })!;
+  // A room order's place comes from its stay (2 Dec 2026: an order saved offline came without it and was refused).
+  let place = kind === 'takeaway' ? 'Takeaway' : kind === 'room' ? '' : text(data, 'place', 'Table', { max: 40 })!;
   let stayId: string | null = null;
   const typed = await readGuest(c, data);
   let guest = typed.name;

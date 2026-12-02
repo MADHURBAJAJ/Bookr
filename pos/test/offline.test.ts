@@ -129,6 +129,19 @@ describe('offline mode', () => {
     expect((await ok(owner.get(`${B}/offline/day?day=${day}`))).problems).toHaveLength(1);
   });
 
+  it('a room order made offline goes up even when it came without the room name (2 Dec 2026)', async () => {
+    const s = await ready();
+    const { B, owner, counter, ok } = s;
+    await ok(owner.post(`${B}/devices/${s.deviceId}/offline`));
+    await ok(owner.post(`${B}/stays`, { room: '101', guestName: 'Sample Guest' }));
+    const stay = (await ok(counter.get(`${B}/stays`))).stays[0];
+    const local = crypto.randomUUID();
+    // As the PC saved it before the fix: kind room, the stay, no place.
+    const made = await ok(counter.post(`${B}/offline/replay`, { stepId: `${local}:open`, at: earlier(20), localId: local, method: 'POST', path: '/orders', body: { kind: 'room', stayId: stay.id } }));
+    expect(made.ok).toBe(true);
+    expect((await q('SELECT kind, place, stay_id FROM orders WHERE id = ?', made.serverId))[0]).toEqual({ kind: 'room', place: 'Room 101', stay_id: stay.id });
+  });
+
   it('a room payment taken offline keeps its receipt number', async () => {
     const s = await ready();
     const { B, owner, counter, ok } = s;

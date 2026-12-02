@@ -286,7 +286,7 @@ function newOrder(d) {
   const covers = Number.isInteger(d.covers) && d.covers > 0 && d.covers < 100 ? d.covers : null;
   s.orders[id] = { id, local: true, kind, place, stayId, guestName, guestPhone: null, covers, status: 'open', openedAt: t, openedShiftDay: shiftDayAt(t), kotNote: null,
     handedFrom: null, heldBy: null, handedAt: null, lines: [], bill: null };
-  addStep({ orderId: id, localId: id, method: 'POST', path: '/orders', body: { kind, place: kind === 'room' ? undefined : place, stayId: stayId ?? undefined, guestName: d.guestName || undefined, covers: covers ?? undefined },
+  addStep({ orderId: id, localId: id, method: 'POST', path: '/orders', body: { kind, place, stayId: stayId ?? undefined, guestName: d.guestName || undefined, covers: covers ?? undefined },
     what: `New order`, place, open: true });
   changed();
   return { id };
