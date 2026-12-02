@@ -19,6 +19,8 @@ export type StayBooking = {
   guests: number | null; checkIn: string | null; checkOut: string | null; amountPaise: number | null; paidPaise: number | null; deskPaidPaise: number; mealPlan: string | null;
   bookedAt: string | null; changedAt: string | null; enteredBy: string | null; otaRef: string | null; pnr: string | null; requests: string | null; fromReport: number;
   reportDuePaise: number | null; status: string; noShowAt: number | null;
+  /** Upgraded on arrival (2 Dec 2026): the Direct booking it was changed to, and when Djubo marked it No Show. */
+  upgradedTo: string | null; djNoShowAt: number | null;
   /** The bed it is joined to, when that is not the group's first room (joined before 1 Dec 2026). */
   bed: string | null;
 };
@@ -30,7 +32,7 @@ export async function stayBookings(db: DB, bid: string, beds: GroupBed[]): Promi
   const rows = await all<StayBooking & { stayId: string; matchId: string | null }>(db, `SELECT k.id, k.ext_ref AS extRef, k.source, k.channel, k.guest_name AS guestName, k.room_type AS roomType,
       k.room_labels AS roomLabels, k.rooms, k.guests, k.check_in AS checkIn, k.check_out AS checkOut, k.amount_paise AS amountPaise, k.paid_paise AS paidPaise,
       coalesce(k.desk_paid_paise, 0) AS deskPaidPaise, k.meal_plan AS mealPlan, k.booked_at AS bookedAt, k.changed_at AS changedAt, k.entered_by AS enteredBy, k.ota_ref AS otaRef,
-      k.pnr, k.requests, k.from_report AS fromReport, k.report_due_paise AS reportDuePaise, k.status, k.no_show_at AS noShowAt, k.stay_id AS stayId, k.match_id AS matchId
+      k.pnr, k.requests, k.from_report AS fromReport, k.report_due_paise AS reportDuePaise, k.status, k.no_show_at AS noShowAt, k.upgraded_to AS upgradedTo, k.dj_no_show_at AS djNoShowAt, k.stay_id AS stayId, k.match_id AS matchId
     FROM bookings k WHERE k.business_id = ? AND k.stay_id IN (SELECT value FROM json_each(?)) ORDER BY k.check_in, k.source = 'djubo' DESC, k.ext_ref`, bid, JSON.stringify(ids));
   const djubo = new Set(rows.filter((r) => r.source === 'djubo').map((r) => r.id));
   const head = beds.find((b) => b.head)?.id;
@@ -41,7 +43,7 @@ export async function stayBookings(db: DB, bid: string, beds: GroupBed[]): Promi
 export type Change = { what: 'room' | 'dates' | 'guests' | 'total' | 'paid' | 'type' | 'name'; from: string; to: string };
 export type BookingEvent = {
   at: number; extRef: string; by: string | null;
-  kind: 'booked' | 'changed' | 'cancelled' | 'joined';
+  kind: 'booked' | 'changed' | 'cancelled' | 'joined' | 'upgraded';
   /** booked: what it was booked as. */
   booked?: { rooms: string | null; checkIn: string | null; checkOut: string | null; guests: number | null; amountPaise: number | null; paidPaise: number | null };
   changes?: Change[];
@@ -84,6 +86,10 @@ export async function bookingEvents(db: DB, bid: string, bookings: { id: string;
       prev = x;
     }
   }
+  // Upgraded on arrival (2 Dec 2026): marked No Show in Djubo for the new room's booking.
+  const ups = await all<{ ext_ref: string; dj_no_show_at: number; to: string | null }>(db, `SELECT k.ext_ref, k.dj_no_show_at, (SELECT n.ext_ref FROM bookings n WHERE n.id = k.upgraded_to) AS "to"
+    FROM bookings k WHERE k.id IN (SELECT value FROM json_each(?)) AND k.upgraded_to IS NOT NULL AND k.dj_no_show_at IS NOT NULL`, JSON.stringify(bookings.map((k) => k.id)));
+  for (const u of ups) out.push({ at: u.dj_no_show_at, extRef: u.ext_ref, by: null, kind: 'upgraded', changes: u.to ? [{ what: 'room', from: 'No Show in Djubo', to: `upgraded on arrival (${u.to})` }] : [] });
   // Joined to the stay by Continue or by itself (an extension), from the audit log.
   const room = new Map(beds.map((b) => [b.id, b.room]));
   const joins = await all<{ row_id: string; created_at: number; after: string }>(db, `SELECT row_id, created_at, after FROM audit_log WHERE business_id = ? AND action = 'stay.continue'

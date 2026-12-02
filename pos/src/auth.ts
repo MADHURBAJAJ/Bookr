@@ -3,7 +3,7 @@
 // - pos_session: the person signed in. Owners and managers sign in with email and password; counter staff with a PIN.
 // Every business route then checks the person's role in that business (requireAction), on every request.
 import type { Context, MiddlewareHandler } from 'hono';
-import { approvesOf, covers, type ApprovalKey, type Need } from './approvals';
+import { ACTION_KEY, approvesOf, covers, managerCovers, readApproves, type ApprovalKey, type Need } from './approvals';
 import { HTTPException } from 'hono/http-exception';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { now, one, run, stmt, type DB } from '../../src/db';
@@ -85,6 +85,11 @@ export function requireAction(action: Action): MiddlewareHandler<AppEnv> {
     const staff = c.get('staff');
     if (!isUuid(businessId) || businessId !== staff.businessId) fail(404, 'Business not found.');
     if (!can(staff.role, action)) fail(403, 'Your role does not allow this.');
+    // A manager the owner restricted (1 Dec 2026): an unticked manager screen or action is refused.
+    if (staff.role === 'manager' && ACTION_KEY[action]) {
+      const a = await approvesOf(c.env.DB, staff.id);
+      if (a?.limited && !a.keys[ACTION_KEY[action]]) fail(403, 'The owner has not given you this.');
+    }
     c.set('businessId', businessId);
     await next();
   };
@@ -123,23 +128,41 @@ export const isManager = (c: Context<AppEnv>) => ['owner', 'manager'].includes(c
 export async function approval(c: Context<AppEnv>, data: Record<string, unknown>, what: string, need?: Need | Need[]): Promise<{ id: string; name: string }> {
   const self = isManager(c);
   const me = c.get('staff');
-  // A cashier or captain the owner ticked for this step (1 Dec 2026): their own PIN, within their cap and hours.
+  const db = c.env.DB;
+  const hour = c.get('business').shift_start_hour;
   const needs = need === undefined ? [] : Array.isArray(need) ? need : [need];
-  const mine = !self && needs.length ? await approvesOf(c.env.DB, me.id) : null;
   const t = now();
-  const cover = mine ? covers(mine, needs, t, c.get('business').shift_start_hour) : null;
+  // A cashier or captain the owner ticked for this step (1 Dec 2026): their own PIN, within their cap and hours.
+  // A manager the owner restricted (1 Dec 2026): only their ticks; for the rest, the owner or another manager approves.
+  const mine = needs.length && me.role !== 'owner' ? await approvesOf(db, me.id) : null;
+  const cover = me.role === 'manager' ? managerCovers(mine, needs, t, hour) : self ? { ok: true as const } : mine ? covers(mine, needs, t, hour) : null;
+  const log = (approver: { id: string; name: string }, action: string) => stmt(db, 'INSERT INTO audit_log (business_id, staff_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    c.get('businessId'), approver.id, action, 'staff', approver.id, null, JSON.stringify({ what, needs, askedBy: me.name }), t).run();
   if (data.approverPin === undefined) {
-    throw new HTTPException(403, { message: self ? `${what} needs your PIN.` : cover?.ok ? `${what} needs your PIN, or a manager's or owner's.` : `${what} needs a manager's or owner's PIN.`,
+    if (self && cover?.ok) throw new HTTPException(403, { message: `${what} needs your PIN.`, cause: { code: 'approval' } });
+    if (self) throw new HTTPException(403, { message: `${what}: ${cover && !cover.ok ? cover.why : ''}. The owner or another manager approves.`, cause: { code: 'approval', other: '1' } });
+    throw new HTTPException(403, { message: cover?.ok ? `${what} needs your PIN, or a manager's or owner's.` : `${what} needs a manager's or owner's PIN.`,
       cause: { code: 'approval', ...(cover?.ok ? { self: '1' } : {}) } });
   }
-  if (!self && data.approverId === me.id) {
-    if (!cover?.ok) fail(403, `${what}: ${cover ? cover.why : 'you may not approve this'}. A manager's or owner's PIN is needed.`);
+  // The person signed in approves it themselves.
+  // A manager or owner signed in types their own PIN (1 Dec 2026): another's PIN stands in only for a step the owner did not
+  // give this manager.
+  if (data.approverId === me.id || (self && (data.approverId === undefined || cover?.ok))) {
+    if (!cover?.ok) fail(403, `${what}: ${cover ? cover.why : 'you may not approve this'}. ${self ? 'The owner or another manager approves.' : "A manager's or owner's PIN is needed."}`);
     const a = await approverOf(c, me.id, data.approverPin, [me.role]);
-    await stmt(c.env.DB, 'INSERT INTO audit_log (business_id, staff_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      c.get('businessId'), me.id, 'approval.self', 'staff', me.id, null, JSON.stringify({ what, needs }), t).run();
+    if (me.role === 'manager') await log(a, 'approval.manager');
+    else if (!self) await log(a, 'approval.self');
     return a;
   }
-  return approverOf(c, self ? me.id : data.approverId, data.approverPin);
+  // Another person's PIN: the owner, or a manager whose own ticks cover it.
+  const a = await approverOf(c, data.approverId, data.approverPin);
+  const role = (await one<{ role: string; approves: string | null }>(db, 'SELECT role, approves FROM staff WHERE id = ?', a.id));
+  if (role?.role === 'manager') {
+    const mc = managerCovers(readApproves(role.approves), needs, t, hour);
+    if (!mc.ok) fail(403, `${a.name} may not approve this: ${mc.why.replace(/^you /, 'they ').replace(/your /g, 'their ')}. The owner approves.`);
+    await log(a, 'approval.manager');
+  }
+  return a;
 }
 
 /** An action for managers (void a bill, cancel a receipt) that a person ticked for it may also take (1 Dec 2026). */
@@ -148,7 +171,9 @@ export function requireActionOr(action: Action, key: ApprovalKey): MiddlewareHan
     const businessId = c.req.param('businessId');
     const staff = c.get('staff');
     if (!isUuid(businessId) || businessId !== staff.businessId) fail(404, 'Business not found.');
-    if (!can(staff.role, action) && !(await approvesOf(c.env.DB, staff.id))?.keys[key]) fail(403, 'Your role does not allow this.');
+    const a = await approvesOf(c.env.DB, staff.id);
+    if (!can(staff.role, action) && !a?.keys[key]) fail(403, 'Your role does not allow this.');
+    if (staff.role === 'manager' && a?.limited && !a.keys[key]) fail(403, 'The owner has not given you this.');
     c.set('businessId', businessId);
     await next();
   };

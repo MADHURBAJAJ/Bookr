@@ -2,6 +2,7 @@
 // out of order, and the reminders to enter a desk reservation in Djubo. Djubo stays the master for rooms: a reservation
 // made here is "not in Djubo yet" until Djubo's confirmation mail arrives and links to it (same phone and check-in).
 import { Hono, type Context } from 'hono';
+import { noShowItems, recentUpgrades, upgradeClashes } from '../upgrades';
 import { all, newId, now, one, stmt, type DB } from '../../../src/db';
 import { body, fail, isUuid, text } from '../../../src/http';
 import { parsePaise } from '../../../src/money';
@@ -547,7 +548,7 @@ frontDeskRoutes.get(`${B}/frontdesk/alerts`, requireAction('stays.edit'), async 
 export async function doubleBookings(db: DB, b: Business, from: string) {
   const rows = await all<{ id: string; ext_ref: string; guest_name: string | null; room_labels: string | null; check_in: string; check_out: string; stay_id: string | null;
     desk_paid_paise: number }>(db, `SELECT id, ext_ref, guest_name, room_labels, check_in, check_out, stay_id, coalesce(desk_paid_paise, 0) AS desk_paid_paise FROM bookings
-    WHERE business_id = ? AND source = 'djubo' AND status IN ('new', 'approved', 'checked_in') AND check_in IS NOT NULL AND check_out IS NOT NULL AND check_out > ?
+    WHERE business_id = ? AND source = 'djubo' AND status IN ('new', 'approved', 'checked_in') AND check_in IS NOT NULL AND check_out IS NOT NULL AND check_out > ? AND upgraded_to IS NULL
     ORDER BY check_in, created_at`, b.id, from);
   const secs = roomsOf(b);
   const all_ = secs.flatMap((s) => s.rooms);
@@ -656,6 +657,11 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
     nightsNotCharged: await nightsNotCharged(db, b.id),
     // A room booked twice in Djubo (1 Dec 2026).
     dupes: await doubleBookings(db, b, today),
+    // Room changes on arrival (2 Dec 2026): the last two days', and any OTA room checked in although the guest moved.
+    upgrades: await recentUpgrades(db, b.id, t),
+    upgradeClashes: await upgradeClashes(db, b.id, today),
+    // Djubo's No Shows that need a person (2 Dec 2026): confirm "Did not arrive", or a guest in house here.
+    noShows: await noShowItems(db, b.id, t),
     // Stays extended by themselves from Djubo in the last day (1 Dec 2026): shown on the guest's tile.
     autoExtended: (await all<{ id: string }>(db, `SELECT DISTINCT row_id AS id FROM audit_log WHERE business_id = ? AND action = 'stay.continue'
       AND json_extract(after, '$.auto') = 1 AND created_at >= ?`, b.id, t - 86_400_000)).map((x) => x.id),

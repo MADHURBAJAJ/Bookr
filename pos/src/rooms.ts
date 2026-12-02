@@ -24,6 +24,10 @@ export function prepaidNote(channel: string | null, source: string): string {
 const PENDING_NOTE = 'Advance (booking team), pending confirmation';
 export async function syncStay(db: DB, bid: string, stayId: string) {
   if (await one(db, 'SELECT 1 FROM room_invoices WHERE stay_id = ?', stayId)) return;
+  // An OTA booking upgraded on arrival to one of this stay's bookings (2 Dec 2026): it joins this stay, so its rent and the
+  // OTA's payment are on this bill.
+  await stmt(db, `UPDATE bookings SET status = 'checked_in', stay_id = ?1, updated_at = ?2 WHERE business_id = ?3 AND stay_id IS NULL
+    AND upgraded_to IN (SELECT id FROM bookings WHERE stay_id = ?1)`, stayId, now(), bid).run();
   const acc = await one<{ id: string }>(db, "SELECT id FROM debtor_accounts WHERE stay_id = ? AND business_id = ? AND kind = 'room'", stayId, bid);
   if (!acc) return;
   const t0 = now();

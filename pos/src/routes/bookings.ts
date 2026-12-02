@@ -9,7 +9,7 @@ import { audit, bizOf, clock } from '../util';
 import { bookingsInMail, orderOf, readAgain, saveBooking } from '../mail';
 import type { ReadBooking } from '../booking-readers';
 import { CLOSED_TO, type Business } from '../util';
-import { continuesOf, leadIntoStay, linkStay, nameKey, recomputeDesk } from '../rooms';
+import { continuesOf, leadIntoStay, linkStay, nameKey, recomputeDesk, syncStay } from '../rooms';
 import { oldDeskPending } from '../djubo-desk';
 import { phoneKey } from './settings';
 import type { AppEnv } from '../types';
@@ -189,6 +189,87 @@ bookingRoutes.put(`${B}/bookings/auto`, requireAction('stays.edit'), async (c) =
     audit(c.env.DB, c.get('businessId'), c.get('staff').id, 'bookings.auto', 'businesses', c.get('businessId'), null, { from }),
   ]);
   return c.json({ autoFrom: from });
+});
+
+// ---------- a room changed on arrival, checked in twice (2 Dec 2026): the OTA room was checked in before the POS read
+// Djubo's No Show. Its stay ends (the bed is free; nothing used it), and the OTA booking with its rent and payment moves to
+// the stay of the room the guest took. Only when that OTA room's bill has nothing else on it.
+bookingRoutes.post(`${B}/bookings/:id/upgrade-move`, requireAction('stays.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const db = c.env.DB;
+  const k = await one<{ id: string; ext_ref: string; match_id: string | null; stay_id: string | null; upgraded_to: string | null }>(db,
+    "SELECT id, ext_ref, match_id, stay_id, upgraded_to FROM bookings WHERE id = ? AND business_id = ? AND source = 'djubo'", isUuid(c.req.param('id')) ? c.req.param('id') : null, bid);
+  if (!k || !k.upgraded_to || !k.stay_id) fail(404, 'No room change to sort out for this booking.');
+  const to = await one<{ stay_id: string | null; ext_ref: string; guest_name: string | null }>(db, 'SELECT stay_id, ext_ref, guest_name FROM bookings WHERE id = ?', k.upgraded_to);
+  if (!to?.stay_id) fail(409, `Check ${to?.guest_name ?? 'the guest'} in to the new room (${to?.ext_ref ?? ''}) first.`);
+  if (to.stay_id === k.stay_id) fail(409, 'Already on the new room\'s bill.');
+  const old = await one<{ id: string; room: string; checked_out_at: number | null; group_stay_id: string | null; account_id: string | null }>(db,
+    'SELECT s.id, s.room, s.checked_out_at, s.group_stay_id, (SELECT d.id FROM debtor_accounts d WHERE d.stay_id = s.id) AS account_id FROM stays s WHERE s.id = ?', k.stay_id);
+  if (!old || old.checked_out_at) fail(409, 'That room is already checked out.');
+  const ids = [k.id, ...(k.match_id ? [k.match_id] : [])];
+  if (old.group_stay_id || await one(db, 'SELECT 1 FROM stays WHERE group_stay_id = ?', old.id)) fail(409, `${old.room} is part of a group: sort it out on its bill.`);
+  if (await one(db, 'SELECT 1 FROM bookings WHERE stay_id = ? AND id NOT IN (SELECT value FROM json_each(?))', old.id, JSON.stringify(ids))) fail(409, `${old.room} has another booking on it.`);
+  if (await one(db, "SELECT 1 FROM orders WHERE stay_id = ? AND status IN ('open', 'tab', 'billed')", old.id)) fail(409, `${old.room} has food open: put it on a bill first.`);
+  const other = old.account_id ? await one<{ n: number }>(db, `SELECT count(*) AS n FROM debtor_entries WHERE account_id = ? AND (booking_id IS NULL OR booking_id NOT IN (SELECT value FROM json_each(?)))`,
+    old.account_id, JSON.stringify(ids)) : null;
+  if (other?.n) fail(409, `${old.room}'s bill has other money on it (food, payments or charges): move it first.`);
+  const sums = old.account_id ? await all<{ kind: string; booking_id: string; s: number }>(db, `SELECT kind, booking_id, sum(amount_paise) AS s FROM debtor_entries WHERE account_id = ?
+    AND booking_id IN (SELECT value FROM json_each(?)) GROUP BY kind, booking_id HAVING s <> 0`, old.account_id, JSON.stringify(ids)) : [];
+  const newRoom = (await one<{ room: string }>(db, 'SELECT room FROM stays WHERE id = ?', to.stay_id))!.room;
+  const t = now();
+  await db.batch([
+    // Its money leaves the OTA room's bill (frozen lines: taken back by new lines) ...
+    ...sums.map((x) => stmt(db, `INSERT INTO debtor_entries (id, business_id, account_id, kind, amount_paise, booking_id, note, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      crypto.randomUUID(), bid, old.account_id, x.kind, -x.s, x.booking_id, `Moved to ${newRoom} (room changed on arrival)`, t)),
+    // ... and the booking joins the new room's stay, whose bill takes it up below.
+    stmt(db, 'UPDATE bookings SET stay_id = ?, updated_at = ? WHERE id IN (SELECT value FROM json_each(?))', to.stay_id, t, JSON.stringify(ids)),
+    stmt(db, 'UPDATE stays SET checked_out_at = ? WHERE id = ?', t, old.id),
+    audit(db, bid, c.get('staff').id, 'booking.upgrade_move', 'bookings', k.id, { stayId: old.id, room: old.room }, { stayId: to.stay_id, room: newRoom }),
+  ]);
+  await syncStay(db, bid, to.stay_id);
+  return c.json({ ok: true, freed: old.room, to: newRoom });
+});
+
+// Djubo said No Show for a guest who is in house here, and reception says Djubo is wrong (2 Dec 2026): not asked again.
+bookingRoutes.post(`${B}/bookings/:id/no-show-keep`, requireAction('stays.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const k = await one<{ id: string; ext_ref: string; match_id: string | null }>(c.env.DB, "SELECT id, ext_ref, match_id FROM bookings WHERE id = ? AND business_id = ? AND dj_no_show_at IS NOT NULL",
+    isUuid(c.req.param('id')) ? c.req.param('id') : null, bid);
+  if (!k) fail(404, 'No No Show from Djubo on this booking.');
+  const t = now();
+  await c.env.DB.batch([
+    stmt(c.env.DB, 'UPDATE bookings SET dj_no_show_kept_at = ? WHERE business_id = ? AND (id = ?3 OR id = ?4)', t, bid, k.id, k.match_id),
+    audit(c.env.DB, bid, c.get('staff').id, 'booking.no_show_kept', 'bookings', k.id, null, { extRef: k.ext_ref }),
+  ]);
+  return c.json({ ok: true });
+});
+
+// A room change noticed late (2 Dec 2026): the guest's Direct booking came more than 30 minutes after Djubo's No Show, so it
+// was not linked by itself; a person links it. A "Did not arrive" already marked is undone, unless its advance was kept.
+bookingRoutes.post(`${B}/bookings/:id/upgrade-link`, requireAction('stays.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const db = c.env.DB;
+  const data = await body(c);
+  const k = await one<{ id: string; ext_ref: string; match_id: string | null; stay_id: string | null; check_in: string | null; upgraded_to: string | null; no_show_at: number | null }>(db,
+    "SELECT id, ext_ref, match_id, stay_id, check_in, upgraded_to, no_show_at FROM bookings WHERE id = ? AND business_id = ? AND source = 'djubo' AND dj_no_show_at IS NOT NULL",
+    isUuid(c.req.param('id')) ? c.req.param('id') : null, bid);
+  if (!k) fail(404, 'No No Show from Djubo on this booking.');
+  if (k.upgraded_to) fail(409, 'Already linked to its new booking.');
+  if (k.stay_id) fail(409, 'This booking is checked in: free its room from Rooms › Today instead.');
+  const n = await one<{ id: string; ext_ref: string; stay_id: string | null; check_in: string | null }>(db, "SELECT id, ext_ref, stay_id, check_in FROM bookings WHERE id = ? AND business_id = ? AND source = 'djubo' AND status <> 'cancelled'",
+    typeof data.toId === 'string' && isUuid(data.toId) ? data.toId : null, bid);
+  if (!n || n.check_in !== k.check_in) fail(400, 'Choose the guest\'s new booking for the same day.');
+  const ids = [k.id, ...(k.match_id ? [k.match_id] : [])];
+  if (k.no_show_at && await one(db, "SELECT 1 FROM desk_advances WHERE status IN ('kept', 'refunded') AND booking_id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)))
+    fail(409, 'Marked Did not arrive with its advance kept or given back: sort the money out on the bill first.');
+  const t = now();
+  await db.batch([
+    stmt(db, `UPDATE bookings SET upgraded_to = ?, upgraded_at = ?, no_show_at = NULL, problem = CASE WHEN problem = 'No-show' THEN NULL ELSE problem END, status = 'cancelled', updated_at = ?
+      WHERE business_id = ? AND id IN (SELECT value FROM json_each(?))`, n.id, t, t, bid, JSON.stringify(ids)),
+    audit(db, bid, c.get('staff').id, 'booking.upgrade_link', 'bookings', k.id, { noShow: !!k.no_show_at }, { from: k.ext_ref, to: n.ext_ref }),
+  ]);
+  if (n.stay_id) await syncStay(db, bid, n.stay_id);
+  return c.json({ ok: true, from: k.ext_ref, to: n.ext_ref });
 });
 
 // ---------- each booking's mail history (26 Nov 2026)

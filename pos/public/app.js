@@ -151,7 +151,7 @@ const fullButton = () => (window.bookrDesktop?.minimize ? html`<button type="but
   <button type="button" class="themebtn" data-act="deskFull" title="Full screen on or off (F11)" aria-label="Full screen on or off">${FULL_ICON}</button>`
   : document.fullscreenEnabled ? html`<button type="button" class="themebtn" data-act="fullScreen" title="${document.fullscreenElement ? 'Leave full screen' : 'Full screen'}" aria-label="${document.fullscreenElement ? 'Leave full screen' : 'Full screen'}">${FULL_ICON}</button>` : '');
 function shell(active, body) {
-  const links = [['#/counter', 'Counter', 'stays.edit'], ['#/', 'Tables', 'pos.view'], ['#/rooms', 'Rooms', 'pos.view'], ['#/credit', 'Credit', 'pos.view'], ['#/payments', 'Payments', 'pos.view'], ['#/shift', 'Day close', 'shift.close'],
+  const links = [['#/counter', 'Counter', 'stays.edit'], ['#/', 'Tables', 'pos.view'], ['#/rooms', 'Rooms', 'pos.view'], ['#/credit', 'Credit', 'pos.view'], ['#/payments', 'Payments', 'pos.view'], ['#/shift', 'Day close', 'shift.close'], ['#/cashbook', 'Cash book', 'shift.close'],
     ['#/stock', 'Stock', can('stock.edit') ? 'stock.edit' : 'stock.count'], ['#/reports', 'Reports', 'reports.view'], ['#/exceptions', 'Daily check', 'reports.view'], ['#/settings', 'Settings', 'menu.edit']].filter((l) => can(l[2]));
   const navLinks = links.map(([h, t]) => html`<a href="${h}" ${active === h ? html`aria-current="page"` : ''}>${t}</a>`);
   const current = links.find(([h]) => h === active)?.[1] ?? 'Menu';
@@ -173,14 +173,14 @@ function shell(active, body) {
 const pageHead = (title, sub, right) => html`<div class="phead"><div><h1>${title}</h1>${sub ? html`<p class="sub">${sub}</p>` : ''}</div>${right ?? ''}</div>`;
 /** Tabs that are links (each tab has its own address). */
 /** Who holds the cash drawer (24 Nov 2026), with the way to hand it over. */
-const drawerChip = () => (can('shift.close') ? html`<a class="drawerchip ${me.drawer ? '' : 'none'}" href="#/handover" title="${me.drawer ? `Cash drawer: ${me.drawer.holder} since ${time(me.drawer.since)}. Tap to hand it over.` : 'Nobody holds the cash drawer yet: the next person to take cash starts it.'}">${me.drawer ? html`Drawer: <b>${me.drawer.holder}</b> · ${time(me.drawer.since)}` : 'Drawer: nobody yet'}</a>` : '');
+const drawerChip = () => (can('shift.close') ? html`<a class="drawerchip ${me.drawer ? '' : 'none'}" href="#/cashbook" title="${me.drawer ? `Cash drawer: ${me.drawer.holder} since ${time(me.drawer.since)}. Tap to hand it over.` : 'Nobody holds the cash drawer yet: the next person to take cash starts it.'}">${me.drawer ? html`Drawer: <b>${me.drawer.holder}</b> · ${time(me.drawer.since)}` : 'Drawer: nobody yet'}</a>` : '');
 const tabsNav = (label, items, current) => html`<nav class="tabs" aria-label="${label}">${items.map(([href, text, key]) => html`<a href="${href}" ${key === current ? html`aria-current="page"` : ''}>${text}</a>`)}</nav>`;
 /** A headline number. tone: '', 'good', 'warn' or 'bad'. */
 const kpi = (k, v, n, tone = '') => html`<div class="kpi ${tone}"><span class="k">${k}</span><span class="v">${v}</span>${n ? html`<span class="n">${n}</span>` : ''}</div>`;
 
 /** Names in the slow-taps log (30 Nov 2026): screens by address, taps by what they do. */
 const SCREEN_NAME = { '': 'Tables', order: 'order', bill: 'bill', settle: 'payment screen', done: 'paid bill', rooms: 'Rooms', counter: 'Counter', credit: 'Credit',
-  payments: 'Payments', shift: 'Day close', serving: 'Serving', handover: 'Handover', exceptions: 'Daily check', reports: 'Reports', stock: 'Stock', settings: 'Settings',
+  payments: 'Payments', shift: 'Day close', serving: 'Serving', handover: 'Handover', cashbook: 'Cash book', exceptions: 'Daily check', reports: 'Reports', stock: 'Stock', settings: 'Settings',
   find: 'search', history: 'history', billno: 'bill by number' };
 const TAP_NAME = { pickAdd: 'Add item', kot: 'Send KOT', toBill: 'Bill the order', printBill: 'Print bill', quick: 'Pay in one tap', settle: 'Settle bill', openOrder: 'Open order',
   quickTable: 'Open table', roomBill: 'Open room bill', recvGo: 'Take receipt', checkOut: 'Check out', findBill: 'Find bill', folioPost: 'Post to room', reprint: 'Reprint bill',
@@ -203,15 +203,17 @@ function sortable() {
   }
 }
 const errorBox = () => html`${ui.drawerAsk ? html`<div class="msg warn" role="alert" style="display:block"><p style="margin-bottom:8px"><strong>The cash drawer is with ${ui.drawerAsk.holder}.</strong> Only the person holding it takes cash.</p>
-  <div class="row"><a class="btn pri" href="#/handover">${ui.drawerAsk.holder} is here: hand it to me</a><a class="btn" href="#/handover/takeover">${ui.drawerAsk.holder} has left: I take it over</a>
+  <div class="row"><a class="btn pri" href="#/cashbook">${ui.drawerAsk.holder} is here: hand it to me</a><a class="btn" href="#/cashbook">${ui.drawerAsk.holder} has left: I take it over</a>
     <button class="btn ghost" type="button" data-act="drawerAskNo">Cancel</button></div></div>` : ''}${ui.guestAsk ? html`<div class="msg warn" role="alert"><p style="margin-bottom:8px"><strong>${ui.guestAsk.message}</strong></p>
   <div class="row"><button class="btn pri" type="button" data-act="guestChoice" data-c="saved">Yes, ${ui.guestAsk.savedName}</button>
     <button class="btn" type="button" data-act="guestChoice" data-c="update">Use the name I typed</button><button class="btn ghost" type="button" data-act="guestChoiceNo">Cancel</button></div></div>` : ''}${ui.approval ? approvalBox() : ''}${ui.error && ui.openFood?.length ? html`<div class="row" style="margin:6px 0">${ui.openFood.map((o) => html`<button class="btn sm" type="button" data-act="openFoodGo" data-id="${o.id}">Open ${o.place} · ${rs(o.amountPaise)}</button>`)}</div>` : ''}${ui.error ? html`<div class="msg bad" role="alert">${ui.error}</div>` : ''}`;
 /** Who approves with a PIN: a manager or owner signed in, with their own PIN (1 Dec 2026); a cashier picks a manager. */
 // A cashier the owner ticked for this step (1 Dec 2026) is offered first: "Me", with their own PIN.
-const approversNow = async (selfOk = false) => {
-  if (isMgr()) return [{ id: me.staff.id, name: `${me.staff.name} (you)` }];
+const approversNow = async (selfOk = false, other = false) => {
+  // A manager the owner restricted (1 Dec 2026): for a step not theirs, the owner or another manager approves.
+  if (isMgr() && !other) return [{ id: me.staff.id, name: `${me.staff.name} (you)` }];
   const r = await api('GET', `${B()}/approvers`).catch(() => ({ approvers: [] }));
+  if (other) return r.approvers.filter((x) => x.id !== me.staff.id);
   return selfOk && r.self ? [{ id: r.self.id, name: `Me (${r.self.name}), my approval` }, ...r.approvers] : r.approvers;
 };
 /** The manager's PIN for a step a cashier may not take alone, or the signed-in manager's own PIN (asked for by the server). */
@@ -219,7 +221,7 @@ const approvalBox = () => {
   const a = ui.approval;
   return html`<form class="msg warn approve" role="alert"><p style="margin-bottom:8px"><strong>${a.message}</strong></p>
     ${a.approvers.length ? html`<div class="row"><select class="in" data-model="apId" aria-label="Approved by">${a.approvers.map((x) => html`<option value="${x.id}" ${ui.apId === x.id ? 'selected' : ''}>${x.name}</option>`)}</select>
-      <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="${isMgr() || ui.apId === me.staff.id ? 'Your PIN' : "Manager's PIN"}" aria-label="${isMgr() || ui.apId === me.staff.id ? 'Your PIN' : "Manager's or owner's PIN"}" autofocus></div>
+      <input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="apPin" placeholder="${ui.apId === me.staff.id ? 'Your PIN' : "Their PIN"}" aria-label="${ui.apId === me.staff.id ? 'Your PIN' : "Manager's or owner's PIN"}" autofocus></div>
       <div class="row" style="margin-top:8px"><button class="btn pri" type="submit" data-act="approveGo" data-submit>Approve</button><button class="btn ghost" type="button" data-act="approveNo">Cancel</button></div>`
     : html`<p>No manager or owner has a PIN yet. The Owner sets one in Settings, Staff and PINs.</p><button class="btn ghost" type="button" data-act="approveNo">Close</button>`}</form>`;
 };
@@ -279,7 +281,9 @@ async function route() {
     if (path === 'history') return await historyScreen(a, b);
     if (path === 'shift') return a === 'takings' ? await pastTakingsScreen(b) : await shiftScreen();
     if (path === 'serving') return await servingScreen();
-    if (path === 'handover') return await handoverScreen(a);
+    // The drawer's handover and counts are in the Cash book (2 Dec 2026).
+    if (path === 'handover') { location.replace('#/cashbook'); return; }
+    if (path === 'cashbook') return await cashBookScreen(a);
     if (path === 'exceptions') return await exceptionsScreen(a);
     if (path === 'reports') return await reportsScreen(a, b);
     if (path === 'stock') return await stockScreen(a);
@@ -337,7 +341,7 @@ async function actionError(e, act, dataset) {
       return;
     }
     if (e instanceof ApiError && e.code === 'approval') {
-      const approvers = await approversNow(!!e.data?.self);
+      const approvers = await approversNow(!!e.data?.self, !!e.data?.other);
       ui.approval = { message: e.message, act, data: { ...dataset }, approvers }; ui.apId = approvers[0]?.id; ui.apPin = ''; ui.error = null;
       rerender(); return;
     }
@@ -818,6 +822,11 @@ const carriedTag = (o) => (o.status === 'tab' ? ''
   : o.handedFrom ? html`<span class="ctag who">From ${o.handedFrom}</span>` : '');
 function tableGrid() {
   const busy = new Map(ui.orders.filter((o) => o.kind === 'table').map((o) => [o.place.toLowerCase(), o]));
+  // Every order at a table, oldest first (2 Dec 2026): a bill printed but not paid stays on show when a new order is
+  // started at the same table, instead of the new one hiding it.
+  const atPlace = new Map();
+  for (const o of ui.orders.filter((x) => x.kind === 'table')) { const k = o.place.toLowerCase(); if (!atPlace.has(k)) atPlace.set(k, []); atPlace.get(k).push(o); }
+  const ordersAt = (t) => atPlace.get(t.toLowerCase()) ?? [];
   const secs = ui.sections.length ? ui.sections : [{ name: 'Tables', kind: 'other', tables: ui.tables }];
   // An open order at a table that is not in the list (typed by hand) still shows, at the end.
   const listed = new Set(secs.flatMap((x) => x.tables).map((t) => t.toLowerCase()));
@@ -838,10 +847,12 @@ function tableGrid() {
         <span class="tn">${label}</span>${guest ? html`<span class="tg">${guest.guestName}</span><span class="ts">Staying · night ${nightOf(guest)}</span>`
           : html`<span class="ts">${nc ? html`<span class="ncbadge">NC</span> Free` : label !== t ? 'Empty' : isRoom(kind) ? 'Empty · tap for walk-in' : 'Free'}</span>`}</button>`;
     }
-    const s = orderState(o);
-    const who = guest?.guestName ?? o.guestName;
-    return html`<a class="tcell ${s} ${nc ? 'nc' : ''} ${svWorst(o.id)?.state === 'late' ? 'svlate' : ''}" href="${orderHref(o)}" aria-label="${t}, ${STATE_TEXT[s]}${o.notSent ? ', not sent yet' : ''}">${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}<span class="tn">${label}</span>${who ? html`<span class="tg">${who}</span>` : ''}
+    return html`${ordersAt(t).map((o) => {
+      const s = orderState(o);
+      const who = guest?.guestName ?? o.guestName;
+      return html`<a class="tcell ${s} ${nc ? 'nc' : ''} ${svWorst(o.id)?.state === 'late' ? 'svlate' : ''}" href="${orderHref(o)}" aria-label="${t}${who ? `, ${who}` : ''}, ${STATE_TEXT[s]}${o.notSent ? ', not sent yet' : ''}">${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}<span class="tn">${label}</span>${who ? html`<span class="tg">${who}</span>` : ''}
       <span class="ta">${rs(s === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span><span class="ts">${nc ? html`<span class="ncbadge">NC</span> ` : ''}${STATE_SHORT[s]} · ${since(o.openedAt)}</span>${svTile(o)}</a>`;
+    })}`;
   };
   const used = (t) => busy.has(t.toLowerCase()) || !!stayAt(t);
   const free = all.flatMap((x) => x.tables).filter((t) => !busy.has(t.toLowerCase())).length;
@@ -894,8 +905,8 @@ function tableGrid() {
     for (const g of groups) g.tables = g.tables.filter((t) => busy.has(t.toLowerCase()));
     const live = groups.filter((g) => g.tables.length);
     // Carried over first, oldest first (24 Nov 2026), then the rest in the order of the sections.
-    const carried = live.flatMap((x) => x.tables.map((t) => [t, x.kind])).filter(([t]) => isCarried(busy.get(t.toLowerCase())))
-      .sort((a, b) => busy.get(a[0].toLowerCase()).openedAt - busy.get(b[0].toLowerCase()).openedAt);
+    const carried = live.flatMap((x) => x.tables.map((t) => [t, x.kind])).filter(([t]) => ordersAt(t).some(isCarried))
+      .sort((a, b) => ordersAt(a[0])[0].openedAt - ordersAt(b[0])[0].openedAt);
     const carriedSet = new Set(carried.map(([t]) => t));
     return html`<div class="sect"><h2>Tables <span class="small quiet" style="font-weight:500">· ${free} free of ${total}</span></h2></div>${tabs}
       ${carried.length ? html`<div class="grouph"><h3>Carried over</h3><span class="small quiet">${plural(carried.length, 'table')} from an earlier day or cashier: settle these first</span></div>
@@ -2088,6 +2099,21 @@ function todayView() {
     ...dup.twice.map((x) => ({ tone: 'bad', icon: '2×', title: `Room ${compactRooms(x.rooms.map(roomShow))} booked twice for ${dayName(x.night)}`,
       sub: `${x.a.extRef} and ${x.b.extRef} · ${names(x)}. Cancel one in Djubo.${x.paidBoth ? ' Paid marked on both: check before picking how it was paid.' : ''}`,
       act: x.a.stayId || x.b.stayId ? 'roomBill' : 'goTo', id: x.a.stayId ?? x.b.stayId ?? '', href: '#/rooms/list' })),
+    // A room changed on arrival (2 Dec 2026): the OTA room checked in too, then the change itself, for a day or two.
+    ...(fd.upgradeClashes ?? []).map((x) => ({ tone: 'bad', icon: '⇆', title: `${roomShow(x.room)} is checked in, but ${x.guestName ?? 'the guest'} moved${x.toRoom ? ` to ${roomShow(x.toRoom)}` : ''}`,
+      sub: `Djubo marked ${x.extRef} No Show and booked ${x.toRef} instead. ${x.toStayId ? `Free ${roomShow(x.room)}: its money moves to ${roomShow(x.toRoom)}` : `Check the guest in to ${x.toRef} first`}${x.nextGuest ? `. ${x.nextGuest} is booked for ${roomShow(x.room)} tonight: free it first` : ''}`,
+      act: x.toStayId ? 'upMove' : 'goTo', id: x.bookingId, href: '#/rooms/checkin' })),
+    // Djubo's No Shows that need a person (2 Dec 2026): confirm "Did not arrive" (a button for now), a room change noticed
+    // late, and a guest who is in house here.
+    ...(fd.noShows?.inHouse ?? []).map((x) => ({ tone: 'bad', icon: '?', title: `Djubo says no-show, but ${x.guestName ?? 'the guest'} is in house in ${roomShow(x.room)}`,
+      sub: `${x.extRef} marked No Show ${dateTime(x.at)}. Guest left: check out. Djubo is wrong: keep`, act: 'djNsHouse', id: x.bookingId })),
+    ...(fd.noShows?.pending ?? []).flatMap((x) => [
+      ...x.late.map((n) => ({ tone: 'warn', icon: '↑', title: `Was this a room change? ${x.guestName ?? ''}`,
+        sub: `${x.extRef} (${x.rooms ?? '—'}) marked No Show, then ${n.extRef} (${n.rooms ?? '—'}) the same day, more than 30 minutes later. Link them`, act: 'upLink', id: x.bookingId, o: n.id })),
+      ...(x.real ? [{ tone: 'warn', icon: '?', title: `Djubo says no-show: ${x.guestName ?? 'No name'}`,
+        sub: `${x.extRef} · ${x.rooms ?? '—'} · ${x.channel ?? ''} · due ${dayName(x.checkIn)}. No room change. Mark Did not arrive${x.heldPaise ? ` (advance ${rs(x.heldPaise)} held)` : ''}`, act: 'djNoShow', id: x.bookingId }] : [])]),
+    ...(fd.upgrades ?? []).filter((x) => !(fd.upgradeClashes ?? []).some((y) => y.extRef === x.extRef)).map((x) => ({ tone: 'mute', icon: '↑', title: `Room changed on arrival: ${x.guestName ?? ''}`,
+      sub: `${x.channel ?? 'OTA'} ${x.fromRooms ?? x.extRef} → ${x.toRooms ?? x.toRef} · its payment is on the new room's bill`, act: 'goTo', href: '#/rooms/list' })),
     ...fd.alerts.notInDjubo.map((x) => ({ tone: x.level === 'red' ? 'bad' : 'warn', icon: '!', title: `Not in Djubo yet: ${x.guestName}`, sub: `${x.rooms} · ${dayName(x.checkIn)} · made ${x.minutes >= 60 ? `${Math.floor(x.minutes / 60)} h` : `${x.minutes} min`} ago`, act: 'resOpen', id: x.id })),
     ...(fd.alerts.unplaced ? [{ tone: 'bad', icon: '!', title: `Djubo could not place ${plural(fd.alerts.unplaced, 'booking')}`, sub: 'Create it in Djubo by hand', act: 'goTo', href: '#/rooms/list' }] : []),
     ...(cache.stays ?? []).filter((x) => String(x.room).startsWith(WAITING_ROOM)).map((x) => ({ tone: 'warn', icon: '⌂', title: `Waiting for a room: ${x.guestName}`,
@@ -3183,13 +3209,14 @@ function bkEvent(e, many) {
   if (e.kind === 'booked') { const b = e.booked;
     return html`<b>Booked</b>${e.by ? ` by ${e.by}` : ''}${ref}${b.rooms ? ` · ${b.rooms}` : ''}${b.checkIn ? ` · ${dayName(b.checkIn)} → ${dayName(b.checkOut)}` : ''}${b.guests ? ` · ${plural(b.guests, 'guest')}` : ''}${b.amountPaise != null ? ` · ${rs(b.amountPaise)}` : ''}${b.paidPaise ? ` · ${rs(b.paidPaise)} paid` : ''}`; }
   if (e.kind === 'cancelled') return html`<b>Cancelled</b>${e.by ? ` by ${e.by}` : ''}${ref}`;
+  if (e.kind === 'upgraded') return html`<b>Room changed on arrival</b> · ${e.extRef} marked No Show in Djubo${e.changes?.[0] ? html` · <span class="chg">${e.changes[0].to}</span>` : ''}`;
   if (e.kind === 'joined') return html`<b>${e.auto ? 'Joined this stay by itself' : 'Joined this stay'}</b>${ref}${e.beds?.length ? ` · ${e.beds.map(roomShow).join(', ')}` : ''}`;
   return html`${e.by ?? 'Changed'}${ref} · ${e.changes.map((c, i) => html`${i ? ' · ' : ''}${CHG_WORD[c.what] ?? c.what} <span class="chg">${c.what === 'dates' ? `${chgDates(c.from)} → ${chgDates(c.to)}` : `${c.from} → ${c.to}`}</span>`)}`;
 }
 /** Tonight's rooms in Djubo against the rooms here, when they differ. */
 function bkMismatch(r, here) {
   const today = me.business.shiftDay;
-  const tonight = (r.bookings ?? []).filter((k) => bkLive(k) && k.checkIn <= today && k.checkOut > today);
+  const tonight = (r.bookings ?? []).filter((k) => bkLive(k) && !k.upgradedTo && k.checkIn <= today && k.checkOut > today);
   const dj = [...new Set(tonight.flatMap(bkLabels))];
   if (!dj.length) return null;
   const hereK = new Set(here.map(roomKeyOf)); const djK = new Set(dj.map(roomKeyOf));
@@ -3207,7 +3234,7 @@ function roomBookingBox(r, here) {
   const first = list[0]; const lastK = list[list.length - 1];
   const from = list.map((k) => k.checkIn).filter(Boolean).sort()[0]; const to = list.map((k) => k.checkOut).filter(Boolean).sort().reverse()[0];
   const span = { checkIn: from, checkOut: to };
-  const tonight = list.filter((k) => k.checkIn <= today && k.checkOut > today);
+  const tonight = list.filter((k) => !k.upgradedTo && k.checkIn <= today && k.checkOut > today);
   const guests = (tonight.length ? tonight : [lastK]).reduce((t, k) => t + (k.guests ?? 0), 0);
   const chans = [...new Set(list.map(bkChannel))].join(', ');
   const mm = bkMismatch(r, here);
@@ -3218,7 +3245,7 @@ function roomBookingBox(r, here) {
   const seq = []; if (chain) for (const k of list) { const x = bkLabels(k).join(', '); if (x && seq[seq.length - 1] !== x) seq.push(x); }
   const booked = (r.events ?? []).find((e) => e.kind === 'booked');
   return html`<div class="bkbox">
-    <button type="button" class="bkhd" data-act="bkOpen" data-id="${st.id}" aria-expanded="${open}">
+    <button type="button" class="bkhd" data-act="rbBkOpen" data-id="${st.id}" aria-expanded="${open}">
       <span class="grow"><strong>${many ? `${list.length} bookings` : bkRef(first)}</strong> · ${chans} · ${bkSpan(span)} · ${plural(bkNights(span) ?? 0, 'night')}${guests ? ` · ${plural(guests, 'guest')}` : ''}</span>
       <span class="bkmore">${open ? 'Hide details ▴' : 'Details ▾'}</span></button>
     ${mm ? html`<div class="bkwarn"><strong>Tonight Djubo has ${compactRooms(mm.dj)}; here: ${compactRooms(mm.here.map(roomShow))}.</strong>${mm.last ? ` Changed in Djubo ${dateTime(mm.last.at)}${mm.last.by ? ` by ${mm.last.by}` : ''}.` : ''}
@@ -3233,8 +3260,8 @@ function roomBookingBox(r, here) {
       </div>
       ${many ? html`<div class="scroll"><table class="t bktab"><thead><tr><th>Nights</th><th>Booking</th><th>Room</th><th class="num">Total</th><th>Paid before</th></tr></thead><tbody>
         ${list.map((k) => html`<tr class="${bkLow(k) ? 'flag' : k.checkIn <= today && k.checkOut > today ? 'now' : ''}"><td>${bkSpan(k)}${k.checkIn <= today && k.checkOut > today ? html` <span class="small quiet">tonight</span>` : ''}</td>
-          <td>${bkRef(k)}<div class="small quiet">${bkChannel(k)}</div></td><td>${bkLabels(k).join(', ') || '—'}${k.roomType ? html`<div class="small quiet">${k.roomType}${k.guests ? ` · ${plural(k.guests, 'guest')}` : ''}${k.bed ? ` · kept on ${k.bed}` : ''}</div>` : ''}</td>
-          <td class="num">${k.amountPaise == null ? '—' : rs(k.amountPaise)}${bkLow(k) ? html` <span class="status warn">check</span>` : ''}</td>
+          <td>${bkRef(k)}<div class="small quiet">${bkChannel(k)}${k.upgradedTo ? ' · room changed on arrival' : ''}</div></td><td>${bkLabels(k).join(', ') || '—'}${k.upgradedTo ? ` → ${compactRooms(here.map(roomShow))}` : ''}${k.roomType ? html`<div class="small quiet">${k.roomType}${k.guests ? ` · ${plural(k.guests, 'guest')}` : ''}${k.bed ? ` · kept on ${k.bed}` : ''}</div>` : ''}</td>
+          <td class="num">${k.amountPaise == null ? '—' : rs(k.amountPaise)}${bkLow(k) ? html` <span class="status warn">check</span>` : ''}${!k.amountPaise && (r.bookings ?? []).some((y) => y.upgradedTo) ? html`<div class="small quiet">covered by the change</div>` : ''}</td>
           <td>${bkOta(k) ? `Paid to ${bkChannel(k)}` : prepaidOf(k) ? rs(prepaidOf(k)) : 'nothing'}${k.deskPaidPaise ? ` · + ${rs(k.deskPaidPaise)} at reception` : ''}</td></tr>`)}</tbody></table></div>`
       : html`<div class="bkmoney"><div><span>Total</span><b>${first.amountPaise == null ? '—' : rs(first.amountPaise)}</b></div>
           <div><span>Paid before arrival</span><b>${bkOta(first) ? rs(first.paidPaise ?? 0) : rs(prepaidOf(first))}</b><small>${bkOta(first) ? `to ${bkChannel(first)}` : 'booking team'}</small></div>
@@ -3246,7 +3273,36 @@ function roomBookingBox(r, here) {
     </div>` : ''}
   </div>`;
 }
-actions.bkOpen = (d) => { ui.bkOpen = ui.bkOpen === d.id ? null : d.id; rerender(); };
+actions.djNoShow = async (d) => {
+  const x = (ui.fd?.noShows?.pending ?? []).find((y) => y.bookingId === d.id);
+  if (x) await actions.noShow({ kind: 'booking', id: x.bookingId, held: x.heldPaise });
+};
+actions.upLink = async (d) => {
+  const x = (ui.fd?.noShows?.pending ?? []).find((y) => y.bookingId === d.id);
+  const n = x?.late.find((y) => y.id === d.o);
+  if (!x || !n || !confirm(`Link ${x.extRef} to ${n.extRef} as a room change on arrival? Its payment goes on ${n.extRef}'s bill.`)) return;
+  await api('POST', `${B()}/bookings/${x.bookingId}/upgrade-link`, { toId: n.id });
+  flash = { kind: 'ok', text: `${x.extRef} linked to ${n.extRef}: room changed on arrival.` }; route();
+};
+actions.djNsHouse = (d) => {
+  const x = (ui.fd?.noShows?.inHouse ?? []).find((y) => y.bookingId === d.id);
+  if (!x) return;
+  ui.roomBill = null; ui.chartSel = null;
+  ui.drawer = () => html`<div class="dhead"><h2>Djubo says no-show</h2><button class="btn ghost" type="button" data-act="pick" data-k="drawer" data-id="">Close</button></div>
+    <p>${x.extRef} was marked No Show in Djubo on ${dateTime(x.at)}, but ${x.guestName ?? 'the guest'} is in house here in <strong>${roomShow(x.room)}</strong>.</p>
+    <div class="row" style="margin-top:10px"><button class="btn pri" type="button" data-act="roomBill" data-id="${x.stayId}">The guest left: open the bill to check out</button>
+      <button class="btn" type="button" data-act="djNsKeep" data-id="${x.bookingId}">Djubo is wrong: the guest is staying</button></div>
+    <p class="small quiet">"Djubo is wrong" stops this item. Put the booking right in Djubo too, so its next email agrees.</p>`;
+  rerender();
+};
+actions.djNsKeep = async (d) => { await api('POST', `${B()}/bookings/${d.id}/no-show-keep`, {}); ui.drawer = null; flash = { kind: 'ok', text: 'Kept: the guest stays.' }; route(); };
+actions.upMove = async (d) => {
+  const x = (ui.fd?.upgradeClashes ?? []).find((y) => y.bookingId === d.id);
+  if (!x || !confirm(`Free ${roomShow(x.room)} and move ${x.guestName ?? 'the guest'}'s ${x.extRef} (rent and payment) to ${roomShow(x.toRoom)}'s bill?`)) return;
+  const r = await api('POST', `${B()}/bookings/${d.id}/upgrade-move`, {});
+  flash = { kind: 'ok', text: `${roomShow(r.freed)} is free. ${x.extRef} is on ${roomShow(r.to)}'s bill.` }; route();
+};
+actions.rbBkOpen = (d) => { ui.bkOpen = ui.bkOpen === d.id ? null : d.id; rerender(); };
 const PAID_KINDS = ['prepaid', 'receipt', 'advance', 'deposit', 'refund'];
 /** The money on a room bill: Charges and Paid, each with its total, then what is left. */
 function roomBillMoney(r, djWait) {
@@ -3264,6 +3320,7 @@ function roomBillMoney(r, djWait) {
   const rent = (l) => { const k = l.bookingRef ? byRef.get(l.bookingRef) : null;
     if (!k || l.amountPaise < 0) return l.bookingRef ? `Room rent (Djubo ${l.bookingRef})${l.amountPaise < 0 && l.note ? ` · ${l.note}` : ''}` : l.note ?? 'Room charge';
     const n = bkNights(k);
+    if (k.upgradedTo) return html`Room rent · ${bkLabels(k).join(', ')} → ${roomShow(r.stay.room)} · ${bkSpan(k)} <span class="small quiet">· ${bkChannel(k)} ${k.extRef}, room changed on arrival</span>`;
     return html`Room rent · ${bkLabels(k).join(', ') || k.roomType || ''} · ${bkSpan(k)}${n > 1 && k.amountPaise ? html` <span class="small quiet">(${n} nights × ${rs(Math.round(k.amountPaise / n))})</span>` : ''} <span class="small quiet">· ${bkRef(k)}</span>${bkLow(k) ? html` <span class="status warn">check</span>` : ''}`; };
   const chargeRow = (l) => html`<div class="blrow"><span>${l.kind === 'room_rent' ? rent(l)
       : l.kind === 'charge' ? html`Food · ${l.billNo ? html`<a href="#/billno/${l.billNo}">${l.billNo}</a>` : ''}${when(l)}`
@@ -4445,7 +4502,7 @@ async function shiftScreen() {
         <div class="row" style="margin-top:6px"><a class="btn" href="#/rooms/checkin">Go to Check-in</a><a class="btn ghost" href="#/rooms/audit">Night audit (no-shows)</a></div></div>` : ''}
       ${ui.countOn && ui.last && !ui.last.countedAt ? html`<section class="panel blockers"><div class="bh"><h2>${dayName(ui.last.shiftDay)} closed by itself</h2><span class="status warn">Drawer not counted</span></div>
         <p class="small">It closed at ${dateTime(ui.last.closedAt)}. Its cash is still in ${ui.dz ? `${ui.dz.holder}'s` : 'the'} drawer: count it now, or it is counted at the next handover.</p>
-        <div class="row"><a class="btn pri" href="#/handover/count">Count the drawer now</a></div></section>` : ''}
+        <div class="row"><a class="btn pri" href="#/cashbook">Count the drawer now (Cash book)</a></div></section>` : ''}
       ${block ? html`<section class="panel blockers"><div class="bh"><h2>Before you close</h2><span class="status bad">${block}</span></div>
         ${(s.waitingRoom ?? []).length ? html`<div class="msg bad" style="display:block"><strong>Waiting for a room: ${s.waitingRoom.map((x) => x.guestName).join(', ')}</strong>
           <div class="small">Checked in with no room yet. Give each a room (Rooms › Today, Give room) before the day closes.</div>
@@ -4492,28 +4549,17 @@ async function shiftScreen() {
         ${s.creditNotes.length ? html`<div class="sums"><div><strong>Credit notes (money given back)</strong></div>${s.creditNotes.map((n) => html`<div><span>${n.cnNo} on ${n.billNo} · ${n.reason} · ${n.refundMode}</span><span>${rs(-n.totalPaise)}</span></div>`)}</div>` : ''}
         ${s.drawerOuts.length ? html`<div class="sums"><div><strong>Paid out of the drawer</strong></div>${s.drawerOuts.map((o) => html`<div><span>${o.kind === 'refund' ? 'Advance refunded' : 'Paid out'}${o.mode === 'upi' ? ' (UPI)' : ''}${o.note && o.note !== 'Advance refunded' ? ' · ' + o.note : ''} · ${o.byName ?? ''}</span><span>${rs(-o.amountPaise)}</span></div>`)}</div>` : ''}
         `}
-        ${ui.closed || !ui.countOn ? '' : html`<form class="grid2" style="align-items:end"><label class="f">Cash paid out (₹)<input class="in" inputmode="decimal" data-model="outAmount" value="${ui.outAmount ?? ''}"></label>
-          <label class="f">What for<input class="in" data-model="outNote" value="${ui.outNote ?? ''}" placeholder="e.g. Vegetables"></label>
-          <button class="btn" type="submit" data-act="paidOut" data-submit>Record paid out</button></form>`}
+        ${ui.closed ? '' : html`<p class="small quiet">Cash paid out and cash received that is not a bill are entered in the <a href="#/cashbook">Cash book</a>.</p>`}
       </section>
       ${ui.closed || ui.countOn ? '' : html`<form class="panel"><h2>Close the day</h2>${errorBox()}
         <p class="small quiet">Closes ${dayName(s.shiftDay)} now and starts ${dayName(addDays(s.shiftDay, 1))}.${s.openOrders.length ? ` The ${plural(s.openOrders.length, 'open table')} carry on.` : ''} No drawer count (turned off in Settings, Staff).</p>
         ${s.notInDjubo?.length ? html`<label class="f">Why ${plural(s.notInDjubo.length, 'reservation')} made here ${s.notInDjubo.length === 1 ? 'is' : 'are'} not in Djubo yet (required)<input class="in" data-model="djuboReason" value="${ui.djuboReason ?? ''}"></label>` : ''}
         ${s.deskMissing?.length ? html`<label class="f">Why reception's Djubo payments are not in the POS (required)<input class="in" data-model="deskReason" value="${ui.deskReason ?? ''}" placeholder="e.g. Entered in Djubo by mistake"></label>` : ''}
         <button class="btn pri" type="submit" data-act="closeShift" data-submit ${ui.overdue.length || djOpen.length || (s.notCharged ?? []).length || (s.waitingRoom ?? []).length ? 'disabled' : ''}>Close the day</button>${djOpen.length ? html`<p class="small" style="color:var(--warn)">Pick how the ${plural(djOpen.length, 'Djubo payment')} ${djOpen.length === 1 ? 'was' : 'were'} paid first (above).</p>` : ''}</form>`}
-      ${ui.closed || !ui.countOn ? '' : html`<form class="panel"><h2>Count the cash drawer</h2>${errorBox()}
-        ${ui.floatSet ? html`<div class="row between"><span>Float (fixed in Settings)</span><strong>${rs(ui.floatSet)}</strong></div>`
-          : html`<label class="f">Opening float (₹)<input class="in" inputmode="decimal" data-model="float" value="${ui.float ?? ''}"></label>`}
-        <div class="notes">${notes.map((n) => html`<label class="f">₹${n} notes<input class="in" inputmode="numeric" data-model="c${n}" data-note="${n}" value="${ui.counts[n] ?? ''}"></label>`)}
-          <label class="f">Coins and loose (₹)<input class="in" inputmode="decimal" data-model="loose" data-live value="${ui.loose ?? ''}"></label></div>
-        <div class="sums"><div><span>Counted</span><span>${rs(counted)}</span></div>
-          ${cd ? html`<div><span>Should hold</span><span>${rs(cd.expected)}</span></div><div class="big" style="color:var(--bad)"><span>${cd.diff < 0 ? 'Short' : 'Over'}</span><span>${rs(Math.abs(cd.diff))}</span></div>`
-            : html`<div><span class="quiet">What the drawer should hold shows after you close: count first.</span><span></span></div>`}</div>
-        ${cd ? html`<label class="f">Reason for the difference (required)<input class="in" data-model="reason" value="${ui.reason ?? ''}" autofocus></label>` : ''}
-        ${s.notInDjubo?.length ? html`<label class="f">Why ${plural(s.notInDjubo.length, 'reservation')} made here ${s.notInDjubo.length === 1 ? 'is' : 'are'} not in Djubo yet (required)<input class="in" data-model="djuboReason" value="${ui.djuboReason ?? ''}" placeholder="e.g. Entered in Djubo, mail not come yet"></label>` : ''}
-        ${s.deskMissing?.length ? html`<label class="f">Why reception's Djubo payments are not in the POS (required)<input class="in" data-model="deskReason" value="${ui.deskReason ?? ''}" placeholder="e.g. Entered in Djubo by mistake"></label>` : ''}
-        <button class="btn pri" type="submit" data-act="closeShift" data-submit ${ui.overdue.length || djOpen.length || (s.notCharged ?? []).length || (s.waitingRoom ?? []).length ? 'disabled' : ''}>Close the day</button>${djOpen.length ? html`<p class="small" style="color:var(--warn)">Pick how the ${plural(djOpen.length, 'Djubo payment')} ${djOpen.length === 1 ? 'was' : 'were'} paid first (above).</p>` : ''}
-        <p class="small quiet">${Date.now() < ui.endsAt ? `The day ends at ${time(ui.endsAt)} (${dayName(addDays(s.shiftDay, 1))}) and closes by itself then if nobody closes it. Closing now starts ${dayName(addDays(s.shiftDay, 1))} at once: money taken after this goes there.` : ''}</p></form>`}
+      ${ui.closed || !ui.countOn ? '' : html`<section class="panel"><h2>Count the drawer and close the day</h2>${errorBox()}
+        <p>The drawer is counted (the total) and the day closed in the <strong>Cash book</strong>. Clear what is listed here first.</p>
+        <div class="row"><a class="btn pri" href="#/cashbook">Count and close in the Cash book</a></div>
+        <p class="small quiet">${Date.now() < ui.endsAt ? `The day ends at ${time(ui.endsAt)} (${dayName(addDays(s.shiftDay, 1))}) and closes by itself then if nobody closes it; the drawer is counted after in the Cash book.` : ''}</p></section>`}
       ${(ui.last?.noRent ?? []).length ? html`<div class="msg bad" style="display:block;margin-top:14px"><strong>${dayName(ui.last.shiftDay)} closed by itself with no rent for: ${ui.last.noRent.map((x) => `${x.room} · ${x.guestName} (rent till ${dayName(x.coveredTo)})`).join(', ')}</strong>
         <div class="small">Get the nights into Djubo (the rent comes with its email), or a manager extends without Djubo.</div></div>` : ''}
       ${ui.last && can('staff.manage') ? html`<details class="panel" style="margin-top:14px"><summary>Reopen ${dayName(ui.last.shiftDay)} (owner)</summary>
@@ -4523,6 +4569,167 @@ async function shiftScreen() {
   };
   rerender();
 }
+// ---------- the Cash book (owner, 2 Dec 2026): the one page for the cash drawer. Cash in and out that is not a bill,
+// changing the cashier (hand over, take over), the counts (total only) and closing the day's count; every cash entry of a
+// day in time order with a running balance, what the drawer should hold, and the deposits held. Cashiers, managers, owners.
+const CB_IN = [['money_added', 'Money added from owner'], ['other_income', 'Other income'], ['staff_back', 'Staff paid back'], ['deposit', 'Deposit or advance']];
+const CB_OUT = [['expense', 'Expense'], ['staff_advance', 'Staff advance']];
+async function cashBookScreen(dayArg) {
+  try { me = await api('GET', '/me'); } catch { /* keep */ }
+  const today = me.business.shiftDay;
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(dayArg ?? '') && dayArg <= today ? dayArg : today;
+  const [cb, dz, sh] = await Promise.all([api('GET', `${B()}/cashbook?day=${day}`), api('GET', `${B()}/drawer`), day === today ? api('GET', `${B()}/shifts/${day}`).catch(() => null) : null]);
+  ui.cb = cb; ui.cbDz = dz; ui.cbSh = sh; ui.cbDay = day;
+  ui.cbF ??= null; ui.cbKind ??= null;
+  rerender = () => paint(shell('#/cashbook', cashBookView()));
+  rerender();
+}
+function cashBookView() {
+  const cb = ui.cb; const dz = ui.cbDz?.drawer; const day = ui.cbDay; const today = cb.today;
+  const mine = dz && dz.heldBy === me.staff.id;
+  const inSum = cb.list.reduce((t, r) => t + r.inPaise, 0); const outSum = cb.list.reduce((t, r) => t + r.outPaise, 0);
+  const g = (k) => cb.totals[k] ?? { inPaise: 0, outPaise: 0, n: 0 };
+  const sh = ui.cbSh;
+  const s = sh?.summary;
+  const blockers = s ? (sh.overdue?.length ?? 0) + (s.djubo ?? []).filter((x) => !x.settlementId).length + (s.notCharged ?? []).length + (s.waitingRoom ?? []).length : 0;
+  const f = ui.cbF;
+  const amt = (k, ph = 'Amount (₹)') => html`<label class="f">${ph}<input class="in" inputmode="decimal" data-model="${k}" value="${ui[k] ?? ''}"></label>`;
+  const cd = ui.cbDiff;
+  const countBox = html`${amt('cbCounted', 'Cash counted (₹) · the total')}
+    ${cd ? html`<div class="sums"><div><span>Should hold</span><span>${rs(cd.expected)}</span></div><div class="big" style="color:var(--bad)"><span>${cd.diff < 0 ? 'Short' : 'Over'}</span><span>${rs(Math.abs(cd.diff))}</span></div></div>
+      <label class="f">Reason for the difference (required)<input class="in" data-model="cbReason" value="${ui.cbReason ?? ''}" autofocus></label>` : ''}`;
+  const form = () => {
+    if (f === 'in') return html`<form class="panel cbform"><h3>+ Cash in (not a bill)</h3>
+      <div class="chips">${CB_IN.map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.cbKind === k}" data-act="pick" data-k="cbKind" data-id="${k}">${t}</button>`)}</div>
+      ${ui.cbKind ? html`<div class="grid3">${amt('cbAmt')}
+        ${['staff_back', 'deposit'].includes(ui.cbKind) || ui.cbKind === 'money_added' ? html`<label class="f">${ui.cbKind === 'staff_back' ? 'Which staff' : ui.cbKind === 'deposit' ? 'Who it is from' : 'From (optional)'}<input class="in" data-model="cbPerson" value="${ui.cbPerson ?? ''}"></label>` : ''}
+        <label class="f">${ui.cbKind === 'other_income' ? 'What the income is' : ui.cbKind === 'deposit' ? 'For what (e.g. party on 6 Dec)' : 'Note (optional)'}<input class="in" data-model="cbNote" value="${ui.cbNote ?? ''}"></label></div>
+        <div class="row"><button class="btn pri" type="submit" data-act="cbSave" data-dir="in" data-submit>Save</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div>` : ''}</form>`;
+    if (f === 'out') return html`<form class="panel cbform"><h3>− Cash out</h3>
+      <div class="chips">${CB_OUT.map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.cbKind === k}" data-act="pick" data-k="cbKind" data-id="${k}">${t}</button>`)}</div>
+      ${ui.cbKind === 'expense' ? html`<div class="small quiet">Expense head</div><div class="chips">${cb.heads.map((h) => html`<button type="button" class="chip" aria-pressed="${ui.cbHead === h.id}" data-act="pick" data-k="cbHead" data-id="${h.id}">${h.name}</button>`)}
+        <button type="button" class="chip" style="border-style:dashed" data-act="cbNewHead">+ New head</button></div>` : ''}
+      ${ui.cbKind ? html`<div class="grid3">${amt('cbAmt')}
+        ${ui.cbKind === 'staff_advance' ? html`<label class="f">Which staff<input class="in" data-model="cbPerson" value="${ui.cbPerson ?? ''}"></label>` : ''}
+        <label class="f">${ui.cbKind === 'expense' ? 'What for' : 'Note (optional)'}<input class="in" data-model="cbNote" value="${ui.cbNote ?? ''}"></label></div>
+        <div class="row"><button class="btn pri" type="submit" data-act="cbSave" data-dir="out" data-submit>Save</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div>` : ''}</form>`;
+    if (f === 'handover') {
+      const staff = (ui.cbDz?.staff ?? []).filter((x) => x.id !== dz?.heldBy);
+      const to = staff.find((x) => x.id === ui.cbTo);
+      return html`<form class="panel cbform"><h3>Hand over (change cashier)</h3>
+        <label class="f">Taking over<select class="in" data-model="cbTo"><option value="">Choose</option>${staff.map((x) => html`<option value="${x.id}" ${ui.cbTo === x.id ? 'selected' : ''}>${x.name}${x.id === me.staff.id ? ' (you)' : ''}</option>`)}</select></label>
+        ${countBox}
+        ${!mine ? html`<label class="f">${dz?.holder}'s PIN (handing over)<input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="cbFromPin"></label>` : ''}
+        ${ui.cbTo && ui.cbTo !== me.staff.id ? html`<label class="f">${to?.name ?? 'Their'} PIN (accepting)<input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="cbToPin"></label>` : ''}
+        <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="handover" data-submit>Count and hand over</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
+    }
+    if (f === 'takeover') return html`<form class="panel cbform"><h3>Take over from ${dz?.holder} (not here)</h3>${countBox}
+      <p class="small quiet">A manager confirms with their PIN (a manager taking over uses their own). Any difference stays with ${dz?.holder}.</p>
+      <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="takeover" data-submit>Count and take over</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
+    if (f === 'count') return html`<form class="panel cbform"><h3>Count the drawer${ui.cbCountFor ? ` (for ${dayName(ui.cbCountFor)})` : ''}</h3>${countBox}
+      <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="count" data-submit>Save the count</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
+    if (f === 'close') return html`<form class="panel cbform"><h3>Count and close ${dayName(today)}</h3>
+      ${blockers ? html`<div class="msg bad" style="display:block">${plural(blockers, 'thing')} to clear on Day close first. <a href="#/shift">Go to Day close</a></div>` : ''}
+      ${countBox}
+      ${s?.notInDjubo?.length ? html`<label class="f">Why ${plural(s.notInDjubo.length, 'reservation')} made here ${s.notInDjubo.length === 1 ? 'is' : 'are'} not in Djubo yet (required)<input class="in" data-model="cbDjuboReason" value="${ui.cbDjuboReason ?? ''}"></label>` : ''}
+      ${s?.deskMissing?.length ? html`<label class="f">Why reception's Djubo payments are not in the POS (required)<input class="in" data-model="cbDeskReason" value="${ui.cbDeskReason ?? ''}"></label>` : ''}
+      <p class="small quiet">The whole count stays in the drawer: the next day starts from it. The count goes to Bookr.</p>
+      <div class="row"><button class="btn pri" type="submit" data-act="cbClose" data-submit ${blockers ? 'disabled' : ''}>Count and close ${dayName(today)}</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
+    return '';
+  };
+  const sumRow = (t, v, cls = '') => html`<div class="${cls}"><span>${t}</span><span>${rs(v)}</span></div>`;
+  const kindIn = CB_IN.map(([k, t]) => [k, t]); const kindOut = [...CB_OUT, ['deposit_back', 'Deposits given back']];
+  return html`${pageHead(`Cash book · ${dayName(day)}`, `Every cash entry of the day, what the drawer should hold, the counts and the deposits held. Cash in and out, changing the cashier and the counts are done here.`)}
+    <div class="row" style="margin-bottom:10px"><a class="btn" href="#/cashbook/${addDays(day, -1)}">‹ ${dayName(addDays(day, -1))}</a>
+      <input class="in" type="date" style="max-width:170px" value="${day}" max="${today}" data-act-change="cbDayPick" aria-label="Day">
+      ${day < today ? html`<a class="btn" href="#/cashbook/${addDays(day, 1)}">${dayName(addDays(day, 1))} ›</a>` : ''}
+      <span class="grow"></span><button class="btn ghost" type="button" data-act="cbPrint">Print</button><button class="btn ghost" type="button" data-act="cbCsv">Download</button></div>
+    ${errorBox()}
+    ${cb.uncounted && cb.counting ? html`<div class="msg warn" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><span class="grow"><strong>${dayName(cb.uncounted.shift_day)} closed by itself at ${time(cb.uncounted.closed_at)}, drawer not counted.</strong> Count it now: the count goes to Bookr for ${dayName(cb.uncounted.shift_day)}.</span>
+      <button class="btn pri" type="button" data-act="cbForm" data-f="count" data-for="${cb.uncounted.shift_day}">Count now</button></div>` : ''}
+    ${day === today ? html`<div class="cbdrawer"><div><span class="small quiet">Cash drawer</span><strong>${dz ? `Held by ${dz.holder} · since ${dateTime(dz.since)}` : 'Nobody holds it: the next cash taken starts it'}</strong>
+        ${dz ? html`<span class="small quiet">started with ${rs(dz.openingPaise)} (${dz.openingFrom === 'float' ? 'the float' : 'handed over or counted'})</span>` : ''}</div>
+      <div class="row"><button class="btn" type="button" data-act="cbForm" data-f="in">+ Cash in</button><button class="btn" type="button" data-act="cbForm" data-f="out">− Cash out</button>
+        ${dz ? html`${mine ? '' : html`<button class="btn" type="button" data-act="cbForm" data-f="takeover">Take over</button>`}<button class="btn" type="button" data-act="cbForm" data-f="handover">Hand over</button>
+          <button class="btn" type="button" data-act="cbForm" data-f="count">Count</button>` : ''}
+        ${cb.counting && !cb.closed ? html`<button class="btn pri" type="button" data-act="cbForm" data-f="close">Count and close the day</button>` : ''}</div></div>` : ''}
+    ${form()}
+    <div class="kpis">${kpi('Opening cash', rs(cb.opening), 'at the day\'s start')}${kpi('Cash in', rs(inSum), plural(cb.list.filter((r) => r.inPaise).length, 'entry', 'entries'))}${kpi('Cash out', rs(outSum), plural(cb.list.filter((r) => r.outPaise).length, 'entry', 'entries'))}
+      ${kpi('Should hold', rs(cb.closing), day === today ? 'now' : 'at the day\'s close')}
+      ${kpi('Counted', cb.closed?.countedPaise != null ? rs(cb.closed.countedPaise) : cb.closed ? 'Not counted' : 'Day open', cb.closed?.countedPaise != null ? (cb.closed.differencePaise ? `${cb.closed.differencePaise < 0 ? 'short' : 'over'} ${rs(Math.abs(cb.closed.differencePaise))}` : 'agrees') : cb.closed?.auto ? 'closed by itself' : '', cb.closed && cb.closed.countedPaise == null ? 'warn' : '')}</div>
+    <div class="two" style="margin-top:12px">
+      <section class="panel"><h2>Cash in</h2><div class="sums">${sumRow(`Restaurant bills paid in cash (${g('bills').n})`, g('bills').inPaise)}${sumRow(`Room and credit receipts in cash (${g('receipts').n})`, g('receipts').inPaise)}
+        ${kindIn.filter(([k]) => g(k).n).map(([k, t]) => sumRow(`${t} (${g(k).n})`, g(k).inPaise))}${sumRow('Total in', inSum, 'big')}</div></section>
+      <section class="panel"><h2>Cash out</h2><div class="sums">${cb.byHead.map((h) => sumRow(`Expense · ${h.head}`, h.paise))}
+        ${kindOut.filter(([k]) => k !== 'expense' && g(k).n).map(([k, t]) => sumRow(`${t} (${g(k).n})`, g(k).outPaise))}
+        ${g('paid_out').n ? sumRow(`Paid out (before the Cash book) (${g('paid_out').n})`, g('paid_out').outPaise) : ''}${g('refunds').n ? sumRow(`Refunds in cash (${g('refunds').n})`, g('refunds').outPaise) : ''}
+        ${sumRow('Total out', outSum, 'big')}</div></section></div>
+    ${cb.counts.length ? html`<section class="panel" style="margin-top:12px"><h2>Handovers and counts</h2><div class="scroll"><table class="t"><thead><tr><th>Time</th><th>What</th><th class="num">Counted</th><th class="num">Should hold</th><th class="num">Difference</th><th>Reason</th></tr></thead><tbody>
+      ${cb.counts.map((x) => html`<tr><td>${time(x.at)}</td><td>${x.kind === 'handover' ? `${x.holder} → ${x.to ?? ''}` : x.kind === 'takeover' ? `Taken over from ${x.holder}` : x.kind === 'day_close' ? `Day closed · ${x.holder}` : `Counted · ${x.holder}`}</td>
+        <td class="num">${x.counted == null ? '—' : rs(x.counted)}</td><td class="num">${x.expected == null ? '—' : rs(x.expected)}</td><td class="num" style="${x.diff ? 'color:var(--bad)' : ''}">${x.diff ? rs(x.diff) : x.diff === 0 ? 'agrees' : '—'}</td><td>${x.reason ?? ''}</td></tr>`)}</tbody></table></div></section>` : ''}
+    <section class="panel" style="margin-top:12px"><h2>Every cash entry, in time order</h2>
+      <div class="scroll"><table class="t cbtab"><thead><tr><th>Time</th><th>What</th><th>Bill / receipt · from</th><th class="num">In</th><th class="num">Out</th><th class="num">Balance</th></tr></thead><tbody>
+        <tr><td>${me.business.shift_start_hour}:00</td><td>Opening</td><td></td><td></td><td></td><td class="num">${rs(cb.opening)}</td></tr>
+        ${cb.list.map((r) => html`<tr><td>${time(r.at)}</td><td>${r.what}</td><td>${r.ref ? html`<span class="ref">${r.ref}</span>` : ''}${r.ref && r.who ? ' · ' : ''}${r.who ?? ''}</td>
+          <td class="num" style="color:var(--go)">${r.inPaise ? rs(r.inPaise) : ''}</td><td class="num" style="color:var(--bad)">${r.outPaise ? `−${rs(r.outPaise)}` : ''}</td><td class="num">${rs(r.balancePaise)}</td></tr>`)}
+        ${cb.list.length ? '' : html`<tr><td colspan="6" class="quiet">No cash entries this day.</td></tr>`}</tbody></table></div></section>
+    <section class="panel" style="margin-top:12px"><h2>Deposits and advances held</h2>
+      ${cb.held.length ? html`<div class="sums">${cb.held.map((d) => html`<div><span>${d.person ?? ''}${d.note ? ` · ${d.note}` : ''} · ${dayName(d.shiftDay)}${d.by ? ` · taken by ${d.by}` : ''}</span>
+        <span>${rs(d.amountPaise)} <button class="btn sm" type="button" data-act="cbDepBack" data-id="${d.id}">Give back</button> <button class="btn sm ghost" type="button" data-act="cbDepUsed" data-id="${d.id}">Used</button></span></div>`)}</div>`
+        : html`<p class="quiet small">None held.</p>`}</section>`;
+}
+actions.cbDayPick = (d, el) => { const v = el?.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) go(`#/cashbook/${v}`); };
+actions.cbForm = (d) => {
+  Object.assign(ui, { cbF: d.f || null, cbKind: null, cbHead: null, cbAmt: '', cbPerson: '', cbNote: '', cbCounted: '', cbReason: '', cbDiff: null, cbTo: '', cbFromPin: '', cbToPin: '', cbCountFor: d.for || null });
+  ui.error = null; rerender();
+};
+actions.cbSave = async (d) => {
+  await api('POST', `${B()}/cashbook/entries`, { kind: ui.cbKind, amount: ui.cbAmt ?? '', person: ui.cbPerson || undefined, note: ui.cbNote || undefined, headId: ui.cbHead || undefined });
+  flash = { kind: 'ok', text: `${d.dir === 'in' ? 'Cash in' : 'Cash out'} ${rs(toPaise(ui.cbAmt) ?? 0)} recorded.` }; ui.cbF = null; route();
+};
+actions.cbNewHead = async () => {
+  const name = prompt('New expense head (e.g. Laundry)');
+  if (!name || !name.trim()) return;
+  const r = await api('POST', `${B()}/cashbook/heads`, { name });
+  ui.cb.heads = [...ui.cb.heads, { id: r.id, name: r.name }]; ui.cbHead = r.id; rerender();
+};
+/** The drawer's count, total only (owner, 2 Dec 2026). The expected amount comes back only after counting, with the reason asked. */
+const cbCount = () => ({ loose: ui.cbCounted || '0' });
+const cbTry = async (fn) => {
+  try { return await fn(); } catch (e) {
+    if (e instanceof ApiError && e.code === 'count_differs') { ui.cbDiff = { expected: Number(e.data.expectedPaise), diff: Number(e.data.differencePaise) }; ui.error = null; rerender(); return null; }
+    throw e;
+  }
+};
+actions.cbDrawer = async (d) => {
+  const path = d.f === 'takeover' ? 'takeover' : d.f === 'count' ? 'count' : 'handover';
+  const r = await cbTry(() => api('POST', `${B()}/drawer/${path}`, { counted: cbCount(), reason: ui.cbReason, toId: ui.cbTo, fromPin: ui.cbFromPin, toPin: ui.cbToPin }));
+  if (!r) return;
+  flash = { kind: r.differencePaise ? 'warn' : 'ok', text: r.message }; ui.cbF = null; me = await api('GET', '/me'); route();
+};
+actions.cbClose = async () => {
+  const r = await cbTry(() => api('POST', `${B()}/shifts/${ui.cb.today}/close`, { counted: cbCount(), reason: ui.cbReason, openingFloat: '0', djuboReason: ui.cbDjuboReason, deskReason: ui.cbDeskReason }));
+  if (!r) return;
+  flash = { kind: r.differencePaise ? 'warn' : 'ok', text: `${dayName(ui.cb.today)} closed. ${r.message}` }; ui.cbF = null; me = await api('GET', '/me'); route();
+};
+actions.cbDepBack = async (d) => {
+  const x = ui.cb.held.find((y) => y.id === d.id);
+  if (!x || !confirm(`Give ${rs(x.amountPaise)} back in cash to ${x.person ?? 'them'}? A manager approves.`)) return;
+  await api('POST', `${B()}/cashbook/deposits/${d.id}/back`, {});
+  flash = { kind: 'ok', text: `${rs(x.amountPaise)} given back to ${x.person ?? ''}.` }; route();
+};
+actions.cbDepUsed = async (d) => {
+  const x = ui.cb.held.find((y) => y.id === d.id);
+  const note = x && prompt(`What was ${x.person ?? 'the'} deposit of ${rs(x.amountPaise)} used for? (e.g. the party bill C2612…)`);
+  if (!note || !note.trim()) return;
+  await api('POST', `${B()}/cashbook/deposits/${d.id}/used`, { note });
+  flash = { kind: 'ok', text: 'Marked used.' }; route();
+};
+actions.cbPrint = () => window.print();
+actions.cbCsv = () => downloadCsv(`cash-book-${ui.cbDay}.csv`, [['Time', 'What', 'Bill or receipt', 'From / note', 'In (Rs)', 'Out (Rs)', 'Balance (Rs)'],
+  ['', 'Opening', '', '', '', '', rupees(ui.cb.opening)],
+  ...ui.cb.list.map((r) => [time(r.at), r.what, r.ref ?? '', r.who ?? '', r.inPaise ? rupees(r.inPaise) : '', r.outPaise ? rupees(r.outPaise) : '', rupees(r.balancePaise)])]);
+
 const NOTE_VALUES = ['2000', '500', '200', '100', '50', '20', '10'];
 root.addEventListener('input', (ev) => { const n = ev.target.dataset?.note; if (n) { ui.counts[n] = ev.target.value; refocus(ev.target.dataset.model, () => rerender()); } });
 actions.paidOut = async () => {
@@ -6236,6 +6443,9 @@ async function exceptionsScreen(day = me.business.shiftDay) {
     ${(d.selfApprovals ?? []).length ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><b>Approved by staff with their own PIN: ${d.selfApprovals.length}</b>
       <div class="small">Steps that need a manager, approved by a cashier the owner ticked for them (Settings › Staff, May approve).</div>
       ${d.selfApprovals.map((x) => html`<div>${time(x.at)} · ${x.by ?? '?'} · ${x.what}${x.paise ? ` · ${rs(x.paise)}` : ''}</div>`)}</div>` : ''}
+    ${(d.managerApprovals ?? []).length ? html`<div class="msg" style="display:block;margin-bottom:12px"><b>Approved by managers: ${d.managerApprovals.length}</b>
+      <div class="small">Every step a manager approved with their PIN, for themselves or for the person who asked.</div>
+      ${d.managerApprovals.map((x) => html`<div>${time(x.at)} · ${x.by ?? '?'} · ${x.what}${x.paise ? ` · ${rs(x.paise)}` : ''}${x.askedBy ? ` · asked by ${x.askedBy}` : ''}</div>`)}</div>` : ''}
     ${(d.djuboCovered ?? []).length ? html`<div class="msg" style="display:block;margin-bottom:12px"><b>Taken in Djubo, covered by POS receipts: ${d.djuboCovered.length}</b>
       ${d.djuboCovered.map((x) => html`<div>${x.guestName ?? ''} · Djubo ${x.extRef} ${rs(x.deskPaidPaise)}${x.enteredBy ? ` by ${x.enteredBy}` : ''} · covered by ${x.coveredBy.join(', ')}</div>`)}
       <div class="small quiet">Anything still owed shows on the guest's bill and must be paid before check-out.</div></div>` : ''}
@@ -6597,7 +6807,7 @@ async function settingsScreen(tab = 'menu') {
       <div class="scroll"><table class="t"><thead><tr><th>Name</th><th>Role</th><th>Sign-in</th><th>Approve counts</th><th>May approve</th></tr></thead><tbody>
         ${ui.staff.filter((s) => !s.support).map((s) => html`<tr><td>${s.name}${s.active ? '' : ' (inactive)'}</td><td>${s.role}</td><td>${s.email ?? ''}${s.hasPin ? ' · PIN set' : ''}</td>
           <td><label class="tickline"><input type="checkbox" data-act-change="staffCountApprove" data-id="${s.id}" ${s.countApprove ? 'checked' : ''} ${s.role === 'owner' ? 'disabled' : ''} aria-label="${s.name} may approve counts"> ${s.role === 'owner' ? 'always' : ''}</label></td>
-          <td>${['owner', 'manager'].includes(s.role) ? html`<span class="small quiet">everything</span>` : html`${apSummary(s)} <button class="btn sm" type="button" data-act="apEdit" data-id="${s.id}">${ui.apFor === s.id ? 'Editing' : 'Set'}</button>`}</td>
+          <td>${s.role === 'owner' ? html`<span class="small quiet">everything</span>` : html`${apSummary(s)} <button class="btn sm" type="button" data-act="apEdit" data-id="${s.id}">${ui.apFor === s.id ? 'Editing' : 'Set'}</button>`}</td>
           <td class="act">${iconBtn('staffEdit', s.id, 'edit', `Edit ${s.name}`)}</td></tr>`)}</tbody></table></div>
       <p class="small quiet">Approve counts: may approve a stock count (Stock › Count) or send rows back to be counted again. The Owner always may; a new manager starts ticked.
         May approve: steps that need a manager's PIN which this cashier or captain may approve with their own PIN. Each one shows on the Daily check.</p>
@@ -9349,7 +9559,9 @@ actions.svAccess = async (d, el) => {
 actions.svNewTick = (d, el) => { const t = new Set(ui.svAccess ?? ['serve']); if (el.checked) t.add(d.a); else t.delete(d.a); ui.svAccess = PHONE_ACCESS.map(([a]) => a).filter((a) => t.has(a)); if (d.a === 'admin') rerender(); };
 // ---------- what a cashier or captain may approve with their own PIN (owner, 1 Dec 2026)
 function apSummary(st) {
+  if (st.role === 'manager' && !st.approves?.limited) return html`<span class="small quiet">everything</span>`;
   const k = Object.keys(st.approves?.keys ?? {});
+  if (st.role === 'manager') return html`<span class="small">${k.length} of ${ui.apList.length}${st.approves.nightOnly ? ` · ${ui.apNight - 12} pm–${me.business.shift_start_hour} am only` : ''}</span>`;
   if (!k.length) return html`<span class="small quiet">nothing</span>`;
   return html`<span class="small">${plural(k.length, 'step')}${st.approves.nightOnly ? ` · ${ui.apNight - 12} pm–${me.business.shift_start_hour} am only` : ''}</span>`;
 }
@@ -9357,33 +9569,40 @@ function apEditor() {
   const st = ui.staff.find((x) => x.id === ui.apFor);
   if (!st) return '';
   const d = ui.apDraft;
-  const groups = [...new Set(ui.apList.map((a) => a.group))];
-  return html`<section class="panel" style="margin-top:12px;border-color:var(--pri-line)"><h2>${st.name} may approve with their own PIN</h2>
-    <p class="small quiet">Ticked steps no longer need a manager's PIN for ${st.name}: they choose "Me" and type their own PIN. Above a limit, a manager's PIN is still needed. Leave a limit empty for no limit.</p>
-    ${groups.map((g) => html`<h3 style="margin-top:10px">${g}</h3><div class="ap-grid">${ui.apList.filter((a) => a.group === g).map((a) => html`<div class="ap-row">
+  const mgr = st.role === 'manager';
+  const list = ui.apList.filter((a) => mgr || !a.managerOnly);
+  const groups = [...new Set(list.map((a) => a.group))];
+  return html`<section class="panel" style="margin-top:12px;border-color:var(--pri-line)"><h2>${mgr ? `What ${st.name} (manager) may do` : `${st.name} may approve with their own PIN`}</h2>
+    <p class="small quiet">${mgr ? `A manager has everything ticked unless you untick it. Unticked: ${st.name} needs your PIN (or another manager's) for that step, and an unticked manager screen is hidden. Above a limit, you or another manager approve.`
+      : `Ticked steps no longer need a manager's PIN for ${st.name}: they choose "Me" and type their own PIN. Above a limit, a manager's PIN is still needed.`} Leave a limit empty for no limit.</p>
+    ${groups.map((g) => html`<h3 style="margin-top:10px">${g}</h3><div class="ap-grid">${list.filter((a) => a.group === g).map((a) => html`<div class="ap-row">
       <label class="tickline"><input type="checkbox" data-act-change="apTick" data-k="${a.key}" ${d.keys[a.key] ? 'checked' : ''}> ${a.label}</label>
       ${a.cap && d.keys[a.key] ? html`<label class="small ap-cap">up to ₹<input class="in" inputmode="decimal" data-model="apCap_${a.key}" value="${ui[`apCap_${a.key}`] ?? ''}" placeholder="no limit" aria-label="Limit for ${a.label}"></label>` : ''}</div>`)}</div>`)}
     <label class="tickline" style="margin-top:12px"><input type="checkbox" data-act-change="apNightTick" ${d.nightOnly ? 'checked' : ''}> Only at night (${ui.apNight - 12} pm to ${me.business.shift_start_hour} am)</label>
     <div class="row" style="margin-top:12px"><button class="btn pri" type="button" data-act="apSave">Save</button><button class="btn" type="button" data-act="apCancel">Cancel</button>
-      <button class="btn ghost" type="button" data-act="apNone">Untick all</button></div></section>`;
+      <button class="btn ghost" type="button" data-act="apNone">Untick all</button>${mgr ? html`<button class="btn ghost" type="button" data-act="apAll">Tick all</button>` : ''}</div></section>`;
 }
 actions.apEdit = (d) => {
   const st = ui.staff.find((x) => x.id === d.id);
   ui.apFor = d.id;
-  ui.apDraft = { keys: Object.fromEntries(Object.keys(st.approves?.keys ?? {}).map((k) => [k, true])), nightOnly: !!st.approves?.nightOnly };
+  // A manager with nothing set has everything (1 Dec 2026): the editor starts all ticked.
+  const all = st.role === 'manager' && !st.approves?.limited;
+  ui.apDraft = { keys: Object.fromEntries((all ? ui.apList.map((a) => a.key) : Object.keys(st.approves?.keys ?? {})).map((k) => [k, true])), nightOnly: !!st.approves?.nightOnly };
   for (const a of ui.apList) { const c = st.approves?.keys?.[a.key]?.capPaise; ui[`apCap_${a.key}`] = c ? String(c / 100) : ''; }
   rerender();
 };
 actions.apTick = (d, el) => { if (el.checked) ui.apDraft.keys[d.k] = true; else delete ui.apDraft.keys[d.k]; rerender(); };
 actions.apNightTick = (_d, el) => { ui.apDraft.nightOnly = el.checked; rerender(); };
 actions.apNone = () => { ui.apDraft.keys = {}; rerender(); };
+actions.apAll = () => { ui.apDraft.keys = Object.fromEntries(ui.apList.map((a) => [a.key, true])); rerender(); };
 actions.apCancel = () => { ui.apFor = null; rerender(); };
 actions.apSave = async () => {
   const keys = Object.fromEntries(Object.keys(ui.apDraft.keys).map((k) => [k, { cap: (ui[`apCap_${k}`] ?? '').trim() || null }]));
   const st = ui.staff.find((x) => x.id === ui.apFor);
   const r = await api('PUT', `${B()}/staff/${ui.apFor}/approves`, { keys, nightOnly: ui.apDraft.nightOnly });
   st.approves = r.approves; ui.apFor = null;
-  flash = { kind: 'ok', text: `${st.name} may approve ${plural(Object.keys(r.approves?.keys ?? {}).length, 'step')} with their own PIN.` }; rerender();
+  flash = { kind: 'ok', text: st.role === 'manager' ? (r.approves ? `${st.name} may now do ${Object.keys(r.approves.keys).length} of ${ui.apList.length}.` : `${st.name} may do everything a manager does.`)
+    : `${st.name} may approve ${plural(Object.keys(r.approves?.keys ?? {}).length, 'step')} with their own PIN.` }; rerender();
 };
 actions.staffCountApprove = async (d, el) => {
   const s = ui.staff.find((x) => x.id === d.id);

@@ -25,10 +25,22 @@ export const APPROVALS = [
   { key: 'room_cn', group: 'Rooms', label: 'A room credit note', cap: true },
   { key: 'new_credit', group: 'Credit and drawer', label: 'Open a new credit account', cap: false },
   { key: 'drawer_takeover', group: 'Credit and drawer', label: 'Take over the drawer from someone who left', cap: false },
+  // A manager's own screens and actions (owner, 1 Dec 2026): ticked for every manager unless the owner unticks them.
+  { key: 'reports_view', group: 'Manager screens', label: 'See reports and the Daily check', cap: false, managerOnly: true },
+  { key: 'menu_edit', group: 'Manager screens', label: 'Edit the menu, prices and reason lists', cap: false, managerOnly: true },
+  { key: 'stock_edit', group: 'Manager screens', label: 'Stock: items, recipes, receiving, transfers, breakage, counts', cap: false, managerOnly: true },
+  { key: 'drawer_float', group: 'Manager screens', label: 'Set the drawer float', cap: false, managerOnly: true },
+  { key: 'serve_manage', group: 'Manager screens', label: 'Serving: mark served, undo, see photos', cap: false, managerOnly: true },
+  { key: 'whatsapp_edit', group: 'Manager screens', label: 'WhatsApp reading on or off for a group', cap: false, managerOnly: true },
 ] as const;
+/** A manager's actions that the owner may take away (1 Dec 2026), and the tick each one follows. */
+export const ACTION_KEY: Record<string, ApprovalKey> = { 'bills.void': 'bill_void', 'receipts.cancel': 'receipt_cancel', 'reports.view': 'reports_view',
+  'menu.edit': 'menu_edit', 'stock.edit': 'stock_edit', 'drawer.float': 'drawer_float', 'serve.manage': 'serve_manage', 'whatsapp.edit': 'whatsapp_edit' };
+export const isManagerOnly = (k: string) => APPROVALS.some((a) => a.key === k && 'managerOnly' in a);
 export type ApprovalKey = (typeof APPROVALS)[number]['key'];
 export type Need = { key: ApprovalKey; paise?: number };
-export type Approves = { keys: Partial<Record<ApprovalKey, { capPaise?: number | null }>>; nightOnly?: boolean };
+/** limited: a manager the owner restricted (only the ticked keys); without it a manager may do everything. */
+export type Approves = { keys: Partial<Record<ApprovalKey, { capPaise?: number | null }>>; nightOnly?: boolean; limited?: boolean };
 
 const KEYS = new Set<string>(APPROVALS.map((a) => a.key));
 export const NIGHT_FROM_HOUR = 22;
@@ -38,13 +50,14 @@ export function readApproves(raw: unknown): Approves | null {
   let v: unknown = raw;
   if (typeof raw === 'string') { try { v = JSON.parse(raw); } catch { return null; } }
   if (!v || typeof v !== 'object') return null;
-  const o = v as { keys?: Record<string, unknown>; nightOnly?: unknown };
+  const o = v as { keys?: Record<string, unknown>; nightOnly?: unknown; limited?: unknown };
   const keys: Approves['keys'] = {};
   for (const [k, x] of Object.entries(o.keys ?? {})) {
     if (!KEYS.has(k)) continue;
     const cap = x && typeof x === 'object' ? (x as { capPaise?: unknown }).capPaise : null;
     keys[k as ApprovalKey] = { capPaise: typeof cap === 'number' && Number.isInteger(cap) && cap > 0 ? cap : null };
   }
+  if (o.limited === true) return { keys, nightOnly: o.nightOnly === true, limited: true };
   return Object.keys(keys).length ? { keys, nightOnly: o.nightOnly === true } : null;
 }
 
@@ -70,4 +83,10 @@ export function covers(a: Approves | null, needs: Need[], t: number, shiftStartH
   }
   if (a.nightOnly && !isNight(t, shiftStartHour)) return { ok: false, why: `your approvals work only from ${NIGHT_FROM_HOUR - 12} pm to ${shiftStartHour} am` };
   return { ok: true };
+}
+
+/** A manager's steps: everything unless the owner restricted them; then only their ticks, limits and hours. */
+export function managerCovers(a: Approves | null, needs: Need[], t: number, shiftStartHour: number): { ok: true } | { ok: false; why: string } {
+  if (!a || !a.limited || !needs.length) return { ok: true };
+  return covers(a, needs, t, shiftStartHour);
 }

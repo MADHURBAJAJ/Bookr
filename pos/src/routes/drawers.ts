@@ -31,17 +31,24 @@ export async function openDrawer(db: DB, bid: string): Promise<DrawerRow | null>
 
 /** Cash into and out of the drawer between `from` (after) and `to` (up to): cash payments, cash paid out and refunded. */
 export async function cashBetween(db: DB, bid: string, from: number, to: number) {
-  const r = await one<{ inP: number; outP: number; cnP: number }>(db, `SELECT
+  const r = await one<{ inP: number; outP: number; cnP: number; ceIn: number; ceOut: number }>(db, `SELECT
       (SELECT coalesce(sum(amount_paise), 0) FROM payments WHERE business_id = ? AND mode = 'cash' AND at > ? AND at <= ? AND ${counterMoney('payments.settlement_id')}) AS inP,
       (SELECT coalesce(sum(amount_paise), 0) FROM drawer_outs WHERE business_id = ? AND mode = 'cash' AND at > ? AND at <= ?) AS outP,
-      (SELECT coalesce(sum(total_paise), 0) FROM credit_notes WHERE business_id = ? AND refund_mode = 'cash' AND at > ? AND at <= ?) AS cnP`,
-    bid, from, to, bid, from, to, bid, from, to);
-  return { inPaise: r!.inP, outPaise: r!.outP + r!.cnP };
+      (SELECT coalesce(sum(total_paise), 0) FROM credit_notes WHERE business_id = ? AND refund_mode = 'cash' AND at > ? AND at <= ?) AS cnP,
+      -- The Cash book's entries (2 Dec 2026): money added, other income, staff paid back, deposits in; expenses, staff advances, deposits given back out.
+      (SELECT coalesce(sum(amount_paise), 0) FROM cash_entries WHERE business_id = ? AND dir = 'in' AND at > ? AND at <= ?) AS ceIn,
+      (SELECT coalesce(sum(amount_paise), 0) FROM cash_entries WHERE business_id = ? AND dir = 'out' AND at > ? AND at <= ?) AS ceOut`,
+    bid, from, to, bid, from, to, bid, from, to, bid, from, to, bid, from, to);
+  return { inPaise: r!.inP + r!.ceIn, outPaise: r!.outP + r!.cnP + r!.ceOut };
 }
 
-/** When the next drawer starts counting cash: the close of the last one. */
+/**
+ * When the next drawer starts counting cash: the close of the last one, or of the last day closed if later (2 Dec 2026:
+ * with no drawer ever opened, a first count expected every rupee the POS ever took).
+ */
 async function lastClose(db: DB, bid: string) {
-  return (await one<{ t: number | null }>(db, 'SELECT max(closed_at) AS t FROM drawers WHERE business_id = ?', bid))!.t ?? 0;
+  return (await one<{ t: number | null }>(db, `SELECT max(coalesce((SELECT max(closed_at) FROM drawers WHERE business_id = ?1), 0),
+    coalesce((SELECT max(closed_at) FROM shift_closes WHERE business_id = ?1), 0)) AS t`, bid))!.t ?? 0;
 }
 
 /** Opens a drawer for this person, from the last close, starting with the float. Used when the first cash comes in. */
@@ -65,7 +72,7 @@ export async function cashGuard(c: Context<AppEnv>, cash: boolean) {
     throw new HTTPException(409, { message: `The cash drawer is with ${open.holder}. ${open.holder} hands it over first, or you take it over.`,
       cause: { code: 'drawer_held', holder: open.holder, holderId: open.held_by } });
   }
-  if (isManager(c)) return;   // counted in the next drawer
+  // A manager or owner with nobody on the drawer holds it themselves (2 Dec 2026), the same as a cashier.
   const float = (await one<{ f: number }>(db, 'SELECT float_paise AS f FROM businesses WHERE id = ?', bid))!.f;
   try { await startDrawer(db, bid, staff.id, float, 'float'); } catch (e) { if (!isUniqueViolation(e)) throw e; return cashGuard(c, cash); }
 }
@@ -108,8 +115,8 @@ export function closeDrawerStmts(db: DB, bid: string, dr: DrawerRow, close: { ki
     // A day that closed by itself while this drawer was open is counted now, with this drawer (24 Nov 2026).
     stmt(db, `INSERT INTO outbox (id, business_id, kind, body, created_at)
       SELECT lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-8' || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))),
-        ?, 'shift_closed', json_object('shiftDay', shift_day, 'closedAt', closed_at, 'closedBy', ?, 'countedPaise', ?, 'expectedPaise', ?, 'differencePaise', ?,
-        'differenceReason', ?, 'countedWithDrawer', ?), ?
+        ?, 'shift_closed', json_object('shiftDay', shift_day, 'closedAt', closed_at, 'closedBy', ?, 'auto', json('true'), 'drawerCounted', json('true'), 'countedPaise', ?,
+        'expectedPaise', ?, 'differencePaise', ?, 'differenceReason', ?, 'countedWithDrawer', ?), ?
       FROM shift_closes WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at > ?`,
       bid, close.byName, close.countedPaise, close.expected, close.diff, close.reason, dr.id, close.t, bid, dr.opened_at),
     stmt(db, `UPDATE shift_closes SET counted_at = ?, counted = ?, counted_paise = ?, expected_paise = ?, difference_paise = ?, difference_reason = ?, closed_by = ?,

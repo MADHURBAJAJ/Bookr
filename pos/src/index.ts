@@ -1,4 +1,5 @@
 import { app, staffIcon, staffLabel } from './app';
+import { upgradesAll } from './upgrades';
 import { advancesAll } from './booking-advances';
 import { autoExtendAll } from './auto-extend';
 import { sendAll } from './sync';
@@ -44,6 +45,8 @@ export default {
       // Booking team advances (30 Nov 2026): new ones to Bookr, and receipts for those Bookr confirmed.
       .then(() => advancesAll(env)).catch((e) => console.error('advances', e)).then(() => sendAll(env))
       // Extensions for rooms the guest already has join the stay by themselves (1 Dec 2026).
+      // Room changes on arrival (2 Dec 2026): Djubo's No Show and the new Direct booking, before extensions are looked at.
+      .then(() => upgradesAll(env)).catch((e) => console.error('upgrades', e))
       .then(() => autoExtendAll(env)).catch((e) => console.error('auto extend', e))
       // Each booking's mail history (26 Nov 2026): the mails kept before it began are added a batch at a time.
       .then(() => buildHistory(env)).catch((e) => console.error('mail history', e)));
