@@ -53,10 +53,13 @@ describe('POS cash book entries', () => {
     await send([entry({ entryId: 'a', dir: 'in', kind: 'money_added', head: null, amountPaise: 100000, at: at(8, 30) }),
       entry({ entryId: 'b', dir: 'in', kind: 'other_income', head: null, person: null, note: 'locker', amountPaise: 5000, at: at(9) }),
       entry({ entryId: 'c', dir: 'out', kind: 'expense', amountPaise: 45000, at: at(10) }),
-      entry({ entryId: 'd', dir: 'none', kind: 'deposit_used', head: null, refId: 'x', amountPaise: 30000, at: at(11) })]);
+      entry({ entryId: 'd', dir: 'none', kind: 'deposit_used', head: null, refId: 'x', amountPaise: 30000, at: at(11) }),
+      entry({ entryId: 'e', dir: 'out', kind: 'taken_out', head: null, person: 'Owner', note: 'safe', amountPaise: 20000, at: at(22) })]);
     const k = (await dayCheck(env.DB, bid, DAY))!;
-    expect(k.cash).toMatchObject({ paise: 200000, shouldHoldPaise: 260000, state: 'notClosed',
-      book: { n: 4, inPaise: 105000, outPaise: 45000, byKind: { money_added: 100000, other_income: 5000, expense: 45000, deposit_used: 30000 } } });
+    // Cash handed over leaves the drawer but is not an expense.
+    expect(k.cash).toMatchObject({ paise: 200000, shouldHoldPaise: 240000, state: 'notClosed',
+      book: { n: 5, inPaise: 105000, outPaise: 65000, byKind: { money_added: 100000, other_income: 5000, expense: 45000, deposit_used: 30000, taken_out: 20000 } } });
+    expect(k.cash.book.entries[4]).toMatchObject({ kind: 'taken_out', dir: 'out', what: 'Owner · safe' });
     expect(k.cash.book.entries[1]).toMatchObject({ kind: 'other_income', what: 'locker' });
   });
 });

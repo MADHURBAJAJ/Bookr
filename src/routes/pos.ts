@@ -265,7 +265,7 @@ async function fileAdvance(db: DB, bid: string, id: string, body: Obj | null, t:
   }
 }
 
-const CASH_KINDS = ['money_added', 'other_income', 'staff_back', 'deposit', 'expense', 'staff_advance', 'deposit_back', 'deposit_used'];
+const CASH_KINDS = ['money_added', 'other_income', 'staff_back', 'deposit', 'expense', 'staff_advance', 'deposit_back', 'deposit_used', 'taken_out'];
 /** Files one cash_entry message (POS Cash book, 2 Dec 2026): the entry as the POS now has it, and the message itself. */
 async function fileCashEntry(db: DB, bid: string, id: string, body: Obj | null, t: number): Promise<{ ok: true } | { ok: false; error: string }> {
   const keep = (outcome: 'stored' | 'rejected', entryId: string | null, note: string | null) => stmt(db,
