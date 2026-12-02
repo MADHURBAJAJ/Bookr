@@ -675,15 +675,19 @@ actions.advLinkHere = async (d) => {
 
 async function counterScreen() {
   const today = me.business.shiftDay;
-  const [{ orders, tables, tablesFixed, sections }, fd, chart] = await Promise.all([
+  // Everything at once (owner, 2 Dec 2026: the counter must be very fast).
+  const [{ orders, tables, tablesFixed, sections }, fd, chart, , live, radv] = await Promise.all([
     api('GET', B() + '/orders'),
     api('GET', B() + '/frontdesk/today').catch(() => null),
     api('GET', `${B()}/frontdesk/chart?from=${today}&days=1`).catch(() => null),
     load('stays'),
+    api('GET', B() + '/serving/live').catch(() => ({ lines: [] })),
+    can('pos.view') ? api('GET', B() + '/restaurant-advances').catch(() => ({ advances: [] })) : { advances: [] },
+    can('debtors.receive') ? load('payAccounts').catch(() => null) : null,
   ]);
   ui.orders = orders; ui.tables = tables ?? []; ui.tablesFixed = !!tablesFixed; ui.sections = sections ?? []; ui.fd = fd; ui.cchart = chart;
   // Serving timers and Late KOTs on the Restaurant panel (owner, 30 Nov 2026): again every 30 seconds.
-  ui.svLive = (await api('GET', B() + '/serving/live').catch(() => ({ lines: [] }))).lines;
+  ui.svLive = live.lines;
   startLive(async () => { const [o, l] = await Promise.all([api('GET', B() + '/orders'), api('GET', B() + '/serving/live')]); ui.orders = o.orders; ui.svLive = l.lines; });
   ui.arrivals = (fd?.arrivals ?? []).filter((a) => a.kind === 'booking');
   ui.radv = radv.advances ?? [];
@@ -787,7 +791,7 @@ let pendingAdv = false;   // "Take advance" on Counter opens the form on Rooms, 
 
 async function tablesScreen() {
   // Everything the screen needs at once (owner's speed log, 2 Dec 2026: three rounds one after another took up to 3 s).
-  const [{ orders, tables, tablesFixed, sections }, ev, live, radv] = await Promise.all([api('GET', B() + '/orders'), api('GET', B() + '/event-mode/now').catch(() => ({ event: null })),
+  const [{ orders, tables, tablesFixed, sections }, ev, live, , radv] = await Promise.all([api('GET', B() + '/orders'), api('GET', B() + '/event-mode/now').catch(() => ({ event: null })),
     api('GET', B() + '/serving/live').catch(() => ({ lines: [] })), load('stays'),
     can('pos.view') ? api('GET', B() + '/restaurant-advances').catch(() => ({ advances: [] })) : { advances: [] },
     can('debtors.receive') ? load('payAccounts').catch(() => null) : null]);
@@ -797,8 +801,7 @@ async function tablesScreen() {
   ui.orders = orders; ui.tables = tables ?? []; ui.tablesFixed = !!tablesFixed; ui.sections = sections ?? []; ui.event = ev.event;
   if (pendingPick) { ui.picking = pendingPick; pendingPick = null; }
   // Restaurant advances (26 Nov 2026): taken and held here as on the Counter.
-  ui.radv = can('pos.view') ? (await api('GET', B() + '/restaurant-advances').catch(() => ({ advances: [] }))).advances : [];
-  if (can('debtors.receive')) await load('payAccounts').catch(() => null);
+  ui.radv = radv.advances ?? [];
   rerender = () => {
     const showGrid = can('orders.edit') && ui.tables.length > 0;
     // Orders that need the cashier first: bills waiting for money, then dishes not yet sent, then the rest.
@@ -1120,16 +1123,17 @@ actions.gSave = async () => {
 };
 
 async function orderScreen(id) {
-  await load('menu', 'reasons', 'stays');
   ui.glOpen = false;
-  const [o, ev] = await Promise.all([api('GET', `${B()}/orders/${id}`), api('GET', `${B()}/event-mode/now`).catch(() => ({ event: null }))]);
+  // One round (owner, 2 Dec 2026: billing must be very fast): the order, the menu and lists, event mode and advances at once.
+  const [o, ev, advR] = await Promise.all([api('GET', `${B()}/orders/${id}`), api('GET', `${B()}/event-mode/now`).catch(() => ({ event: null })),
+    can('pos.view') ? api('GET', `${B()}/restaurant-advances`).catch(() => ({ advances: [] })) : { advances: [] },
+    load('menu', 'reasons', 'stays'), can('debtors.receive') ? load('payAccounts').catch(() => null) : null]);
   ui.order = o.order; ui.event = ev.event; ui.guest = o.order.guest;
   ui.cat = 'All'; ui.q = '';
   // Advances on this order, and parties' advances waiting for a table (26 Nov 2026).
-  const adv = can('pos.view') ? (await api('GET', `${B()}/restaurant-advances`).catch(() => ({ advances: [] }))).advances : [];
+  const adv = advR.advances ?? [];
   ui.oadv = adv.filter((x) => x.orderId === id);
   ui.waitAdv = adv.filter((x) => !x.orderId && x.partyDay && x.partyDay <= me.business.shiftDay);
-  if (can('debtors.receive')) await load('payAccounts').catch(() => null);
   rerender = () => {
     const o = ui.order;
     if (o.status === 'billed' || o.status === 'closed') { paint(shell('#/', html`<p class="empty">This order is already billed. <a href="#/">Back to tables</a></p>`)); return; }
