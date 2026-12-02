@@ -11353,7 +11353,9 @@ async function posView(biz, query = '') {
       </section>
       <section class="card grow2">
         <h2>Shift close</h2>
-        ${r.shiftClose ? html`<div>Counted ₹ ${money(r.shiftClose.countedPaise)} against ₹ ${money(r.shiftClose.expectedPaise)} expected${r.shiftClose.differencePaise ? html` · <strong>${r.shiftClose.differencePaise < 0 ? 'short' : 'over'} ₹ ${money(Math.abs(r.shiftClose.differencePaise))}</strong> (${r.shiftClose.differenceReason})` : ' · agrees'}</div>
+        ${r.shiftClose && !r.shiftClose.drawerCounted ? html`<div>Closed without a drawer count${r.shiftClose.expectedPaise != null ? html` · POS expected ₹ ${money(r.shiftClose.expectedPaise)}` : ''}</div>
+          <div class="tiny">${r.shiftClose.auto ? 'Closed by itself' : 'Closed'} ${when(r.shiftClose.closedAt)}${r.shiftClose.closedBy ? ` by ${r.shiftClose.closedBy}` : ''}</div>`
+        : r.shiftClose ? html`<div>Counted ₹ ${money(r.shiftClose.countedPaise)} against ₹ ${money(r.shiftClose.expectedPaise)} expected${r.shiftClose.differencePaise ? html` · <strong>${r.shiftClose.differencePaise < 0 ? 'short' : 'over'} ₹ ${money(Math.abs(r.shiftClose.differencePaise))}</strong> (${r.shiftClose.differenceReason})` : ' · agrees'}</div>
           <div class="tiny">Closed ${when(r.shiftClose.closedAt)}${r.shiftClose.closedBy ? ` by ${r.shiftClose.closedBy}` : ''}</div>` : html`<div class="note">Not closed on the POS yet.</div>`}
         <h2>Connection</h2>
         ${r.link ? html`<div>Connected ${when(r.link.connectedAt)}. Last message ${r.link.lastMessageAt ? when(r.link.lastMessageAt) : 'not yet'}.</div>` : html`<div class="note">No POS is connected.</div>`}

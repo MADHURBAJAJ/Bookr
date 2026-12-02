@@ -409,7 +409,7 @@ posRoutes.get('/businesses/:businessId/pos', requireRole('sales.view'), async (c
     drawerOuts: await all(db, 'SELECT kind, mode, amount_paise AS amountPaise, note, debtor_name AS debtor, at FROM pos_drawer_outs WHERE business_id = ? AND shift_day = ? ORDER BY at', bid, day),
     voids: await all(db, 'SELECT bill_no AS billNo, total_paise AS totalPaise, reason, voided_at AS voidedAt FROM pos_voids WHERE business_id = ? AND shift_day = ?', bid, day),
     shiftClose: await one(db, `SELECT counted_paise AS countedPaise, expected_paise AS expectedPaise, difference_paise AS differencePaise, difference_reason AS differenceReason,
-      closed_at AS closedAt, closed_by AS closedBy FROM pos_shift_closes WHERE business_id = ? AND shift_day = ?`, bid, day),
+      closed_at AS closedAt, closed_by AS closedBy, drawer_counted AS drawerCounted, auto FROM pos_shift_closes WHERE business_id = ? AND shift_day = ?`, bid, day),
     rejected,
   });
 });
