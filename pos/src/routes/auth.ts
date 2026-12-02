@@ -1,12 +1,13 @@
 import { defaultStations } from '../stations';
 import { ACTION_KEY, approvesOf } from '../approvals';
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import { all, newId, now, one, stmt } from '../../../src/db';
 import { DUMMY_HASH, hashPassword, randomToken, sha256, verifyPassword } from '../../../src/crypto';
 import { body, fail, isEmail, isUuid, text } from '../../../src/http';
-import { currentDevice, endSession, PIN_LOCK_MS, PIN_TRIES, requireAction, requireStaff, setDeviceCookie, startSession } from '../auth';
+import { currentDevice, endSession, PIN_LOCK_MS, PIN_TRIES, requireAction, requireStaff, SESSION_COOKIE, setDeviceCookie, startSession } from '../auth';
 import { PERMISSIONS, type Action } from '../permissions';
-import { clock, bizOf, loadBusiness } from '../util';
+import { audit, clock, bizOf, loadBusiness } from '../util';
 import type { AppEnv } from '../types';
 import { openDrawer } from './drawers';
 
@@ -92,6 +93,14 @@ authRoutes.post('/auth/pin', async (c) => {
 });
 
 authRoutes.post('/auth/logout', async (c) => {
+  // Signed out while holding the cash drawer, without handing it over (2 Dec 2026): noted for the Cash book.
+  const data = await c.req.json().catch(() => ({})) as { leftDrawer?: unknown };
+  if (data.leftDrawer === true) {
+    const token = getCookie(c, SESSION_COOKIE);
+    const who = token ? await one<{ staff_id: string; business_id: string }>(c.env.DB, 'SELECT s.staff_id, st.business_id FROM sessions s JOIN staff st ON st.id = s.staff_id WHERE s.id = ?', await sha256(token)) : null;
+    const dr = who ? await one<{ id: string }>(c.env.DB, 'SELECT id FROM drawers WHERE business_id = ? AND held_by = ? AND closed_at IS NULL', who.business_id, who.staff_id) : null;
+    if (who && dr) await audit(c.env.DB, who.business_id, who.staff_id, 'drawer.signed_out', 'drawers', dr.id, null, {}).run();
+  }
   await endSession(c, c.env.DB);
   return c.json({ ok: true });
 });

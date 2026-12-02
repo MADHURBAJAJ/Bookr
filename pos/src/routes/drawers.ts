@@ -68,7 +68,15 @@ export async function cashGuard(c: Context<AppEnv>, cash: boolean) {
   const staff = c.get('staff');
   const open = await openDrawer(db, bid);
   if (open) {
-    if (open.held_by === staff.id || isManager(c)) return;
+    if (open.held_by === staff.id) return;
+    if (isManager(c)) {
+      // The holder signed out without handing over (2 Dec 2026): the manager is asked to take the drawer over, or to add
+      // this cash to the holder's drawer knowingly (the Cash book shows it as taken by the manager).
+      const present = await one(db, 'SELECT 1 FROM sessions WHERE staff_id = ? AND expires_at > ?', open.held_by, now());
+      if (!present && c.req.header('X-Drawer-Add') !== '1') throw new HTTPException(409, { message: `The cash drawer is with ${open.holder}, who is not signed in. Take it over first, or add this cash to ${open.holder}'s drawer.`,
+        cause: { code: 'drawer_absent', holder: open.holder, holderId: open.held_by } });
+      return;
+    }
     throw new HTTPException(409, { message: `The cash drawer is with ${open.holder}. ${open.holder} hands it over first, or you take it over.`,
       cause: { code: 'drawer_held', holder: open.holder, holderId: open.held_by } });
   }

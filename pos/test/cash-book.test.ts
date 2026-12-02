@@ -66,6 +66,29 @@ describe('cash book', () => {
     expect(me.drawer).toMatchObject({ holder: 'Meera' });
   });
 
+  it('asks a manager when the cashier signed out holding the drawer, and marks cash taken by someone else', async () => {
+    const s = await setupBusiness();
+    const { B, counter, owner, ok } = s;
+    const a = await billed(s, [['Masala Chai', 1]]);
+    await ok(counter.post(`${B}/settlements`, { billIds: [a.bill.id], payments: [{ mode: 'cash', amount: String(a.bill.totalPaise / 100) }] }));
+    // Ravi is signed in: the owner's cash goes into Ravi's drawer, marked as taken by the owner.
+    const b = await billed(s, [['Masala Chai', 2]]);
+    await ok(owner.post(`${B}/settlements`, { billIds: [b.bill.id], payments: [{ mode: 'cash', amount: String(b.bill.totalPaise / 100) }] }));
+    const c = await billed(s, [['Butter Naan', 1]]);
+    // Ravi signs out holding the drawer: noted.
+    await ok(counter.post('/auth/logout', { leftDrawer: true }));
+    // Now the owner is asked first; adding knowingly works.
+    const pay = { billIds: [c.bill.id], payments: [{ mode: 'cash', amount: String(c.bill.totalPaise / 100) }] };
+    const asked = await owner.post(`${B}/settlements`, pay);
+    expect(asked.status).toBe(409);
+    expect(asked.json).toMatchObject({ code: 'drawer_absent', holder: 'Ravi' });
+    await ok(owner.call('POST', `${B}/settlements`, pay, { 'X-Drawer-Add': '1' }));
+    const cb = await ok(owner.get(`${B}/cashbook`));
+    const other = cb.list.filter((r: any) => r.other).map((r: any) => r.who);
+    expect(other).toEqual([expect.stringContaining("taken by Owner into Ravi's drawer"), expect.stringContaining("taken by Owner into Ravi's drawer")]);
+    expect(cb.signOuts).toEqual([expect.objectContaining({ name: 'Ravi' })]);
+  });
+
   it('lets a manager hold the drawer when no cashier does', async () => {
     const s = await setupBusiness();
     const { B, owner, ok } = s;

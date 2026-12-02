@@ -46,7 +46,9 @@ function since(ms) {
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 class ApiError extends Error { constructor(message, status, code, data) { super(message); this.status = status; this.code = code; this.data = data; } }
-let approvalCreds = null;   // extra fields while a step is tried again: a manager's { approverId, approverPin }, or { guestChoice }
+let approvalCreds = null;
+let drawerAddOk = false;   // a manager chose to add cash to the drawer of a holder who signed out (2 Dec 2026)
+let pendingCbForm = null;  // the Cash book form to open on arrival (hand over before signing out, take over)   // extra fields while a step is tried again: a manager's { approverId, approverPin }, or { guestChoice }
 async function api(method, path, body, extraHeaders = {}) {
   if (body === undefined && method !== 'GET') body = {};
   if (approvalCreds && method !== 'GET' && body && typeof body === 'object') body = { ...body, ...approvalCreds };
@@ -57,7 +59,7 @@ async function api(method, path, body, extraHeaders = {}) {
   try {
     res = await fetch(`/api${path}`, {
       method, credentials: 'same-origin',
-      headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...extraHeaders },
+      headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(drawerAddOk ? { 'X-Drawer-Add': '1' } : {}), ...extraHeaders },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -332,6 +334,15 @@ async function actionError(e, act, dataset) {
       ui.guestAsk = { message: e.message, savedName: e.data?.savedName, act, data: { ...dataset } }; ui.error = null; rerender(); return;
     }
     // Cash while the drawer is with someone else (24 Nov 2026): hand it over, or take it over.
+    // The holder signed out without handing over (2 Dec 2026): take the drawer over, or add this cash to theirs knowingly.
+    if (e instanceof ApiError && e.code === 'drawer_absent') {
+      const who = e.data?.holder ?? 'the cashier';
+      if (confirm(`The cash drawer is with ${who}, who is not signed in.\n\nOK: take the drawer over first (count it in the Cash book).\nCancel: other choices.`)) { pendingCbForm = 'takeover'; go('#/cashbook'); return; }
+      if (!confirm(`Add this cash to ${who}'s drawer? The Cash book marks it as taken by you.`)) return;
+      drawerAddOk = true;
+      try { await actions[act](dataset); } catch (x) { await actionError(x, act, dataset); } finally { drawerAddOk = false; }
+      return;
+    }
     if (e instanceof ApiError && e.code === 'drawer_held') { ui.drawerAsk = { holder: e.data?.holder ?? 'someone else' }; ui.error = null; rerender(); return; }
     // A room still marked dirty (25 Nov 2026): asked, then the same tap again.
     // Food still open at check-out (27 Nov 2026): the error lists it, with a button to each order.
@@ -538,7 +549,16 @@ document.addEventListener('keydown', (ev) => {
 });
 actions.pwMode = () => { ui.passwordMode = !ui.passwordMode; ui.error = null; rerender(); };
 actions.login = async () => { await api('POST', '/auth/login', { email: ui.email ?? '', password: ui.password ?? '' }); me = null; startHere = true; go('#/'); };
-actions.logout = async () => { await api('POST', '/auth/logout'); me = null; cache = {}; go('#/signin'); };
+actions.logout = async () => {
+  // Signing out while holding the cash drawer (2 Dec 2026): hand it over first, or sign out anyway (noted in the Cash book).
+  let leftDrawer = false;
+  if (me?.drawer && me.drawer.heldBy === me.staff.id) {
+    if (confirm('You hold the cash drawer. Hand it over before signing out?\n\nOK: hand it over (Cash book).\nCancel: other choices.')) { pendingCbForm = 'handover'; go('#/cashbook'); return; }
+    if (!confirm('Sign out anyway? The drawer stays in your name, and this is noted in the Cash book.')) return;
+    leftDrawer = true;
+  }
+  await api('POST', '/auth/logout', { leftDrawer }); me = null; cache = {}; go('#/signin');
+};
 // An owner of more than one restaurant moves between them; only their own appear in the list.
 actions.switchRestaurant = async (_d, el) => {
   await api('POST', '/auth/switch', { businessId: el.value });
@@ -4581,6 +4601,12 @@ async function cashBookScreen(dayArg) {
   const [cb, dz, sh] = await Promise.all([api('GET', `${B()}/cashbook?day=${day}`), api('GET', `${B()}/drawer`), day === today ? api('GET', `${B()}/shifts/${day}`).catch(() => null) : null]);
   ui.cb = cb; ui.cbDz = dz; ui.cbSh = sh; ui.cbDay = day;
   ui.cbF ??= null; ui.cbKind ??= null;
+  // Arriving to hand over before signing out, or to take over from a cashier who signed out (2 Dec 2026).
+  if (pendingCbForm && day === today && dz.drawer) {
+    const f = pendingCbForm === 'takeover' && dz.drawer.heldBy === me.staff.id ? 'handover' : pendingCbForm;
+    Object.assign(ui, { cbF: f, cbKind: null, cbCounted: '', cbReason: '', cbDiff: null, cbTo: '', cbFromPin: '', cbToPin: '' });
+  }
+  pendingCbForm = null;
   rerender = () => paint(shell('#/cashbook', cashBookView()));
   rerender();
 }
@@ -4664,13 +4690,15 @@ function cashBookView() {
         ${kindOut.filter(([k]) => k !== 'expense' && g(k).n).map(([k, t]) => sumRow(`${t} (${g(k).n})`, g(k).outPaise))}
         ${g('paid_out').n ? sumRow(`Paid out (before the Cash book) (${g('paid_out').n})`, g('paid_out').outPaise) : ''}${g('refunds').n ? sumRow(`Refunds in cash (${g('refunds').n})`, g('refunds').outPaise) : ''}
         ${sumRow('Total out', outSum, 'big')}</div></section></div>
+    ${(cb.signOuts ?? []).length ? html`<div class="msg warn" style="display:block;margin-top:12px"><strong>Signed out holding the drawer, without handing it over:</strong>
+      ${cb.signOuts.map((x) => html`<div>${time(x.at)} · ${x.name ?? '?'}</div>`)}</div>` : ''}
     ${cb.counts.length ? html`<section class="panel" style="margin-top:12px"><h2>Handovers and counts</h2><div class="scroll"><table class="t"><thead><tr><th>Time</th><th>What</th><th class="num">Counted</th><th class="num">Should hold</th><th class="num">Difference</th><th>Reason</th></tr></thead><tbody>
       ${cb.counts.map((x) => html`<tr><td>${time(x.at)}</td><td>${x.kind === 'handover' ? `${x.holder} → ${x.to ?? ''}` : x.kind === 'takeover' ? `Taken over from ${x.holder}` : x.kind === 'day_close' ? `Day closed · ${x.holder}` : `Counted · ${x.holder}`}</td>
         <td class="num">${x.counted == null ? '—' : rs(x.counted)}</td><td class="num">${x.expected == null ? '—' : rs(x.expected)}</td><td class="num" style="${x.diff ? 'color:var(--bad)' : ''}">${x.diff ? rs(x.diff) : x.diff === 0 ? 'agrees' : '—'}</td><td>${x.reason ?? ''}</td></tr>`)}</tbody></table></div></section>` : ''}
     <section class="panel" style="margin-top:12px"><h2>Every cash entry, in time order</h2>
       <div class="scroll"><table class="t cbtab"><thead><tr><th>Time</th><th>What</th><th>Bill / receipt · from</th><th class="num">In</th><th class="num">Out</th><th class="num">Balance</th></tr></thead><tbody>
         <tr><td>${me.business.shift_start_hour}:00</td><td>Opening</td><td></td><td></td><td></td><td class="num">${rs(cb.opening)}</td></tr>
-        ${cb.list.map((r) => html`<tr><td>${time(r.at)}</td><td>${r.what}</td><td>${r.ref ? html`<span class="ref">${r.ref}</span>` : ''}${r.ref && r.who ? ' · ' : ''}${r.who ?? ''}</td>
+        ${cb.list.map((r) => html`<tr class="${r.other ? 'cbother' : ''}"><td>${time(r.at)}</td><td>${r.what}</td><td>${r.ref ? html`<span class="ref">${r.ref}</span>` : ''}${r.ref && r.who ? ' · ' : ''}${r.who ?? ''}</td>
           <td class="num" style="color:var(--go)">${r.inPaise ? rs(r.inPaise) : ''}</td><td class="num" style="color:var(--bad)">${r.outPaise ? `−${rs(r.outPaise)}` : ''}</td><td class="num">${rs(r.balancePaise)}</td></tr>`)}
         ${cb.list.length ? '' : html`<tr><td colspan="6" class="quiet">No cash entries this day.</td></tr>`}</tbody></table></div></section>
     <section class="panel" style="margin-top:12px"><h2>Deposits and advances held</h2>
