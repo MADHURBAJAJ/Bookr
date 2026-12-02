@@ -39,9 +39,13 @@ export async function cashBetween(db: DB, bid: string, from: number, to: number)
   return { inPaise: r!.inP, outPaise: r!.outP + r!.cnP };
 }
 
-/** When the next drawer starts counting cash: the close of the last one. */
+/**
+ * When the next drawer starts counting cash: the close of the last one, or of the last day closed if later (2 Dec 2026:
+ * with no drawer ever opened, a first count expected every rupee the POS ever took).
+ */
 async function lastClose(db: DB, bid: string) {
-  return (await one<{ t: number | null }>(db, 'SELECT max(closed_at) AS t FROM drawers WHERE business_id = ?', bid))!.t ?? 0;
+  return (await one<{ t: number | null }>(db, `SELECT max(coalesce((SELECT max(closed_at) FROM drawers WHERE business_id = ?1), 0),
+    coalesce((SELECT max(closed_at) FROM shift_closes WHERE business_id = ?1), 0)) AS t`, bid))!.t ?? 0;
 }
 
 /** Opens a drawer for this person, from the last close, starting with the float. Used when the first cash comes in. */
@@ -108,8 +112,8 @@ export function closeDrawerStmts(db: DB, bid: string, dr: DrawerRow, close: { ki
     // A day that closed by itself while this drawer was open is counted now, with this drawer (24 Nov 2026).
     stmt(db, `INSERT INTO outbox (id, business_id, kind, body, created_at)
       SELECT lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-8' || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))),
-        ?, 'shift_closed', json_object('shiftDay', shift_day, 'closedAt', closed_at, 'closedBy', ?, 'countedPaise', ?, 'expectedPaise', ?, 'differencePaise', ?,
-        'differenceReason', ?, 'countedWithDrawer', ?), ?
+        ?, 'shift_closed', json_object('shiftDay', shift_day, 'closedAt', closed_at, 'closedBy', ?, 'auto', json('true'), 'drawerCounted', json('true'), 'countedPaise', ?,
+        'expectedPaise', ?, 'differencePaise', ?, 'differenceReason', ?, 'countedWithDrawer', ?), ?
       FROM shift_closes WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at > ?`,
       bid, close.byName, close.countedPaise, close.expected, close.diff, close.reason, dr.id, close.t, bid, dr.opened_at),
     stmt(db, `UPDATE shift_closes SET counted_at = ?, counted = ?, counted_paise = ?, expected_paise = ?, difference_paise = ?, difference_reason = ?, closed_by = ?,
