@@ -37,6 +37,18 @@ export async function holdAt(db: DB, bid: string, t: number) {
   return 0;
 }
 
+/** The day's opening (2 Dec 2026): the drawer counted at the previous day's close if there was one (the close runs a little
+ *  after the hour, so "should hold" at the hour would show the uncounted amount), else what the drawer should hold. */
+async function openingAt(db: DB, bid: string, start: number) {
+  const d = await one<{ closed_at: number; counted_paise: number }>(db, `SELECT d.closed_at, d.counted_paise FROM drawers d JOIN shift_closes s
+      ON s.business_id = d.business_id AND s.closed_at = d.closed_at
+    WHERE d.business_id = ? AND d.counted_paise IS NOT NULL AND s.closed_at BETWEEN ? AND ? ORDER BY s.closed_at DESC LIMIT 1`, bid, start - 12 * 3_600_000, start + 3_600_000);
+  if (!d) return holdAt(db, bid, start);
+  const c = d.closed_at >= start ? await cashBetween(db, bid, start, d.closed_at) : await cashBetween(db, bid, d.closed_at, start);
+  const net = c.inPaise - c.outPaise;
+  return d.closed_at >= start ? d.counted_paise - net : d.counted_paise + net;
+}
+
 async function heads(db: DB, bid: string, staffId: string | null) {
   let rows = await all<{ id: string; name: string }>(db, 'SELECT id, name FROM expense_heads WHERE business_id = ? AND hidden = 0 ORDER BY created_at, name', bid);
   if (!rows.length && !(await one(db, 'SELECT 1 FROM expense_heads WHERE business_id = ?', bid))) {
@@ -65,7 +77,7 @@ cashBookRoutes.get(`${B}/cashbook`, requireAction('shift.close'), async (c) => {
   if (day > today) fail(400, 'That day has not started yet.');
   const start = shiftEnd(day, b.shift_start_hour) - DAY;
   const end = Math.min(shiftEnd(day, b.shift_start_hour), now());
-  const [opening, closing] = await Promise.all([holdAt(db, bid, start), holdAt(db, bid, end)]);
+  const [opening, closing] = await Promise.all([openingAt(db, bid, start), holdAt(db, bid, end)]);
   const rows: Row[] = [];
   // Bills and receipts paid in cash (cancelled receipts and the booking team's advances are not the drawer's).
   // Whose drawer each cash went into, and who took it (2 Dec 2026): cash taken by someone other than the holder is marked.
@@ -109,8 +121,10 @@ cashBookRoutes.get(`${B}/cashbook`, requireAction('shift.close'), async (c) => {
   const close = await one<{ counted_paise: number; counted_at: number | null; auto: number; closed_at: number; difference_paise: number }>(db,
     'SELECT counted_paise, counted_at, auto, closed_at, difference_paise FROM shift_closes WHERE business_id = ? AND shift_day = ?', bid, day);
   // A day that closed by itself and was not counted: counted now, and that count goes to Bookr for it.
+  // Only one that closed while the drawer now open was running: an older one can no longer be counted (2 Dec 2026).
   const uncounted = await one<{ shift_day: string; closed_at: number }>(db, `SELECT shift_day, closed_at FROM shift_closes WHERE business_id = ? AND auto = 1 AND counted_at IS NULL
-    AND shift_day >= ? ORDER BY shift_day DESC LIMIT 1`, bid, new Date(Date.parse(today) - 3 * DAY).toISOString().slice(0, 10));
+    AND shift_day >= ? AND closed_at > coalesce((SELECT opened_at FROM drawers WHERE business_id = ? AND closed_at IS NULL), 0) ORDER BY shift_day DESC LIMIT 1`,
+    bid, new Date(Date.parse(today) - 3 * DAY).toISOString().slice(0, 10), bid);
   const counting = (await one<{ n: number }>(db, 'SELECT drawer_count AS n FROM businesses WHERE id = ?', bid))!.n === 1;
   return c.json({ day, today, opening, closing, list, totals, byHead, counts, signOuts, closed: close ? { countedPaise: close.counted_at ? close.counted_paise : null, auto: !!close.auto,
     closedAt: close.closed_at, differencePaise: close.counted_at ? close.difference_paise : null } : null, uncounted, counting,
