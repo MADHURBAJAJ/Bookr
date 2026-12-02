@@ -247,12 +247,13 @@ describe('booking advances (Djubo)', () => {
     expect((await add([`a:${id}`, 'b:x'])).status).toBe(400);
     const u = await add([`a:${id}`]);
     expect(u).toMatchObject({ status: 201, json: { tickedPaise: 225000 } });
-    expect((await view()).json.advances[0].status).toBe('reading');
+    expect((await view()).json.advances[0]).toMatchObject({ status: 'reading', uploadId: u.json.id });
     expect((await view()).json.reading).toEqual([]);
     mocked.mockResolvedValueOnce({ data: reads('2250', 'ADV1', { payee: 'test@icici' }), model: 'test' });
     await runProofQueue(env2);
     v = await view();
-    expect(v.json.advances[0]).toMatchObject({ status: 'confirmed', mode: 'upi' });
+    // The Done tab opens the screenshot (2 Dec 2026).
+    expect(v.json.advances[0]).toMatchObject({ status: 'confirmed', mode: 'upi', uploadId: u.json.id });
     const conf = await sa('GET', '/pos/advances/confirmed');
     expect(conf.json.confirmed).toEqual([expect.objectContaining({ advanceId: id, amountPaise: 225000, mode: 'upi', payee: 'test@icici', utr: 'ADV1' })]);
 

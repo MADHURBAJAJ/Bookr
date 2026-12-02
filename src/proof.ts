@@ -236,6 +236,8 @@ export async function advancesView(db: DB, bid: string, reader?: Reader) {
       // The note staff wrote on the advance's latest screenshot (1 Dec 2026).
       staffNote: r.up_staff_note, ...(counts ? counts(r.advance_id) : {}),
       ...(status === 'pending' || status === 'needs' ? { note: r.up_note, uploadId: r.up_id, readPaise: r.up_amount } : {}),
+      // The screenshot of a confirmed or still-reading advance too, so the Staff app's Done tab can open it (2 Dec 2026).
+      ...(status === 'confirmed' || status === 'reading' ? { uploadId: r.up_id } : {}),
       ...(status === 'confirmed' ? { mode: r.up_transfer ?? 'upi' } : {}) };
   });
 }
