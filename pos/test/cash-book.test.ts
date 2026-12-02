@@ -141,6 +141,28 @@ describe('cash book', () => {
     expect((await q('SELECT held_by, approved_by FROM drawers WHERE business_id = ? ORDER BY opened_at DESC LIMIT 2', businessId)).map((x: any) => x.held_by)).toContain(managerId);
   });
 
+  it('records cash taken out with who took it, shows the drawer on its own, and resets the balance at a change of cashier', async () => {
+    const s = await setupBusiness();
+    const { B, counter, owner, ok } = s;
+    const meeraId = (await ok(owner.post(`${B}/staff`, { name: 'Meera', role: 'cashier', pin: '1122' }))).id;
+    const a = (await billed(s, [['Masala Dosa', 2]])).bill;
+    await ok(counter.post(`${B}/settlements`, { billIds: [a.id], payments: [{ mode: 'cash', amount: String(a.totalPaise / 100) }] }));
+    // Taken out: who took it is needed; it is not an expense.
+    expect((await counter.post(`${B}/cashbook/entries`, { kind: 'taken_out', amount: '100' })).status).toBe(400);
+    await ok(counter.post(`${B}/cashbook/entries`, { kind: 'taken_out', amount: '100', person: 'Owner', note: 'To the safe' }));
+    let cb = await ok(counter.get(`${B}/cashbook`));
+    expect(cb.byHead).toEqual([]);
+    expect(cb.totals.taken_out).toMatchObject({ outPaise: 10000, n: 1 });
+    expect(cb.drawer).toMatchObject({ holder: 'Ravi', inPaise: a.totalPaise, outPaise: 10000, holdsPaise: cb.drawer.openingPaise + a.totalPaise - 10000 });
+    // Ravi hands to Meera, counting ₹5 over: a row sets the balance to the count, and Meera's drawer starts there.
+    const holds = cb.drawer.holdsPaise;
+    await ok(counter.post(`${B}/drawer/handover`, { toId: meeraId, toPin: '1122', counted: { loose: String((holds + 500) / 100) }, reason: 'Extra change found' }));
+    cb = await ok(counter.get(`${B}/cashbook`));
+    const reset = cb.list.at(-1);
+    expect(reset).toMatchObject({ group: 'count', what: 'Ravi → Meera', setTo: holds + 500, differencePaise: 500, balancePaise: holds + 500 });
+    expect(cb.drawer).toMatchObject({ holder: 'Meera', openingPaise: holds + 500, inPaise: 0, outPaise: 0, holdsPaise: holds + 500 });
+  });
+
   it('lets a manager hold the drawer when no cashier does', async () => {
     const s = await setupBusiness();
     const { B, owner, ok } = s;
