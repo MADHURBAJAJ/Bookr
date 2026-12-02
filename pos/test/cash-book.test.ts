@@ -52,6 +52,20 @@ describe('cash book', () => {
     expect(owner).toBeTruthy();
   });
 
+  it('signs the next cashier in on the counter when the drawer is handed to them', async () => {
+    const s = await setupBusiness();
+    const { B, counter, owner, ok } = s;
+    const meeraId = (await ok(owner.post(`${B}/staff`, { name: 'Meera', role: 'cashier', pin: '1122' }))).id;
+    const b = await billed(s, [['Masala Chai', 1]]);
+    await ok(counter.post(`${B}/settlements`, { billIds: [b.bill.id], payments: [{ mode: 'cash', amount: String(b.bill.totalPaise / 100) }] }));
+    expect((await ok(counter.get('/me'))).staff.name).toBe('Ravi');
+    const h = await ok(counter.post(`${B}/drawer/handover`, { toId: meeraId, toPin: '1122', counted: { loose: String(b.bill.totalPaise / 100) } }));
+    expect(h).toMatchObject({ to: 'Meera', signedIn: 'Meera' });
+    const me = await ok(counter.get('/me'));
+    expect(me.staff.name).toBe('Meera');
+    expect(me.drawer).toMatchObject({ holder: 'Meera' });
+  });
+
   it('lets a manager hold the drawer when no cashier does', async () => {
     const s = await setupBusiness();
     const { B, owner, ok } = s;

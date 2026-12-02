@@ -8,7 +8,7 @@ import { HTTPException } from 'hono/http-exception';
 import { all, isUniqueViolation, newId, now, one, stmt, type DB } from '../../../src/db';
 import { parsePaise } from '../../../src/money';
 import { body, fail, isUuid, text } from '../../../src/http';
-import { approval, approverOf, isManager, requireAction, requireStaff } from '../auth';
+import { approval, approverOf, currentDevice, endSession, isManager, requireAction, requireStaff, startSession } from '../auth';
 import { rs } from '../billing';
 import { audit, bizOf } from '../util';
 import { sendSoon } from '../sync';
@@ -172,8 +172,15 @@ drawerRoutes.post(`${B}/drawer/handover`, requireAction('shift.close'), async (c
     audit(db, bid, me.id, 'drawer.handover', 'drawers', dr.id, null, { from: dr.holder, to: to.name, countedPaise, expected, diff }),
   ]);
   sendSoon(c, bid);
-  return c.json({ ok: true, from: dr.holder, to: to.name, countedPaise, expectedPaise: expected, differencePaise: diff,
-    message: `Drawer handed from ${dr.holder} to ${to.name}. ${diff === 0 ? 'It agrees.' : `It was ${diff < 0 ? 'short' : 'over'} by ${rs(Math.abs(diff))}.`}` });
+  // The next cashier typed their PIN to accept (owner, 2 Dec 2026): this counter is signed in as them at once, and the
+  // person handing over is signed out. Only on a counter device; elsewhere they sign in themselves.
+  let signedIn: string | null = null;
+  if (to.id !== me.id) {
+    const device = await currentDevice(c);
+    if (device && device.business_id === bid) { await endSession(c, db); await startSession(c, db, to.id, 'pin', device.id); signedIn = to.name; }
+  }
+  return c.json({ ok: true, from: dr.holder, to: to.name, signedIn, countedPaise, expectedPaise: expected, differencePaise: diff,
+    message: `Drawer handed from ${dr.holder} to ${to.name}.${signedIn ? ` ${to.name} is signed in on this counter.` : ''} ${diff === 0 ? 'It agrees.' : `It was ${diff < 0 ? 'short' : 'over'} by ${rs(Math.abs(diff))}.`}` });
 });
 
 // Take the drawer over when its holder has left: the signed-in cashier counts it and a manager confirms.
