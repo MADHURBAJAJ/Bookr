@@ -133,7 +133,8 @@ describe('booking team advances', () => {
     const bk = await djubo(businessId, 'DJ-PRE', 'Sample Early Guest', 100000, 'Sample Booker', t1);
     await djubo(businessId, 'DJ-PRE', 'Sample Early Guest', 250000, 'Sample Booker', t2, bk);
     await q("UPDATE bookings SET check_in = ?, check_out = ? WHERE id = ?", '2026-11-29', '2026-12-02', bk);
-    const stay = (await ok(counter.post(`${B}/stays`, { room: '205', guestName: 'Sample Early Guest', bookingId: bk }))).id;
+    // Checked in late (the dates are fixed and now in the past): a manager approves, as reception would.
+    const stay = (await ok(counter.post(`${B}/stays`, { room: '205', guestName: 'Sample Early Guest', bookingId: bk, ...s.mgr }))).id;
     const acc = (await ok(counter.get(`${B}/stays/${stay}/bill`))).stay.accountId;
     const money = (await stayMoney(db, acc)).filter((m) => m.kind === 'adv');
     expect(money).toEqual([expect.objectContaining({ paise: 100000, label: 'Booking team · in Djubo', at: t1 }), expect.objectContaining({ paise: 150000, label: 'Booking team · in Djubo', at: t2 })]);

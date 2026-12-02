@@ -2090,6 +2090,12 @@ function todayView() {
     ...dup.twice.map((x) => ({ tone: 'bad', icon: '2×', title: `Room ${compactRooms(x.rooms.map(roomShow))} booked twice for ${dayName(x.night)}`,
       sub: `${x.a.extRef} and ${x.b.extRef} · ${names(x)}. Cancel one in Djubo.${x.paidBoth ? ' Paid marked on both: check before picking how it was paid.' : ''}`,
       act: x.a.stayId || x.b.stayId ? 'roomBill' : 'goTo', id: x.a.stayId ?? x.b.stayId ?? '', href: '#/rooms/list' })),
+    // A room changed on arrival (2 Dec 2026): the OTA room checked in too, then the change itself, for a day or two.
+    ...(fd.upgradeClashes ?? []).map((x) => ({ tone: 'bad', icon: '⇆', title: `${roomShow(x.room)} is checked in, but ${x.guestName ?? 'the guest'} moved${x.toRoom ? ` to ${roomShow(x.toRoom)}` : ''}`,
+      sub: `Djubo marked ${x.extRef} No Show and booked ${x.toRef} instead. ${x.toStayId ? `Free ${roomShow(x.room)}: its money moves to ${roomShow(x.toRoom)}` : `Check the guest in to ${x.toRef} first`}`,
+      act: x.toStayId ? 'upMove' : 'goTo', id: x.bookingId, href: '#/rooms/checkin' })),
+    ...(fd.upgrades ?? []).filter((x) => !(fd.upgradeClashes ?? []).some((y) => y.extRef === x.extRef)).map((x) => ({ tone: 'mute', icon: '↑', title: `Room changed on arrival: ${x.guestName ?? ''}`,
+      sub: `${x.channel ?? 'OTA'} ${x.fromRooms ?? x.extRef} → ${x.toRooms ?? x.toRef} · its payment is on the new room's bill`, act: 'goTo', href: '#/rooms/list' })),
     ...fd.alerts.notInDjubo.map((x) => ({ tone: x.level === 'red' ? 'bad' : 'warn', icon: '!', title: `Not in Djubo yet: ${x.guestName}`, sub: `${x.rooms} · ${dayName(x.checkIn)} · made ${x.minutes >= 60 ? `${Math.floor(x.minutes / 60)} h` : `${x.minutes} min`} ago`, act: 'resOpen', id: x.id })),
     ...(fd.alerts.unplaced ? [{ tone: 'bad', icon: '!', title: `Djubo could not place ${plural(fd.alerts.unplaced, 'booking')}`, sub: 'Create it in Djubo by hand', act: 'goTo', href: '#/rooms/list' }] : []),
     ...(cache.stays ?? []).filter((x) => String(x.room).startsWith(WAITING_ROOM)).map((x) => ({ tone: 'warn', icon: '⌂', title: `Waiting for a room: ${x.guestName}`,
@@ -3185,13 +3191,14 @@ function bkEvent(e, many) {
   if (e.kind === 'booked') { const b = e.booked;
     return html`<b>Booked</b>${e.by ? ` by ${e.by}` : ''}${ref}${b.rooms ? ` · ${b.rooms}` : ''}${b.checkIn ? ` · ${dayName(b.checkIn)} → ${dayName(b.checkOut)}` : ''}${b.guests ? ` · ${plural(b.guests, 'guest')}` : ''}${b.amountPaise != null ? ` · ${rs(b.amountPaise)}` : ''}${b.paidPaise ? ` · ${rs(b.paidPaise)} paid` : ''}`; }
   if (e.kind === 'cancelled') return html`<b>Cancelled</b>${e.by ? ` by ${e.by}` : ''}${ref}`;
+  if (e.kind === 'upgraded') return html`<b>Room changed on arrival</b> · ${e.extRef} marked No Show in Djubo${e.changes?.[0] ? html` · <span class="chg">${e.changes[0].to}</span>` : ''}`;
   if (e.kind === 'joined') return html`<b>${e.auto ? 'Joined this stay by itself' : 'Joined this stay'}</b>${ref}${e.beds?.length ? ` · ${e.beds.map(roomShow).join(', ')}` : ''}`;
   return html`${e.by ?? 'Changed'}${ref} · ${e.changes.map((c, i) => html`${i ? ' · ' : ''}${CHG_WORD[c.what] ?? c.what} <span class="chg">${c.what === 'dates' ? `${chgDates(c.from)} → ${chgDates(c.to)}` : `${c.from} → ${c.to}`}</span>`)}`;
 }
 /** Tonight's rooms in Djubo against the rooms here, when they differ. */
 function bkMismatch(r, here) {
   const today = me.business.shiftDay;
-  const tonight = (r.bookings ?? []).filter((k) => bkLive(k) && k.checkIn <= today && k.checkOut > today);
+  const tonight = (r.bookings ?? []).filter((k) => bkLive(k) && !k.upgradedTo && k.checkIn <= today && k.checkOut > today);
   const dj = [...new Set(tonight.flatMap(bkLabels))];
   if (!dj.length) return null;
   const hereK = new Set(here.map(roomKeyOf)); const djK = new Set(dj.map(roomKeyOf));
@@ -3209,7 +3216,7 @@ function roomBookingBox(r, here) {
   const first = list[0]; const lastK = list[list.length - 1];
   const from = list.map((k) => k.checkIn).filter(Boolean).sort()[0]; const to = list.map((k) => k.checkOut).filter(Boolean).sort().reverse()[0];
   const span = { checkIn: from, checkOut: to };
-  const tonight = list.filter((k) => k.checkIn <= today && k.checkOut > today);
+  const tonight = list.filter((k) => !k.upgradedTo && k.checkIn <= today && k.checkOut > today);
   const guests = (tonight.length ? tonight : [lastK]).reduce((t, k) => t + (k.guests ?? 0), 0);
   const chans = [...new Set(list.map(bkChannel))].join(', ');
   const mm = bkMismatch(r, here);
@@ -3220,7 +3227,7 @@ function roomBookingBox(r, here) {
   const seq = []; if (chain) for (const k of list) { const x = bkLabels(k).join(', '); if (x && seq[seq.length - 1] !== x) seq.push(x); }
   const booked = (r.events ?? []).find((e) => e.kind === 'booked');
   return html`<div class="bkbox">
-    <button type="button" class="bkhd" data-act="bkOpen" data-id="${st.id}" aria-expanded="${open}">
+    <button type="button" class="bkhd" data-act="rbBkOpen" data-id="${st.id}" aria-expanded="${open}">
       <span class="grow"><strong>${many ? `${list.length} bookings` : bkRef(first)}</strong> · ${chans} · ${bkSpan(span)} · ${plural(bkNights(span) ?? 0, 'night')}${guests ? ` · ${plural(guests, 'guest')}` : ''}</span>
       <span class="bkmore">${open ? 'Hide details ▴' : 'Details ▾'}</span></button>
     ${mm ? html`<div class="bkwarn"><strong>Tonight Djubo has ${compactRooms(mm.dj)}; here: ${compactRooms(mm.here.map(roomShow))}.</strong>${mm.last ? ` Changed in Djubo ${dateTime(mm.last.at)}${mm.last.by ? ` by ${mm.last.by}` : ''}.` : ''}
@@ -3235,8 +3242,8 @@ function roomBookingBox(r, here) {
       </div>
       ${many ? html`<div class="scroll"><table class="t bktab"><thead><tr><th>Nights</th><th>Booking</th><th>Room</th><th class="num">Total</th><th>Paid before</th></tr></thead><tbody>
         ${list.map((k) => html`<tr class="${bkLow(k) ? 'flag' : k.checkIn <= today && k.checkOut > today ? 'now' : ''}"><td>${bkSpan(k)}${k.checkIn <= today && k.checkOut > today ? html` <span class="small quiet">tonight</span>` : ''}</td>
-          <td>${bkRef(k)}<div class="small quiet">${bkChannel(k)}</div></td><td>${bkLabels(k).join(', ') || '—'}${k.roomType ? html`<div class="small quiet">${k.roomType}${k.guests ? ` · ${plural(k.guests, 'guest')}` : ''}${k.bed ? ` · kept on ${k.bed}` : ''}</div>` : ''}</td>
-          <td class="num">${k.amountPaise == null ? '—' : rs(k.amountPaise)}${bkLow(k) ? html` <span class="status warn">check</span>` : ''}</td>
+          <td>${bkRef(k)}<div class="small quiet">${bkChannel(k)}${k.upgradedTo ? ' · room changed on arrival' : ''}</div></td><td>${bkLabels(k).join(', ') || '—'}${k.upgradedTo ? ` → ${compactRooms(here.map(roomShow))}` : ''}${k.roomType ? html`<div class="small quiet">${k.roomType}${k.guests ? ` · ${plural(k.guests, 'guest')}` : ''}${k.bed ? ` · kept on ${k.bed}` : ''}</div>` : ''}</td>
+          <td class="num">${k.amountPaise == null ? '—' : rs(k.amountPaise)}${bkLow(k) ? html` <span class="status warn">check</span>` : ''}${!k.amountPaise && (r.bookings ?? []).some((y) => y.upgradedTo) ? html`<div class="small quiet">covered by the change</div>` : ''}</td>
           <td>${bkOta(k) ? `Paid to ${bkChannel(k)}` : prepaidOf(k) ? rs(prepaidOf(k)) : 'nothing'}${k.deskPaidPaise ? ` · + ${rs(k.deskPaidPaise)} at reception` : ''}</td></tr>`)}</tbody></table></div>`
       : html`<div class="bkmoney"><div><span>Total</span><b>${first.amountPaise == null ? '—' : rs(first.amountPaise)}</b></div>
           <div><span>Paid before arrival</span><b>${bkOta(first) ? rs(first.paidPaise ?? 0) : rs(prepaidOf(first))}</b><small>${bkOta(first) ? `to ${bkChannel(first)}` : 'booking team'}</small></div>
@@ -3248,7 +3255,13 @@ function roomBookingBox(r, here) {
     </div>` : ''}
   </div>`;
 }
-actions.bkOpen = (d) => { ui.bkOpen = ui.bkOpen === d.id ? null : d.id; rerender(); };
+actions.upMove = async (d) => {
+  const x = (ui.fd?.upgradeClashes ?? []).find((y) => y.bookingId === d.id);
+  if (!x || !confirm(`Free ${roomShow(x.room)} and move ${x.guestName ?? 'the guest'}'s ${x.extRef} (rent and payment) to ${roomShow(x.toRoom)}'s bill?`)) return;
+  const r = await api('POST', `${B()}/bookings/${d.id}/upgrade-move`, {});
+  flash = { kind: 'ok', text: `${roomShow(r.freed)} is free. ${x.extRef} is on ${roomShow(r.to)}'s bill.` }; route();
+};
+actions.rbBkOpen = (d) => { ui.bkOpen = ui.bkOpen === d.id ? null : d.id; rerender(); };
 const PAID_KINDS = ['prepaid', 'receipt', 'advance', 'deposit', 'refund'];
 /** The money on a room bill: Charges and Paid, each with its total, then what is left. */
 function roomBillMoney(r, djWait) {
@@ -3266,6 +3279,7 @@ function roomBillMoney(r, djWait) {
   const rent = (l) => { const k = l.bookingRef ? byRef.get(l.bookingRef) : null;
     if (!k || l.amountPaise < 0) return l.bookingRef ? `Room rent (Djubo ${l.bookingRef})${l.amountPaise < 0 && l.note ? ` · ${l.note}` : ''}` : l.note ?? 'Room charge';
     const n = bkNights(k);
+    if (k.upgradedTo) return html`Room rent · ${bkLabels(k).join(', ')} → ${roomShow(r.stay.room)} · ${bkSpan(k)} <span class="small quiet">· ${bkChannel(k)} ${k.extRef}, room changed on arrival</span>`;
     return html`Room rent · ${bkLabels(k).join(', ') || k.roomType || ''} · ${bkSpan(k)}${n > 1 && k.amountPaise ? html` <span class="small quiet">(${n} nights × ${rs(Math.round(k.amountPaise / n))})</span>` : ''} <span class="small quiet">· ${bkRef(k)}</span>${bkLow(k) ? html` <span class="status warn">check</span>` : ''}`; };
   const chargeRow = (l) => html`<div class="blrow"><span>${l.kind === 'room_rent' ? rent(l)
       : l.kind === 'charge' ? html`Food · ${l.billNo ? html`<a href="#/billno/${l.billNo}">${l.billNo}</a>` : ''}${when(l)}`

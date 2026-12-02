@@ -3,6 +3,7 @@
 // once per Message-ID; then its bookings are read into `bookings`. A mail that cannot be read stays kept and can be read
 // again (after the reader is improved). Mail from anyone not listed in BOOKING_MAIL_FROM is turned away (it bounces back).
 import PostalMime, { type Address, type Email } from 'postal-mime';
+import { noShowRef, recordNoShow } from './upgrades';
 import { all, isUniqueViolation, newId, now, one, stmt, type DB } from '../../src/db';
 import type { Env } from './types';
 import { readDjuboReport, readerFor, type DjuboReport, type ReadBooking, type ReportRoom } from './booking-readers';
@@ -183,6 +184,13 @@ async function readMail(db: DB, businessId: string, mailId: string, source: Mail
     status = 'ignored'; note = 'Not a booking mail.';
   } else {
     try {
+      // Djubo's No Show (2 Dec 2026): recorded on the booking; a room change on arrival is then looked for.
+      const noShow = source === 'djubo' ? noShowRef(mail.subject) : null;
+      if (noShow) {
+        const id = await recordNoShow(db, businessId, noShow, importAt ?? now());
+        await stmt(db, 'UPDATE inbound_mails SET status = ?, note = ? WHERE id = ?', 'read', id ? `No Show for ${noShow}: recorded.` : `No Show for ${noShow}: no such booking here.`, mailId).run();
+        return;
+      }
       // Djubo's daily reports (24 Nov 2026): fill in bookings from before the POS read mails, and bring in guests staying.
       const report = source === 'djubo' ? readDjuboReport(mail) : null;
       if (report) {

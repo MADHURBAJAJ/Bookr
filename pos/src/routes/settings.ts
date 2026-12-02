@@ -1478,13 +1478,13 @@ export async function missingBeds(db: DB, bid: string, today: string) {
     SELECT s.id, s.room, s.guest_name, s.sharing_beds AS sharing,
       -- Every bed of the group (1 Dec 2026): Continue once joined a booking to a bed inside the group, not its first room.
       -- Djubo splits an OTA booking per room or bed (27 Nov 2026): when the stay has a Djubo booking for tonight, count Djubo's rooms, not the OTA's.
-      (SELECT sum(coalesce(k.rooms, 1)) FROM bookings k WHERE k.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND k.status = 'checked_in' AND k.check_in <= ?2 AND k.check_out > ?2
-        AND (k.source = 'djubo' OR NOT EXISTS (SELECT 1 FROM bookings d WHERE d.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND d.status = 'checked_in' AND d.source = 'djubo'
+      (SELECT sum(coalesce(k.rooms, 1)) FROM bookings k WHERE k.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND k.status = 'checked_in' AND k.upgraded_to IS NULL AND k.check_in <= ?2 AND k.check_out > ?2
+        AND (k.source = 'djubo' OR NOT EXISTS (SELECT 1 FROM bookings d WHERE d.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND d.status = 'checked_in' AND d.upgraded_to IS NULL AND d.source = 'djubo'
           AND d.check_in <= ?2 AND d.check_out > ?2))) AS booked,
       1 + (SELECT count(*) FROM stays m WHERE m.group_stay_id = s.id AND m.checked_out_at IS NULL) AS have,
-      (SELECT group_concat(k.room_labels, ', ') FROM bookings k WHERE k.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND k.source = 'djubo' AND k.status = 'checked_in' AND k.check_in <= ?2 AND k.check_out > ?2) AS labels,
-      (SELECT group_concat(k.ext_ref, ', ') FROM bookings k WHERE k.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND k.status = 'checked_in' AND k.check_in <= ?2 AND k.check_out > ?2
-        AND (k.source = 'djubo' OR NOT EXISTS (SELECT 1 FROM bookings d WHERE d.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND d.status = 'checked_in' AND d.source = 'djubo' AND d.check_in <= ?2 AND d.check_out > ?2))) AS ext_ref
+      (SELECT group_concat(k.room_labels, ', ') FROM bookings k WHERE k.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND k.source = 'djubo' AND k.status = 'checked_in' AND k.upgraded_to IS NULL AND k.check_in <= ?2 AND k.check_out > ?2) AS labels,
+      (SELECT group_concat(k.ext_ref, ', ') FROM bookings k WHERE k.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND k.status = 'checked_in' AND k.upgraded_to IS NULL AND k.check_in <= ?2 AND k.check_out > ?2
+        AND (k.source = 'djubo' OR NOT EXISTS (SELECT 1 FROM bookings d WHERE d.stay_id IN (SELECT g.id FROM stays g WHERE g.id = s.id OR g.group_stay_id = s.id) AND d.status = 'checked_in' AND d.upgraded_to IS NULL AND d.source = 'djubo' AND d.check_in <= ?2 AND d.check_out > ?2))) AS ext_ref
     FROM stays s WHERE s.business_id = ?1 AND s.checked_out_at IS NULL AND s.group_stay_id IS NULL`, bid, today);
   // No booking for tonight (leaving today, or an extension not joined yet): nothing to compare.
   return rows.filter((r) => r.booked != null && r.booked > r.have + r.sharing).map((r) => ({ stayId: r.id, room: r.room, guestName: r.guest_name, extRef: r.ext_ref,
