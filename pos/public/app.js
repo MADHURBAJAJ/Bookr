@@ -820,6 +820,11 @@ const carriedTag = (o) => (o.status === 'tab' ? ''
   : o.handedFrom ? html`<span class="ctag who">From ${o.handedFrom}</span>` : '');
 function tableGrid() {
   const busy = new Map(ui.orders.filter((o) => o.kind === 'table').map((o) => [o.place.toLowerCase(), o]));
+  // Every order at a table, oldest first (2 Dec 2026): a bill printed but not paid stays on show when a new order is
+  // started at the same table, instead of the new one hiding it.
+  const atPlace = new Map();
+  for (const o of ui.orders.filter((x) => x.kind === 'table')) { const k = o.place.toLowerCase(); if (!atPlace.has(k)) atPlace.set(k, []); atPlace.get(k).push(o); }
+  const ordersAt = (t) => atPlace.get(t.toLowerCase()) ?? [];
   const secs = ui.sections.length ? ui.sections : [{ name: 'Tables', kind: 'other', tables: ui.tables }];
   // An open order at a table that is not in the list (typed by hand) still shows, at the end.
   const listed = new Set(secs.flatMap((x) => x.tables).map((t) => t.toLowerCase()));
@@ -840,10 +845,12 @@ function tableGrid() {
         <span class="tn">${label}</span>${guest ? html`<span class="tg">${guest.guestName}</span><span class="ts">Staying · night ${nightOf(guest)}</span>`
           : html`<span class="ts">${nc ? html`<span class="ncbadge">NC</span> Free` : label !== t ? 'Empty' : isRoom(kind) ? 'Empty · tap for walk-in' : 'Free'}</span>`}</button>`;
     }
-    const s = orderState(o);
-    const who = guest?.guestName ?? o.guestName;
-    return html`<a class="tcell ${s} ${nc ? 'nc' : ''} ${svWorst(o.id)?.state === 'late' ? 'svlate' : ''}" href="${orderHref(o)}" aria-label="${t}, ${STATE_TEXT[s]}${o.notSent ? ', not sent yet' : ''}">${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}<span class="tn">${label}</span>${who ? html`<span class="tg">${who}</span>` : ''}
+    return html`${ordersAt(t).map((o) => {
+      const s = orderState(o);
+      const who = guest?.guestName ?? o.guestName;
+      return html`<a class="tcell ${s} ${nc ? 'nc' : ''} ${svWorst(o.id)?.state === 'late' ? 'svlate' : ''}" href="${orderHref(o)}" aria-label="${t}${who ? `, ${who}` : ''}, ${STATE_TEXT[s]}${o.notSent ? ', not sent yet' : ''}">${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}<span class="tn">${label}</span>${who ? html`<span class="tg">${who}</span>` : ''}
       <span class="ta">${rs(s === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span><span class="ts">${nc ? html`<span class="ncbadge">NC</span> ` : ''}${STATE_SHORT[s]} · ${since(o.openedAt)}</span>${svTile(o)}</a>`;
+    })}`;
   };
   const used = (t) => busy.has(t.toLowerCase()) || !!stayAt(t);
   const free = all.flatMap((x) => x.tables).filter((t) => !busy.has(t.toLowerCase())).length;
@@ -896,8 +903,8 @@ function tableGrid() {
     for (const g of groups) g.tables = g.tables.filter((t) => busy.has(t.toLowerCase()));
     const live = groups.filter((g) => g.tables.length);
     // Carried over first, oldest first (24 Nov 2026), then the rest in the order of the sections.
-    const carried = live.flatMap((x) => x.tables.map((t) => [t, x.kind])).filter(([t]) => isCarried(busy.get(t.toLowerCase())))
-      .sort((a, b) => busy.get(a[0].toLowerCase()).openedAt - busy.get(b[0].toLowerCase()).openedAt);
+    const carried = live.flatMap((x) => x.tables.map((t) => [t, x.kind])).filter(([t]) => ordersAt(t).some(isCarried))
+      .sort((a, b) => ordersAt(a[0])[0].openedAt - ordersAt(b[0])[0].openedAt);
     const carriedSet = new Set(carried.map(([t]) => t));
     return html`<div class="sect"><h2>Tables <span class="small quiet" style="font-weight:500">· ${free} free of ${total}</span></h2></div>${tabs}
       ${carried.length ? html`<div class="grouph"><h3>Carried over</h3><span class="small quiet">${plural(carried.length, 'table')} from an earlier day or cashier: settle these first</span></div>
