@@ -136,9 +136,12 @@ async function noShowAdvances(db: DB, bid: string, where: string, ...args: unkno
 roomDeskRoutes.post(`${B}/bookings/:id/no-show`, requireAction('stays.edit'), async (c) => {
   const bid = c.get('businessId');
   const id = c.req.param('id');
-  const k = await one<{ id: string; status: string; match_id: string | null; ext_ref: string }>(c.env.DB, 'SELECT id, status, match_id, ext_ref FROM bookings WHERE id = ? AND business_id = ?', isUuid(id) ? id : null, bid);
+  const k = await one<{ id: string; status: string; match_id: string | null; ext_ref: string; dj: number | null; ns: number | null }>(c.env.DB,
+    'SELECT id, status, match_id, ext_ref, dj_no_show_at AS dj, no_show_at AS ns FROM bookings WHERE id = ? AND business_id = ?', isUuid(id) ? id : null, bid);
   if (!k) fail(404, 'Booking not found.');
-  if (k.status === 'checked_in' || k.status === 'cancelled') fail(409, k.status === 'checked_in' ? 'This guest is checked in.' : 'This booking was cancelled.');
+  // Djubo's No Show cancels the booking (2 Dec 2026): reception still confirms "Did not arrive" here, with the advance.
+  const djuboCancelled = k.status === 'cancelled' && !!k.dj && !k.ns;
+  if (k.status === 'checked_in' || (k.status === 'cancelled' && !djuboCancelled)) fail(409, k.status === 'checked_in' ? 'This guest is checked in.' : 'This booking was cancelled.');
   // A booking that continues a guest already in house is their extension, not a no-show (26 Nov 2026).
   const kk = await one<{ phone: string | null; guest_name: string | null; check_in: string | null }>(c.env.DB, 'SELECT phone, guest_name, check_in FROM bookings WHERE id = ?', k.id);
   const cont = (await continuesOf(c.env.DB, bid, [{ id: k.id, phone: kk?.phone ?? null, guestName: kk?.guest_name ?? null, checkIn: kk?.check_in ?? null }])).get(k.id);

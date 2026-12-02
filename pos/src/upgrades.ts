@@ -21,6 +21,7 @@ export async function recordNoShow(db: DB, bid: string, ref: string, at: number)
   const k = await one<{ id: string }>(db, "SELECT id FROM bookings WHERE business_id = ? AND source = 'djubo' AND ext_ref = ?", bid, ref);
   if (!k) return null;
   await stmt(db, `UPDATE bookings SET dj_no_show_at = coalesce(dj_no_show_at, ?) WHERE business_id = ? AND (id = ?3 OR id = (SELECT match_id FROM bookings WHERE id = ?3))`, at, bid, k.id).run();
+  await offTheBoard(db, bid);
   await findUpgrades(db, bid);
   return k.id;
 }
@@ -68,7 +69,53 @@ export async function noShowsFromMails(db: DB, bid: string, t = now()) {
   // Their OTA copies carry it too.
   await stmt(db, `UPDATE bookings SET dj_no_show_at = (SELECT d.dj_no_show_at FROM bookings d WHERE d.id = bookings.match_id) WHERE business_id = ? AND source = 'mmt'
     AND dj_no_show_at IS NULL AND match_id IN (SELECT id FROM bookings WHERE business_id = ? AND dj_no_show_at IS NOT NULL)`, bid, bid).run();
+  await offTheBoard(db, bid);
   return findUpgrades(db, bid, t);
+}
+
+/**
+ * Djubo cancels a booking it marks No Show and frees its room at once (owner, 2 Dec 2026): so does the POS. Not checked in
+ * yet, it leaves Arrivals, Rooms tonight and Booked twice straight away; whether it was a room change or a real no-show is
+ * decided after (30 minutes, then a person confirms "Did not arrive").
+ */
+async function offTheBoard(db: DB, bid: string) {
+  await stmt(db, `UPDATE bookings SET status = 'cancelled', updated_at = ? WHERE business_id = ? AND dj_no_show_at IS NOT NULL AND stay_id IS NULL
+    AND no_show_at IS NULL AND status IN ('new', 'approved')`, now(), bid).run();
+}
+
+/**
+ * What Djubo's No Shows still ask of a person (owner, 2 Dec 2026): after 30 minutes with no room change, "Did not arrive"
+ * to confirm (a button first; later perhaps by itself), with any Direct booking the same guest got later that day offered
+ * as "was this a room change?"; and a No Show for a guest who is in house here.
+ */
+export async function noShowItems(db: DB, bid: string, t = now()) {
+  const pend = await all<Row & { room_labels: string | null; held: number }>(db, `SELECT k.id, k.ext_ref, k.guest_name, k.phone, k.check_in, k.channel, k.match_id, k.stay_id,
+      k.dj_no_show_at, k.status, k.room_labels,
+      coalesce((SELECT sum(p.amount_paise) FROM desk_advances d JOIN payments p ON p.settlement_id = d.settlement_id WHERE d.status = 'held' AND (d.booking_id = k.id OR d.booking_id = k.match_id)), 0) AS held
+    FROM bookings k WHERE k.business_id = ? AND k.source = 'djubo' AND k.dj_no_show_at IS NOT NULL AND k.dj_no_show_at <= ? AND k.dj_no_show_at > ?
+      AND k.upgraded_to IS NULL AND k.no_show_at IS NULL AND k.stay_id IS NULL AND k.dj_no_show_kept_at IS NULL ORDER BY k.dj_no_show_at`, bid, t - UPGRADE_WINDOW_MS, t - 10 * 86_400_000);
+  const pending = [];
+  for (const k of pend) {
+    // The same guest's other bookings for that night: a duplicate cancelled in Djubo with No Show, or the room taken instead.
+    const others = (await all<Row & { room_labels: string | null; made: number | null }>(db, `SELECT n.id, n.ext_ref, n.guest_name, n.phone, n.check_in, n.channel, n.room_labels,
+        (SELECT min(v.order_at) FROM booking_versions v WHERE v.booking_id = n.id) AS made
+      FROM bookings n WHERE n.business_id = ? AND n.source = 'djubo' AND n.id NOT IN (?, coalesce(?, '')) AND n.status <> 'cancelled' AND n.upgraded_to IS NULL
+        AND n.check_in <= ?4 AND n.check_out > ?4`, bid, k.id, k.match_id, k.check_in))
+      .filter((n) => (digits(k.phone) !== '' && digits(k.phone) === digits(n.phone)) || (nameKey(k.guest_name).length >= 4 && nameKey(k.guest_name) === nameKey(n.guest_name)));
+    // An OTA booking, and the same guest's Direct booking for that day made more than 30 minutes after the No Show: asked
+    // "was this a room change?", never linked by itself.
+    const late = isOta(k.channel) ? others.filter((n) => !isOta(n.channel) && n.check_in === k.check_in && n.made != null && n.made > k.dj_no_show_at)
+      .map((n) => ({ id: n.id, extRef: n.ext_ref, rooms: n.room_labels })) : [];
+    // Any other booking of the guest for that night: not a real no-show, so not "Did not arrive".
+    const real = !others.length;
+    if (!real && !late.length) continue;
+    pending.push({ bookingId: k.id, extRef: k.ext_ref, guestName: k.guest_name, rooms: k.room_labels, checkIn: k.check_in, channel: k.channel, at: k.dj_no_show_at, heldPaise: k.held, late, real });
+  }
+  const inHouse = await all<{ bookingId: string; extRef: string; guestName: string | null; room: string; stayId: string; at: number }>(db, `
+    SELECT k.id AS bookingId, k.ext_ref AS extRef, k.guest_name AS guestName, s.room, s.id AS stayId, k.dj_no_show_at AS at
+    FROM bookings k JOIN stays s ON s.id = k.stay_id WHERE k.business_id = ? AND k.source = 'djubo' AND k.dj_no_show_at IS NOT NULL AND k.upgraded_to IS NULL
+      AND k.dj_no_show_kept_at IS NULL AND s.checked_out_at IS NULL`, bid);
+  return { pending, inHouse };
 }
 
 export async function upgradesAll(env: Env) {
@@ -80,12 +127,18 @@ export async function upgradesAll(env: Env) {
  * Upgraded OTA bookings checked in to a stay of their own (the guest was checked in twice before the POS read the No Show):
  * for Needs attention, with the room the guest really took.
  */
-export async function upgradeClashes(db: DB, bid: string) {
-  return all<{ bookingId: string; extRef: string; guestName: string | null; room: string; stayId: string; toRef: string; toRoom: string | null; toStayId: string | null }>(db, `
+export async function upgradeClashes(db: DB, bid: string, today?: string) {
+  const rows = await all<{ bookingId: string; extRef: string; guestName: string | null; room: string; stayId: string; toRef: string; toRoom: string | null; toStayId: string | null }>(db, `
     SELECT k.id AS bookingId, k.ext_ref AS extRef, k.guest_name AS guestName, s.room, s.id AS stayId, n.ext_ref AS toRef,
       (SELECT x.room FROM stays x WHERE x.id = n.stay_id) AS toRoom, n.stay_id AS toStayId
     FROM bookings k JOIN stays s ON s.id = k.stay_id JOIN bookings n ON n.id = k.upgraded_to
     WHERE k.business_id = ? AND k.source = 'djubo' AND k.upgraded_to IS NOT NULL AND s.checked_out_at IS NULL AND (n.stay_id IS NULL OR n.stay_id <> k.stay_id)`, bid);
+  if (!today || !rows.length) return rows.map((r) => ({ ...r, nextGuest: null as string | null }));
+  // Djubo already sold the freed room for tonight (2 Dec 2026): that guest cannot be checked in until it is freed here.
+  const next = await all<{ guest_name: string | null; room_labels: string | null }>(db, `SELECT guest_name, room_labels FROM bookings WHERE business_id = ? AND source = 'djubo'
+    AND status IN ('new', 'approved') AND stay_id IS NULL AND check_in <= ? AND check_out > ?`, bid, today, today);
+  const flat = (x: string) => x.toLowerCase().replace(/\s+/g, '');
+  return rows.map((r) => ({ ...r, nextGuest: next.find((x) => (x.room_labels ?? '').split(',').some((l) => flat(l) === flat(r.room)))?.guest_name ?? null }));
 }
 
 /** Room changes on arrival in the last two days, for Rooms › Today. */

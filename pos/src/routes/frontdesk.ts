@@ -2,7 +2,7 @@
 // out of order, and the reminders to enter a desk reservation in Djubo. Djubo stays the master for rooms: a reservation
 // made here is "not in Djubo yet" until Djubo's confirmation mail arrives and links to it (same phone and check-in).
 import { Hono, type Context } from 'hono';
-import { recentUpgrades, upgradeClashes } from '../upgrades';
+import { noShowItems, recentUpgrades, upgradeClashes } from '../upgrades';
 import { all, newId, now, one, stmt, type DB } from '../../../src/db';
 import { body, fail, isUuid, text } from '../../../src/http';
 import { parsePaise } from '../../../src/money';
@@ -659,7 +659,9 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
     dupes: await doubleBookings(db, b, today),
     // Room changes on arrival (2 Dec 2026): the last two days', and any OTA room checked in although the guest moved.
     upgrades: await recentUpgrades(db, b.id, t),
-    upgradeClashes: await upgradeClashes(db, b.id),
+    upgradeClashes: await upgradeClashes(db, b.id, today),
+    // Djubo's No Shows that need a person (2 Dec 2026): confirm "Did not arrive", or a guest in house here.
+    noShows: await noShowItems(db, b.id, t),
     // Stays extended by themselves from Djubo in the last day (1 Dec 2026): shown on the guest's tile.
     autoExtended: (await all<{ id: string }>(db, `SELECT DISTINCT row_id AS id FROM audit_log WHERE business_id = ? AND action = 'stay.continue'
       AND json_extract(after, '$.auto') = 1 AND created_at >= ?`, b.id, t - 86_400_000)).map((x) => x.id),

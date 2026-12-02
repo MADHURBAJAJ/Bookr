@@ -230,6 +230,48 @@ bookingRoutes.post(`${B}/bookings/:id/upgrade-move`, requireAction('stays.edit')
   return c.json({ ok: true, freed: old.room, to: newRoom });
 });
 
+// Djubo said No Show for a guest who is in house here, and reception says Djubo is wrong (2 Dec 2026): not asked again.
+bookingRoutes.post(`${B}/bookings/:id/no-show-keep`, requireAction('stays.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const k = await one<{ id: string; ext_ref: string; match_id: string | null }>(c.env.DB, "SELECT id, ext_ref, match_id FROM bookings WHERE id = ? AND business_id = ? AND dj_no_show_at IS NOT NULL",
+    isUuid(c.req.param('id')) ? c.req.param('id') : null, bid);
+  if (!k) fail(404, 'No No Show from Djubo on this booking.');
+  const t = now();
+  await c.env.DB.batch([
+    stmt(c.env.DB, 'UPDATE bookings SET dj_no_show_kept_at = ? WHERE business_id = ? AND (id = ?3 OR id = ?4)', t, bid, k.id, k.match_id),
+    audit(c.env.DB, bid, c.get('staff').id, 'booking.no_show_kept', 'bookings', k.id, null, { extRef: k.ext_ref }),
+  ]);
+  return c.json({ ok: true });
+});
+
+// A room change noticed late (2 Dec 2026): the guest's Direct booking came more than 30 minutes after Djubo's No Show, so it
+// was not linked by itself; a person links it. A "Did not arrive" already marked is undone, unless its advance was kept.
+bookingRoutes.post(`${B}/bookings/:id/upgrade-link`, requireAction('stays.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const db = c.env.DB;
+  const data = await body(c);
+  const k = await one<{ id: string; ext_ref: string; match_id: string | null; stay_id: string | null; check_in: string | null; upgraded_to: string | null; no_show_at: number | null }>(db,
+    "SELECT id, ext_ref, match_id, stay_id, check_in, upgraded_to, no_show_at FROM bookings WHERE id = ? AND business_id = ? AND source = 'djubo' AND dj_no_show_at IS NOT NULL",
+    isUuid(c.req.param('id')) ? c.req.param('id') : null, bid);
+  if (!k) fail(404, 'No No Show from Djubo on this booking.');
+  if (k.upgraded_to) fail(409, 'Already linked to its new booking.');
+  if (k.stay_id) fail(409, 'This booking is checked in: free its room from Rooms › Today instead.');
+  const n = await one<{ id: string; ext_ref: string; stay_id: string | null; check_in: string | null }>(db, "SELECT id, ext_ref, stay_id, check_in FROM bookings WHERE id = ? AND business_id = ? AND source = 'djubo' AND status <> 'cancelled'",
+    typeof data.toId === 'string' && isUuid(data.toId) ? data.toId : null, bid);
+  if (!n || n.check_in !== k.check_in) fail(400, 'Choose the guest\'s new booking for the same day.');
+  const ids = [k.id, ...(k.match_id ? [k.match_id] : [])];
+  if (k.no_show_at && await one(db, "SELECT 1 FROM desk_advances WHERE status IN ('kept', 'refunded') AND booking_id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)))
+    fail(409, 'Marked Did not arrive with its advance kept or given back: sort the money out on the bill first.');
+  const t = now();
+  await db.batch([
+    stmt(db, `UPDATE bookings SET upgraded_to = ?, upgraded_at = ?, no_show_at = NULL, problem = CASE WHEN problem = 'No-show' THEN NULL ELSE problem END, status = 'cancelled', updated_at = ?
+      WHERE business_id = ? AND id IN (SELECT value FROM json_each(?))`, n.id, t, t, bid, JSON.stringify(ids)),
+    audit(db, bid, c.get('staff').id, 'booking.upgrade_link', 'bookings', k.id, { noShow: !!k.no_show_at }, { from: k.ext_ref, to: n.ext_ref }),
+  ]);
+  if (n.stay_id) await syncStay(db, bid, n.stay_id);
+  return c.json({ ok: true, from: k.ext_ref, to: n.ext_ref });
+});
+
 // ---------- each booking's mail history (26 Nov 2026)
 
 /** What every mail said about a booking (and its MakeMyTrip copy), newest first, and which one the booking follows. */

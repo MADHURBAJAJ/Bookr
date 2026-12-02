@@ -2099,8 +2099,17 @@ function todayView() {
       act: x.a.stayId || x.b.stayId ? 'roomBill' : 'goTo', id: x.a.stayId ?? x.b.stayId ?? '', href: '#/rooms/list' })),
     // A room changed on arrival (2 Dec 2026): the OTA room checked in too, then the change itself, for a day or two.
     ...(fd.upgradeClashes ?? []).map((x) => ({ tone: 'bad', icon: '⇆', title: `${roomShow(x.room)} is checked in, but ${x.guestName ?? 'the guest'} moved${x.toRoom ? ` to ${roomShow(x.toRoom)}` : ''}`,
-      sub: `Djubo marked ${x.extRef} No Show and booked ${x.toRef} instead. ${x.toStayId ? `Free ${roomShow(x.room)}: its money moves to ${roomShow(x.toRoom)}` : `Check the guest in to ${x.toRef} first`}`,
+      sub: `Djubo marked ${x.extRef} No Show and booked ${x.toRef} instead. ${x.toStayId ? `Free ${roomShow(x.room)}: its money moves to ${roomShow(x.toRoom)}` : `Check the guest in to ${x.toRef} first`}${x.nextGuest ? `. ${x.nextGuest} is booked for ${roomShow(x.room)} tonight: free it first` : ''}`,
       act: x.toStayId ? 'upMove' : 'goTo', id: x.bookingId, href: '#/rooms/checkin' })),
+    // Djubo's No Shows that need a person (2 Dec 2026): confirm "Did not arrive" (a button for now), a room change noticed
+    // late, and a guest who is in house here.
+    ...(fd.noShows?.inHouse ?? []).map((x) => ({ tone: 'bad', icon: '?', title: `Djubo says no-show, but ${x.guestName ?? 'the guest'} is in house in ${roomShow(x.room)}`,
+      sub: `${x.extRef} marked No Show ${dateTime(x.at)}. Guest left: check out. Djubo is wrong: keep`, act: 'djNsHouse', id: x.bookingId })),
+    ...(fd.noShows?.pending ?? []).flatMap((x) => [
+      ...x.late.map((n) => ({ tone: 'warn', icon: '↑', title: `Was this a room change? ${x.guestName ?? ''}`,
+        sub: `${x.extRef} (${x.rooms ?? '—'}) marked No Show, then ${n.extRef} (${n.rooms ?? '—'}) the same day, more than 30 minutes later. Link them`, act: 'upLink', id: x.bookingId, o: n.id })),
+      ...(x.real ? [{ tone: 'warn', icon: '?', title: `Djubo says no-show: ${x.guestName ?? 'No name'}`,
+        sub: `${x.extRef} · ${x.rooms ?? '—'} · ${x.channel ?? ''} · due ${dayName(x.checkIn)}. No room change. Mark Did not arrive${x.heldPaise ? ` (advance ${rs(x.heldPaise)} held)` : ''}`, act: 'djNoShow', id: x.bookingId }] : [])]),
     ...(fd.upgrades ?? []).filter((x) => !(fd.upgradeClashes ?? []).some((y) => y.extRef === x.extRef)).map((x) => ({ tone: 'mute', icon: '↑', title: `Room changed on arrival: ${x.guestName ?? ''}`,
       sub: `${x.channel ?? 'OTA'} ${x.fromRooms ?? x.extRef} → ${x.toRooms ?? x.toRef} · its payment is on the new room's bill`, act: 'goTo', href: '#/rooms/list' })),
     ...fd.alerts.notInDjubo.map((x) => ({ tone: x.level === 'red' ? 'bad' : 'warn', icon: '!', title: `Not in Djubo yet: ${x.guestName}`, sub: `${x.rooms} · ${dayName(x.checkIn)} · made ${x.minutes >= 60 ? `${Math.floor(x.minutes / 60)} h` : `${x.minutes} min`} ago`, act: 'resOpen', id: x.id })),
@@ -3262,6 +3271,29 @@ function roomBookingBox(r, here) {
     </div>` : ''}
   </div>`;
 }
+actions.djNoShow = async (d) => {
+  const x = (ui.fd?.noShows?.pending ?? []).find((y) => y.bookingId === d.id);
+  if (x) await actions.noShow({ kind: 'booking', id: x.bookingId, held: x.heldPaise });
+};
+actions.upLink = async (d) => {
+  const x = (ui.fd?.noShows?.pending ?? []).find((y) => y.bookingId === d.id);
+  const n = x?.late.find((y) => y.id === d.o);
+  if (!x || !n || !confirm(`Link ${x.extRef} to ${n.extRef} as a room change on arrival? Its payment goes on ${n.extRef}'s bill.`)) return;
+  await api('POST', `${B()}/bookings/${x.bookingId}/upgrade-link`, { toId: n.id });
+  flash = { kind: 'ok', text: `${x.extRef} linked to ${n.extRef}: room changed on arrival.` }; route();
+};
+actions.djNsHouse = (d) => {
+  const x = (ui.fd?.noShows?.inHouse ?? []).find((y) => y.bookingId === d.id);
+  if (!x) return;
+  ui.roomBill = null; ui.chartSel = null;
+  ui.drawer = () => html`<div class="dhead"><h2>Djubo says no-show</h2><button class="btn ghost" type="button" data-act="pick" data-k="drawer" data-id="">Close</button></div>
+    <p>${x.extRef} was marked No Show in Djubo on ${dateTime(x.at)}, but ${x.guestName ?? 'the guest'} is in house here in <strong>${roomShow(x.room)}</strong>.</p>
+    <div class="row" style="margin-top:10px"><button class="btn pri" type="button" data-act="roomBill" data-id="${x.stayId}">The guest left: open the bill to check out</button>
+      <button class="btn" type="button" data-act="djNsKeep" data-id="${x.bookingId}">Djubo is wrong: the guest is staying</button></div>
+    <p class="small quiet">"Djubo is wrong" stops this item. Put the booking right in Djubo too, so its next email agrees.</p>`;
+  rerender();
+};
+actions.djNsKeep = async (d) => { await api('POST', `${B()}/bookings/${d.id}/no-show-keep`, {}); ui.drawer = null; flash = { kind: 'ok', text: 'Kept: the guest stays.' }; route(); };
 actions.upMove = async (d) => {
   const x = (ui.fd?.upgradeClashes ?? []).find((y) => y.bookingId === d.id);
   if (!x || !confirm(`Free ${roomShow(x.room)} and move ${x.guestName ?? 'the guest'}'s ${x.extRef} (rent and payment) to ${roomShow(x.toRoom)}'s bill?`)) return;
