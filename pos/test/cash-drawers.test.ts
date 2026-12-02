@@ -2,7 +2,7 @@
 // tables passed on by name, the next cashier accepts with their PIN); a take-over when the holder has left (a manager
 // confirms); the day close counts the drawer and keeps the float. All names and amounts are invented.
 import { afterAll, describe, expect, it } from 'vitest';
-import { billed, Client, dispose, setupBusiness } from './helpers';
+import { billed, Client, dispose, q, setupBusiness } from './helpers';
 
 afterAll(dispose);
 
@@ -56,9 +56,11 @@ describe('cash drawers', () => {
     const day = a.shiftDay;
     const total = expected2 + c.totalPaise;
     const close = await ok(counter.post(`${B}/shifts/${day}/close`, { counted: { loose: String(total / 100) } }));
-    expect(close).toMatchObject({ differencePaise: 0, safePaise: total - 50_000 });
-    expect((await ok(counter.get('/me'))).drawer).toBeNull();
+    expect(close).toMatchObject({ differencePaise: 0, safePaise: 0 });   // the whole count stays in the drawer (2 Dec 2026)
+    // The same cashier carries on with the counted cash (2 Dec 2026): the next day's should-hold starts from it.
+    expect((await ok(counter.get('/me'))).drawer).toMatchObject({ holder: 'Ravi' });
+    expect((await q('SELECT opening_paise FROM drawers WHERE business_id = ? AND closed_at IS NULL', s.businessId))[0].opening_paise).toBe(total);
     const daily = await ok(owner.get(`${B}/reports/daily-check?day=${day}`));
-    expect(daily.drawers.map((d: any) => [d.holder, d.closeKind, d.differencePaise])).toEqual([['Ravi', 'handover', -1000], ['Meera', 'takeover', 0], ['Ravi', 'day_close', 0]]);
+    expect(daily.drawers.filter((d: any) => d.closeKind).map((d: any) => [d.holder, d.closeKind, d.differencePaise])).toEqual([['Ravi', 'handover', -1000], ['Meera', 'takeover', 0], ['Ravi', 'day_close', 0]]);
   });
 });

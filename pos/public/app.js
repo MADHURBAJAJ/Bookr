@@ -151,7 +151,7 @@ const fullButton = () => (window.bookrDesktop?.minimize ? html`<button type="but
   <button type="button" class="themebtn" data-act="deskFull" title="Full screen on or off (F11)" aria-label="Full screen on or off">${FULL_ICON}</button>`
   : document.fullscreenEnabled ? html`<button type="button" class="themebtn" data-act="fullScreen" title="${document.fullscreenElement ? 'Leave full screen' : 'Full screen'}" aria-label="${document.fullscreenElement ? 'Leave full screen' : 'Full screen'}">${FULL_ICON}</button>` : '');
 function shell(active, body) {
-  const links = [['#/counter', 'Counter', 'stays.edit'], ['#/', 'Tables', 'pos.view'], ['#/rooms', 'Rooms', 'pos.view'], ['#/credit', 'Credit', 'pos.view'], ['#/payments', 'Payments', 'pos.view'], ['#/shift', 'Day close', 'shift.close'],
+  const links = [['#/counter', 'Counter', 'stays.edit'], ['#/', 'Tables', 'pos.view'], ['#/rooms', 'Rooms', 'pos.view'], ['#/credit', 'Credit', 'pos.view'], ['#/payments', 'Payments', 'pos.view'], ['#/shift', 'Day close', 'shift.close'], ['#/cashbook', 'Cash book', 'shift.close'],
     ['#/stock', 'Stock', can('stock.edit') ? 'stock.edit' : 'stock.count'], ['#/reports', 'Reports', 'reports.view'], ['#/exceptions', 'Daily check', 'reports.view'], ['#/settings', 'Settings', 'menu.edit']].filter((l) => can(l[2]));
   const navLinks = links.map(([h, t]) => html`<a href="${h}" ${active === h ? html`aria-current="page"` : ''}>${t}</a>`);
   const current = links.find(([h]) => h === active)?.[1] ?? 'Menu';
@@ -173,14 +173,14 @@ function shell(active, body) {
 const pageHead = (title, sub, right) => html`<div class="phead"><div><h1>${title}</h1>${sub ? html`<p class="sub">${sub}</p>` : ''}</div>${right ?? ''}</div>`;
 /** Tabs that are links (each tab has its own address). */
 /** Who holds the cash drawer (24 Nov 2026), with the way to hand it over. */
-const drawerChip = () => (can('shift.close') ? html`<a class="drawerchip ${me.drawer ? '' : 'none'}" href="#/handover" title="${me.drawer ? `Cash drawer: ${me.drawer.holder} since ${time(me.drawer.since)}. Tap to hand it over.` : 'Nobody holds the cash drawer yet: the next person to take cash starts it.'}">${me.drawer ? html`Drawer: <b>${me.drawer.holder}</b> · ${time(me.drawer.since)}` : 'Drawer: nobody yet'}</a>` : '');
+const drawerChip = () => (can('shift.close') ? html`<a class="drawerchip ${me.drawer ? '' : 'none'}" href="#/cashbook" title="${me.drawer ? `Cash drawer: ${me.drawer.holder} since ${time(me.drawer.since)}. Tap to hand it over.` : 'Nobody holds the cash drawer yet: the next person to take cash starts it.'}">${me.drawer ? html`Drawer: <b>${me.drawer.holder}</b> · ${time(me.drawer.since)}` : 'Drawer: nobody yet'}</a>` : '');
 const tabsNav = (label, items, current) => html`<nav class="tabs" aria-label="${label}">${items.map(([href, text, key]) => html`<a href="${href}" ${key === current ? html`aria-current="page"` : ''}>${text}</a>`)}</nav>`;
 /** A headline number. tone: '', 'good', 'warn' or 'bad'. */
 const kpi = (k, v, n, tone = '') => html`<div class="kpi ${tone}"><span class="k">${k}</span><span class="v">${v}</span>${n ? html`<span class="n">${n}</span>` : ''}</div>`;
 
 /** Names in the slow-taps log (30 Nov 2026): screens by address, taps by what they do. */
 const SCREEN_NAME = { '': 'Tables', order: 'order', bill: 'bill', settle: 'payment screen', done: 'paid bill', rooms: 'Rooms', counter: 'Counter', credit: 'Credit',
-  payments: 'Payments', shift: 'Day close', serving: 'Serving', handover: 'Handover', exceptions: 'Daily check', reports: 'Reports', stock: 'Stock', settings: 'Settings',
+  payments: 'Payments', shift: 'Day close', serving: 'Serving', handover: 'Handover', cashbook: 'Cash book', exceptions: 'Daily check', reports: 'Reports', stock: 'Stock', settings: 'Settings',
   find: 'search', history: 'history', billno: 'bill by number' };
 const TAP_NAME = { pickAdd: 'Add item', kot: 'Send KOT', toBill: 'Bill the order', printBill: 'Print bill', quick: 'Pay in one tap', settle: 'Settle bill', openOrder: 'Open order',
   quickTable: 'Open table', roomBill: 'Open room bill', recvGo: 'Take receipt', checkOut: 'Check out', findBill: 'Find bill', folioPost: 'Post to room', reprint: 'Reprint bill',
@@ -203,7 +203,7 @@ function sortable() {
   }
 }
 const errorBox = () => html`${ui.drawerAsk ? html`<div class="msg warn" role="alert" style="display:block"><p style="margin-bottom:8px"><strong>The cash drawer is with ${ui.drawerAsk.holder}.</strong> Only the person holding it takes cash.</p>
-  <div class="row"><a class="btn pri" href="#/handover">${ui.drawerAsk.holder} is here: hand it to me</a><a class="btn" href="#/handover/takeover">${ui.drawerAsk.holder} has left: I take it over</a>
+  <div class="row"><a class="btn pri" href="#/cashbook">${ui.drawerAsk.holder} is here: hand it to me</a><a class="btn" href="#/cashbook">${ui.drawerAsk.holder} has left: I take it over</a>
     <button class="btn ghost" type="button" data-act="drawerAskNo">Cancel</button></div></div>` : ''}${ui.guestAsk ? html`<div class="msg warn" role="alert"><p style="margin-bottom:8px"><strong>${ui.guestAsk.message}</strong></p>
   <div class="row"><button class="btn pri" type="button" data-act="guestChoice" data-c="saved">Yes, ${ui.guestAsk.savedName}</button>
     <button class="btn" type="button" data-act="guestChoice" data-c="update">Use the name I typed</button><button class="btn ghost" type="button" data-act="guestChoiceNo">Cancel</button></div></div>` : ''}${ui.approval ? approvalBox() : ''}${ui.error && ui.openFood?.length ? html`<div class="row" style="margin:6px 0">${ui.openFood.map((o) => html`<button class="btn sm" type="button" data-act="openFoodGo" data-id="${o.id}">Open ${o.place} · ${rs(o.amountPaise)}</button>`)}</div>` : ''}${ui.error ? html`<div class="msg bad" role="alert">${ui.error}</div>` : ''}`;
@@ -281,7 +281,9 @@ async function route() {
     if (path === 'history') return await historyScreen(a, b);
     if (path === 'shift') return a === 'takings' ? await pastTakingsScreen(b) : await shiftScreen();
     if (path === 'serving') return await servingScreen();
-    if (path === 'handover') return await handoverScreen(a);
+    // The drawer's handover and counts are in the Cash book (2 Dec 2026).
+    if (path === 'handover') { location.replace('#/cashbook'); return; }
+    if (path === 'cashbook') return await cashBookScreen(a);
     if (path === 'exceptions') return await exceptionsScreen(a);
     if (path === 'reports') return await reportsScreen(a, b);
     if (path === 'stock') return await stockScreen(a);
@@ -4500,7 +4502,7 @@ async function shiftScreen() {
         <div class="row" style="margin-top:6px"><a class="btn" href="#/rooms/checkin">Go to Check-in</a><a class="btn ghost" href="#/rooms/audit">Night audit (no-shows)</a></div></div>` : ''}
       ${ui.countOn && ui.last && !ui.last.countedAt ? html`<section class="panel blockers"><div class="bh"><h2>${dayName(ui.last.shiftDay)} closed by itself</h2><span class="status warn">Drawer not counted</span></div>
         <p class="small">It closed at ${dateTime(ui.last.closedAt)}. Its cash is still in ${ui.dz ? `${ui.dz.holder}'s` : 'the'} drawer: count it now, or it is counted at the next handover.</p>
-        <div class="row"><a class="btn pri" href="#/handover/count">Count the drawer now</a></div></section>` : ''}
+        <div class="row"><a class="btn pri" href="#/cashbook">Count the drawer now (Cash book)</a></div></section>` : ''}
       ${block ? html`<section class="panel blockers"><div class="bh"><h2>Before you close</h2><span class="status bad">${block}</span></div>
         ${(s.waitingRoom ?? []).length ? html`<div class="msg bad" style="display:block"><strong>Waiting for a room: ${s.waitingRoom.map((x) => x.guestName).join(', ')}</strong>
           <div class="small">Checked in with no room yet. Give each a room (Rooms › Today, Give room) before the day closes.</div>
@@ -4547,28 +4549,17 @@ async function shiftScreen() {
         ${s.creditNotes.length ? html`<div class="sums"><div><strong>Credit notes (money given back)</strong></div>${s.creditNotes.map((n) => html`<div><span>${n.cnNo} on ${n.billNo} · ${n.reason} · ${n.refundMode}</span><span>${rs(-n.totalPaise)}</span></div>`)}</div>` : ''}
         ${s.drawerOuts.length ? html`<div class="sums"><div><strong>Paid out of the drawer</strong></div>${s.drawerOuts.map((o) => html`<div><span>${o.kind === 'refund' ? 'Advance refunded' : 'Paid out'}${o.mode === 'upi' ? ' (UPI)' : ''}${o.note && o.note !== 'Advance refunded' ? ' · ' + o.note : ''} · ${o.byName ?? ''}</span><span>${rs(-o.amountPaise)}</span></div>`)}</div>` : ''}
         `}
-        ${ui.closed || !ui.countOn ? '' : html`<form class="grid2" style="align-items:end"><label class="f">Cash paid out (₹)<input class="in" inputmode="decimal" data-model="outAmount" value="${ui.outAmount ?? ''}"></label>
-          <label class="f">What for<input class="in" data-model="outNote" value="${ui.outNote ?? ''}" placeholder="e.g. Vegetables"></label>
-          <button class="btn" type="submit" data-act="paidOut" data-submit>Record paid out</button></form>`}
+        ${ui.closed ? '' : html`<p class="small quiet">Cash paid out and cash received that is not a bill are entered in the <a href="#/cashbook">Cash book</a>.</p>`}
       </section>
       ${ui.closed || ui.countOn ? '' : html`<form class="panel"><h2>Close the day</h2>${errorBox()}
         <p class="small quiet">Closes ${dayName(s.shiftDay)} now and starts ${dayName(addDays(s.shiftDay, 1))}.${s.openOrders.length ? ` The ${plural(s.openOrders.length, 'open table')} carry on.` : ''} No drawer count (turned off in Settings, Staff).</p>
         ${s.notInDjubo?.length ? html`<label class="f">Why ${plural(s.notInDjubo.length, 'reservation')} made here ${s.notInDjubo.length === 1 ? 'is' : 'are'} not in Djubo yet (required)<input class="in" data-model="djuboReason" value="${ui.djuboReason ?? ''}"></label>` : ''}
         ${s.deskMissing?.length ? html`<label class="f">Why reception's Djubo payments are not in the POS (required)<input class="in" data-model="deskReason" value="${ui.deskReason ?? ''}" placeholder="e.g. Entered in Djubo by mistake"></label>` : ''}
         <button class="btn pri" type="submit" data-act="closeShift" data-submit ${ui.overdue.length || djOpen.length || (s.notCharged ?? []).length || (s.waitingRoom ?? []).length ? 'disabled' : ''}>Close the day</button>${djOpen.length ? html`<p class="small" style="color:var(--warn)">Pick how the ${plural(djOpen.length, 'Djubo payment')} ${djOpen.length === 1 ? 'was' : 'were'} paid first (above).</p>` : ''}</form>`}
-      ${ui.closed || !ui.countOn ? '' : html`<form class="panel"><h2>Count the cash drawer</h2>${errorBox()}
-        ${ui.floatSet ? html`<div class="row between"><span>Float (fixed in Settings)</span><strong>${rs(ui.floatSet)}</strong></div>`
-          : html`<label class="f">Opening float (₹)<input class="in" inputmode="decimal" data-model="float" value="${ui.float ?? ''}"></label>`}
-        <div class="notes">${notes.map((n) => html`<label class="f">₹${n} notes<input class="in" inputmode="numeric" data-model="c${n}" data-note="${n}" value="${ui.counts[n] ?? ''}"></label>`)}
-          <label class="f">Coins and loose (₹)<input class="in" inputmode="decimal" data-model="loose" data-live value="${ui.loose ?? ''}"></label></div>
-        <div class="sums"><div><span>Counted</span><span>${rs(counted)}</span></div>
-          ${cd ? html`<div><span>Should hold</span><span>${rs(cd.expected)}</span></div><div class="big" style="color:var(--bad)"><span>${cd.diff < 0 ? 'Short' : 'Over'}</span><span>${rs(Math.abs(cd.diff))}</span></div>`
-            : html`<div><span class="quiet">What the drawer should hold shows after you close: count first.</span><span></span></div>`}</div>
-        ${cd ? html`<label class="f">Reason for the difference (required)<input class="in" data-model="reason" value="${ui.reason ?? ''}" autofocus></label>` : ''}
-        ${s.notInDjubo?.length ? html`<label class="f">Why ${plural(s.notInDjubo.length, 'reservation')} made here ${s.notInDjubo.length === 1 ? 'is' : 'are'} not in Djubo yet (required)<input class="in" data-model="djuboReason" value="${ui.djuboReason ?? ''}" placeholder="e.g. Entered in Djubo, mail not come yet"></label>` : ''}
-        ${s.deskMissing?.length ? html`<label class="f">Why reception's Djubo payments are not in the POS (required)<input class="in" data-model="deskReason" value="${ui.deskReason ?? ''}" placeholder="e.g. Entered in Djubo by mistake"></label>` : ''}
-        <button class="btn pri" type="submit" data-act="closeShift" data-submit ${ui.overdue.length || djOpen.length || (s.notCharged ?? []).length || (s.waitingRoom ?? []).length ? 'disabled' : ''}>Close the day</button>${djOpen.length ? html`<p class="small" style="color:var(--warn)">Pick how the ${plural(djOpen.length, 'Djubo payment')} ${djOpen.length === 1 ? 'was' : 'were'} paid first (above).</p>` : ''}
-        <p class="small quiet">${Date.now() < ui.endsAt ? `The day ends at ${time(ui.endsAt)} (${dayName(addDays(s.shiftDay, 1))}) and closes by itself then if nobody closes it. Closing now starts ${dayName(addDays(s.shiftDay, 1))} at once: money taken after this goes there.` : ''}</p></form>`}
+      ${ui.closed || !ui.countOn ? '' : html`<section class="panel"><h2>Count the drawer and close the day</h2>${errorBox()}
+        <p>The drawer is counted (the total) and the day closed in the <strong>Cash book</strong>. Clear what is listed here first.</p>
+        <div class="row"><a class="btn pri" href="#/cashbook">Count and close in the Cash book</a></div>
+        <p class="small quiet">${Date.now() < ui.endsAt ? `The day ends at ${time(ui.endsAt)} (${dayName(addDays(s.shiftDay, 1))}) and closes by itself then if nobody closes it; the drawer is counted after in the Cash book.` : ''}</p></section>`}
       ${(ui.last?.noRent ?? []).length ? html`<div class="msg bad" style="display:block;margin-top:14px"><strong>${dayName(ui.last.shiftDay)} closed by itself with no rent for: ${ui.last.noRent.map((x) => `${x.room} · ${x.guestName} (rent till ${dayName(x.coveredTo)})`).join(', ')}</strong>
         <div class="small">Get the nights into Djubo (the rent comes with its email), or a manager extends without Djubo.</div></div>` : ''}
       ${ui.last && can('staff.manage') ? html`<details class="panel" style="margin-top:14px"><summary>Reopen ${dayName(ui.last.shiftDay)} (owner)</summary>
@@ -4578,6 +4569,167 @@ async function shiftScreen() {
   };
   rerender();
 }
+// ---------- the Cash book (owner, 2 Dec 2026): the one page for the cash drawer. Cash in and out that is not a bill,
+// changing the cashier (hand over, take over), the counts (total only) and closing the day's count; every cash entry of a
+// day in time order with a running balance, what the drawer should hold, and the deposits held. Cashiers, managers, owners.
+const CB_IN = [['money_added', 'Money added from owner'], ['other_income', 'Other income'], ['staff_back', 'Staff paid back'], ['deposit', 'Deposit or advance']];
+const CB_OUT = [['expense', 'Expense'], ['staff_advance', 'Staff advance']];
+async function cashBookScreen(dayArg) {
+  try { me = await api('GET', '/me'); } catch { /* keep */ }
+  const today = me.business.shiftDay;
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(dayArg ?? '') && dayArg <= today ? dayArg : today;
+  const [cb, dz, sh] = await Promise.all([api('GET', `${B()}/cashbook?day=${day}`), api('GET', `${B()}/drawer`), day === today ? api('GET', `${B()}/shifts/${day}`).catch(() => null) : null]);
+  ui.cb = cb; ui.cbDz = dz; ui.cbSh = sh; ui.cbDay = day;
+  ui.cbF ??= null; ui.cbKind ??= null;
+  rerender = () => paint(shell('#/cashbook', cashBookView()));
+  rerender();
+}
+function cashBookView() {
+  const cb = ui.cb; const dz = ui.cbDz?.drawer; const day = ui.cbDay; const today = cb.today;
+  const mine = dz && dz.heldBy === me.staff.id;
+  const inSum = cb.list.reduce((t, r) => t + r.inPaise, 0); const outSum = cb.list.reduce((t, r) => t + r.outPaise, 0);
+  const g = (k) => cb.totals[k] ?? { inPaise: 0, outPaise: 0, n: 0 };
+  const sh = ui.cbSh;
+  const s = sh?.summary;
+  const blockers = s ? (sh.overdue?.length ?? 0) + (s.djubo ?? []).filter((x) => !x.settlementId).length + (s.notCharged ?? []).length + (s.waitingRoom ?? []).length : 0;
+  const f = ui.cbF;
+  const amt = (k, ph = 'Amount (₹)') => html`<label class="f">${ph}<input class="in" inputmode="decimal" data-model="${k}" value="${ui[k] ?? ''}"></label>`;
+  const cd = ui.cbDiff;
+  const countBox = html`${amt('cbCounted', 'Cash counted (₹) · the total')}
+    ${cd ? html`<div class="sums"><div><span>Should hold</span><span>${rs(cd.expected)}</span></div><div class="big" style="color:var(--bad)"><span>${cd.diff < 0 ? 'Short' : 'Over'}</span><span>${rs(Math.abs(cd.diff))}</span></div></div>
+      <label class="f">Reason for the difference (required)<input class="in" data-model="cbReason" value="${ui.cbReason ?? ''}" autofocus></label>` : ''}`;
+  const form = () => {
+    if (f === 'in') return html`<form class="panel cbform"><h3>+ Cash in (not a bill)</h3>
+      <div class="chips">${CB_IN.map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.cbKind === k}" data-act="pick" data-k="cbKind" data-id="${k}">${t}</button>`)}</div>
+      ${ui.cbKind ? html`<div class="grid3">${amt('cbAmt')}
+        ${['staff_back', 'deposit'].includes(ui.cbKind) || ui.cbKind === 'money_added' ? html`<label class="f">${ui.cbKind === 'staff_back' ? 'Which staff' : ui.cbKind === 'deposit' ? 'Who it is from' : 'From (optional)'}<input class="in" data-model="cbPerson" value="${ui.cbPerson ?? ''}"></label>` : ''}
+        <label class="f">${ui.cbKind === 'other_income' ? 'What the income is' : ui.cbKind === 'deposit' ? 'For what (e.g. party on 6 Dec)' : 'Note (optional)'}<input class="in" data-model="cbNote" value="${ui.cbNote ?? ''}"></label></div>
+        <div class="row"><button class="btn pri" type="submit" data-act="cbSave" data-dir="in" data-submit>Save</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div>` : ''}</form>`;
+    if (f === 'out') return html`<form class="panel cbform"><h3>− Cash out</h3>
+      <div class="chips">${CB_OUT.map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.cbKind === k}" data-act="pick" data-k="cbKind" data-id="${k}">${t}</button>`)}</div>
+      ${ui.cbKind === 'expense' ? html`<div class="small quiet">Expense head</div><div class="chips">${cb.heads.map((h) => html`<button type="button" class="chip" aria-pressed="${ui.cbHead === h.id}" data-act="pick" data-k="cbHead" data-id="${h.id}">${h.name}</button>`)}
+        <button type="button" class="chip" style="border-style:dashed" data-act="cbNewHead">+ New head</button></div>` : ''}
+      ${ui.cbKind ? html`<div class="grid3">${amt('cbAmt')}
+        ${ui.cbKind === 'staff_advance' ? html`<label class="f">Which staff<input class="in" data-model="cbPerson" value="${ui.cbPerson ?? ''}"></label>` : ''}
+        <label class="f">${ui.cbKind === 'expense' ? 'What for' : 'Note (optional)'}<input class="in" data-model="cbNote" value="${ui.cbNote ?? ''}"></label></div>
+        <div class="row"><button class="btn pri" type="submit" data-act="cbSave" data-dir="out" data-submit>Save</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div>` : ''}</form>`;
+    if (f === 'handover') {
+      const staff = (ui.cbDz?.staff ?? []).filter((x) => x.id !== dz?.heldBy);
+      const to = staff.find((x) => x.id === ui.cbTo);
+      return html`<form class="panel cbform"><h3>Hand over (change cashier)</h3>
+        <label class="f">Taking over<select class="in" data-model="cbTo"><option value="">Choose</option>${staff.map((x) => html`<option value="${x.id}" ${ui.cbTo === x.id ? 'selected' : ''}>${x.name}${x.id === me.staff.id ? ' (you)' : ''}</option>`)}</select></label>
+        ${countBox}
+        ${!mine ? html`<label class="f">${dz?.holder}'s PIN (handing over)<input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="cbFromPin"></label>` : ''}
+        ${ui.cbTo && ui.cbTo !== me.staff.id ? html`<label class="f">${to?.name ?? 'Their'} PIN (accepting)<input class="in" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-model="cbToPin"></label>` : ''}
+        <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="handover" data-submit>Count and hand over</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
+    }
+    if (f === 'takeover') return html`<form class="panel cbform"><h3>Take over from ${dz?.holder} (not here)</h3>${countBox}
+      <p class="small quiet">A manager confirms with their PIN (a manager taking over uses their own). Any difference stays with ${dz?.holder}.</p>
+      <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="takeover" data-submit>Count and take over</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
+    if (f === 'count') return html`<form class="panel cbform"><h3>Count the drawer${ui.cbCountFor ? ` (for ${dayName(ui.cbCountFor)})` : ''}</h3>${countBox}
+      <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="count" data-submit>Save the count</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
+    if (f === 'close') return html`<form class="panel cbform"><h3>Count and close ${dayName(today)}</h3>
+      ${blockers ? html`<div class="msg bad" style="display:block">${plural(blockers, 'thing')} to clear on Day close first. <a href="#/shift">Go to Day close</a></div>` : ''}
+      ${countBox}
+      ${s?.notInDjubo?.length ? html`<label class="f">Why ${plural(s.notInDjubo.length, 'reservation')} made here ${s.notInDjubo.length === 1 ? 'is' : 'are'} not in Djubo yet (required)<input class="in" data-model="cbDjuboReason" value="${ui.cbDjuboReason ?? ''}"></label>` : ''}
+      ${s?.deskMissing?.length ? html`<label class="f">Why reception's Djubo payments are not in the POS (required)<input class="in" data-model="cbDeskReason" value="${ui.cbDeskReason ?? ''}"></label>` : ''}
+      <p class="small quiet">The whole count stays in the drawer: the next day starts from it. The count goes to Bookr.</p>
+      <div class="row"><button class="btn pri" type="submit" data-act="cbClose" data-submit ${blockers ? 'disabled' : ''}>Count and close ${dayName(today)}</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
+    return '';
+  };
+  const sumRow = (t, v, cls = '') => html`<div class="${cls}"><span>${t}</span><span>${rs(v)}</span></div>`;
+  const kindIn = CB_IN.map(([k, t]) => [k, t]); const kindOut = [...CB_OUT, ['deposit_back', 'Deposits given back']];
+  return html`${pageHead(`Cash book · ${dayName(day)}`, `Every cash entry of the day, what the drawer should hold, the counts and the deposits held. Cash in and out, changing the cashier and the counts are done here.`)}
+    <div class="row" style="margin-bottom:10px"><a class="btn" href="#/cashbook/${addDays(day, -1)}">‹ ${dayName(addDays(day, -1))}</a>
+      <input class="in" type="date" style="max-width:170px" value="${day}" max="${today}" data-act-change="cbDayPick" aria-label="Day">
+      ${day < today ? html`<a class="btn" href="#/cashbook/${addDays(day, 1)}">${dayName(addDays(day, 1))} ›</a>` : ''}
+      <span class="grow"></span><button class="btn ghost" type="button" data-act="cbPrint">Print</button><button class="btn ghost" type="button" data-act="cbCsv">Download</button></div>
+    ${errorBox()}
+    ${cb.uncounted && cb.counting ? html`<div class="msg warn" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><span class="grow"><strong>${dayName(cb.uncounted.shift_day)} closed by itself at ${time(cb.uncounted.closed_at)}, drawer not counted.</strong> Count it now: the count goes to Bookr for ${dayName(cb.uncounted.shift_day)}.</span>
+      <button class="btn pri" type="button" data-act="cbForm" data-f="count" data-for="${cb.uncounted.shift_day}">Count now</button></div>` : ''}
+    ${day === today ? html`<div class="cbdrawer"><div><span class="small quiet">Cash drawer</span><strong>${dz ? `Held by ${dz.holder} · since ${dateTime(dz.since)}` : 'Nobody holds it: the next cash taken starts it'}</strong>
+        ${dz ? html`<span class="small quiet">started with ${rs(dz.openingPaise)} (${dz.openingFrom === 'float' ? 'the float' : 'handed over or counted'})</span>` : ''}</div>
+      <div class="row"><button class="btn" type="button" data-act="cbForm" data-f="in">+ Cash in</button><button class="btn" type="button" data-act="cbForm" data-f="out">− Cash out</button>
+        ${dz ? html`${mine ? '' : html`<button class="btn" type="button" data-act="cbForm" data-f="takeover">Take over</button>`}<button class="btn" type="button" data-act="cbForm" data-f="handover">Hand over</button>
+          <button class="btn" type="button" data-act="cbForm" data-f="count">Count</button>` : ''}
+        ${cb.counting && !cb.closed ? html`<button class="btn pri" type="button" data-act="cbForm" data-f="close">Count and close the day</button>` : ''}</div></div>` : ''}
+    ${form()}
+    <div class="kpis">${kpi('Opening cash', rs(cb.opening), 'at the day\'s start')}${kpi('Cash in', rs(inSum), plural(cb.list.filter((r) => r.inPaise).length, 'entry', 'entries'))}${kpi('Cash out', rs(outSum), plural(cb.list.filter((r) => r.outPaise).length, 'entry', 'entries'))}
+      ${kpi('Should hold', rs(cb.closing), day === today ? 'now' : 'at the day\'s close')}
+      ${kpi('Counted', cb.closed?.countedPaise != null ? rs(cb.closed.countedPaise) : cb.closed ? 'Not counted' : 'Day open', cb.closed?.countedPaise != null ? (cb.closed.differencePaise ? `${cb.closed.differencePaise < 0 ? 'short' : 'over'} ${rs(Math.abs(cb.closed.differencePaise))}` : 'agrees') : cb.closed?.auto ? 'closed by itself' : '', cb.closed && cb.closed.countedPaise == null ? 'warn' : '')}</div>
+    <div class="two" style="margin-top:12px">
+      <section class="panel"><h2>Cash in</h2><div class="sums">${sumRow(`Restaurant bills paid in cash (${g('bills').n})`, g('bills').inPaise)}${sumRow(`Room and credit receipts in cash (${g('receipts').n})`, g('receipts').inPaise)}
+        ${kindIn.filter(([k]) => g(k).n).map(([k, t]) => sumRow(`${t} (${g(k).n})`, g(k).inPaise))}${sumRow('Total in', inSum, 'big')}</div></section>
+      <section class="panel"><h2>Cash out</h2><div class="sums">${cb.byHead.map((h) => sumRow(`Expense · ${h.head}`, h.paise))}
+        ${kindOut.filter(([k]) => k !== 'expense' && g(k).n).map(([k, t]) => sumRow(`${t} (${g(k).n})`, g(k).outPaise))}
+        ${g('paid_out').n ? sumRow(`Paid out (before the Cash book) (${g('paid_out').n})`, g('paid_out').outPaise) : ''}${g('refunds').n ? sumRow(`Refunds in cash (${g('refunds').n})`, g('refunds').outPaise) : ''}
+        ${sumRow('Total out', outSum, 'big')}</div></section></div>
+    ${cb.counts.length ? html`<section class="panel" style="margin-top:12px"><h2>Handovers and counts</h2><div class="scroll"><table class="t"><thead><tr><th>Time</th><th>What</th><th class="num">Counted</th><th class="num">Should hold</th><th class="num">Difference</th><th>Reason</th></tr></thead><tbody>
+      ${cb.counts.map((x) => html`<tr><td>${time(x.at)}</td><td>${x.kind === 'handover' ? `${x.holder} → ${x.to ?? ''}` : x.kind === 'takeover' ? `Taken over from ${x.holder}` : x.kind === 'day_close' ? `Day closed · ${x.holder}` : `Counted · ${x.holder}`}</td>
+        <td class="num">${x.counted == null ? '—' : rs(x.counted)}</td><td class="num">${x.expected == null ? '—' : rs(x.expected)}</td><td class="num" style="${x.diff ? 'color:var(--bad)' : ''}">${x.diff ? rs(x.diff) : x.diff === 0 ? 'agrees' : '—'}</td><td>${x.reason ?? ''}</td></tr>`)}</tbody></table></div></section>` : ''}
+    <section class="panel" style="margin-top:12px"><h2>Every cash entry, in time order</h2>
+      <div class="scroll"><table class="t cbtab"><thead><tr><th>Time</th><th>What</th><th>Bill / receipt · from</th><th class="num">In</th><th class="num">Out</th><th class="num">Balance</th></tr></thead><tbody>
+        <tr><td>${me.business.shift_start_hour}:00</td><td>Opening</td><td></td><td></td><td></td><td class="num">${rs(cb.opening)}</td></tr>
+        ${cb.list.map((r) => html`<tr><td>${time(r.at)}</td><td>${r.what}</td><td>${r.ref ? html`<span class="ref">${r.ref}</span>` : ''}${r.ref && r.who ? ' · ' : ''}${r.who ?? ''}</td>
+          <td class="num" style="color:var(--go)">${r.inPaise ? rs(r.inPaise) : ''}</td><td class="num" style="color:var(--bad)">${r.outPaise ? `−${rs(r.outPaise)}` : ''}</td><td class="num">${rs(r.balancePaise)}</td></tr>`)}
+        ${cb.list.length ? '' : html`<tr><td colspan="6" class="quiet">No cash entries this day.</td></tr>`}</tbody></table></div></section>
+    <section class="panel" style="margin-top:12px"><h2>Deposits and advances held</h2>
+      ${cb.held.length ? html`<div class="sums">${cb.held.map((d) => html`<div><span>${d.person ?? ''}${d.note ? ` · ${d.note}` : ''} · ${dayName(d.shiftDay)}${d.by ? ` · taken by ${d.by}` : ''}</span>
+        <span>${rs(d.amountPaise)} <button class="btn sm" type="button" data-act="cbDepBack" data-id="${d.id}">Give back</button> <button class="btn sm ghost" type="button" data-act="cbDepUsed" data-id="${d.id}">Used</button></span></div>`)}</div>`
+        : html`<p class="quiet small">None held.</p>`}</section>`;
+}
+actions.cbDayPick = (d, el) => { const v = el?.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) go(`#/cashbook/${v}`); };
+actions.cbForm = (d) => {
+  Object.assign(ui, { cbF: d.f || null, cbKind: null, cbHead: null, cbAmt: '', cbPerson: '', cbNote: '', cbCounted: '', cbReason: '', cbDiff: null, cbTo: '', cbFromPin: '', cbToPin: '', cbCountFor: d.for || null });
+  ui.error = null; rerender();
+};
+actions.cbSave = async (d) => {
+  await api('POST', `${B()}/cashbook/entries`, { kind: ui.cbKind, amount: ui.cbAmt ?? '', person: ui.cbPerson || undefined, note: ui.cbNote || undefined, headId: ui.cbHead || undefined });
+  flash = { kind: 'ok', text: `${d.dir === 'in' ? 'Cash in' : 'Cash out'} ${rs(toPaise(ui.cbAmt) ?? 0)} recorded.` }; ui.cbF = null; route();
+};
+actions.cbNewHead = async () => {
+  const name = prompt('New expense head (e.g. Laundry)');
+  if (!name || !name.trim()) return;
+  const r = await api('POST', `${B()}/cashbook/heads`, { name });
+  ui.cb.heads = [...ui.cb.heads, { id: r.id, name: r.name }]; ui.cbHead = r.id; rerender();
+};
+/** The drawer's count, total only (owner, 2 Dec 2026). The expected amount comes back only after counting, with the reason asked. */
+const cbCount = () => ({ loose: ui.cbCounted || '0' });
+const cbTry = async (fn) => {
+  try { return await fn(); } catch (e) {
+    if (e instanceof ApiError && e.code === 'count_differs') { ui.cbDiff = { expected: Number(e.data.expectedPaise), diff: Number(e.data.differencePaise) }; ui.error = null; rerender(); return null; }
+    throw e;
+  }
+};
+actions.cbDrawer = async (d) => {
+  const path = d.f === 'takeover' ? 'takeover' : d.f === 'count' ? 'count' : 'handover';
+  const r = await cbTry(() => api('POST', `${B()}/drawer/${path}`, { counted: cbCount(), reason: ui.cbReason, toId: ui.cbTo, fromPin: ui.cbFromPin, toPin: ui.cbToPin }));
+  if (!r) return;
+  flash = { kind: r.differencePaise ? 'warn' : 'ok', text: r.message }; ui.cbF = null; me = await api('GET', '/me'); route();
+};
+actions.cbClose = async () => {
+  const r = await cbTry(() => api('POST', `${B()}/shifts/${ui.cb.today}/close`, { counted: cbCount(), reason: ui.cbReason, openingFloat: '0', djuboReason: ui.cbDjuboReason, deskReason: ui.cbDeskReason }));
+  if (!r) return;
+  flash = { kind: r.differencePaise ? 'warn' : 'ok', text: `${dayName(ui.cb.today)} closed. ${r.message}` }; ui.cbF = null; me = await api('GET', '/me'); route();
+};
+actions.cbDepBack = async (d) => {
+  const x = ui.cb.held.find((y) => y.id === d.id);
+  if (!x || !confirm(`Give ${rs(x.amountPaise)} back in cash to ${x.person ?? 'them'}? A manager approves.`)) return;
+  await api('POST', `${B()}/cashbook/deposits/${d.id}/back`, {});
+  flash = { kind: 'ok', text: `${rs(x.amountPaise)} given back to ${x.person ?? ''}.` }; route();
+};
+actions.cbDepUsed = async (d) => {
+  const x = ui.cb.held.find((y) => y.id === d.id);
+  const note = x && prompt(`What was ${x.person ?? 'the'} deposit of ${rs(x.amountPaise)} used for? (e.g. the party bill C2612…)`);
+  if (!note || !note.trim()) return;
+  await api('POST', `${B()}/cashbook/deposits/${d.id}/used`, { note });
+  flash = { kind: 'ok', text: 'Marked used.' }; route();
+};
+actions.cbPrint = () => window.print();
+actions.cbCsv = () => downloadCsv(`cash-book-${ui.cbDay}.csv`, [['Time', 'What', 'Bill or receipt', 'From / note', 'In (Rs)', 'Out (Rs)', 'Balance (Rs)'],
+  ['', 'Opening', '', '', '', '', rupees(ui.cb.opening)],
+  ...ui.cb.list.map((r) => [time(r.at), r.what, r.ref ?? '', r.who ?? '', r.inPaise ? rupees(r.inPaise) : '', r.outPaise ? rupees(r.outPaise) : '', rupees(r.balancePaise)])]);
+
 const NOTE_VALUES = ['2000', '500', '200', '100', '50', '20', '10'];
 root.addEventListener('input', (ev) => { const n = ev.target.dataset?.note; if (n) { ui.counts[n] = ev.target.value; refocus(ev.target.dataset.model, () => rerender()); } });
 actions.paidOut = async () => {

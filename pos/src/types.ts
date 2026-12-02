@@ -11,6 +11,8 @@ export interface Env {
   /** Worker secret: the key Bookr gave each business, JSON {"<business id>": "<key>"}. Never sent to the browser. */
   /** '1' once Bookr's payment proof and booking advance calls are live (30 Nov 2026). */
   BOOKR_PROOF?: string;
+  /** Cash book entries (2 Dec 2026) wait in the outbox until Bookr stores them: '1' once it does. */
+  BOOKR_CASH?: string;
   BOOKR_KEYS?: string;
   ASSETS?: { fetch: typeof fetch };
   /** R2 bucket for photos of supplier bills. Served only through the Worker after a role check. */

@@ -32,12 +32,13 @@ describe('day close with counting turned off', () => {
     const s = await setupBusiness();
     const { B, owner, ok, businessId } = s;
     await ok(owner.call('PUT', `${B}/drawer/count-setting`, { on: false }));
-    // All cash taken under the owner's login: no drawer is ever opened (as at XOXO until 2 Dec 2026).
+    // All cash taken under the owner's login (as at XOXO).
     const a = await billed(s, [['Masala Chai', 2]]);
     await ok(owner.post(`${B}/settlements`, { billIds: [a.bill.id], payments: [{ mode: 'cash', amount: String(a.bill.totalPaise / 100) }] }));
     const day = (await ok(owner.get('/me'))).business.shiftDay;
     await ok(owner.post(`${B}/shifts/${day}/close`, {}));
-    expect((await q('SELECT count(*) AS n FROM drawers WHERE business_id = ?', businessId))[0].n).toBe(0);
+    // The owner's cash opened a drawer in the owner's name (2 Dec 2026); closing with counting off ended it, uncounted.
+    expect((await q('SELECT count(*) AS n FROM drawers WHERE business_id = ? AND closed_at IS NULL', businessId))[0].n).toBe(0);
     // Counting on; the next day's cash only.
     await ok(owner.call('PUT', `${B}/drawer/count-setting`, { on: true }));
     const b = await billed(s, [['Masala Dosa', 1]]);

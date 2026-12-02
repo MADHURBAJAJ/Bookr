@@ -1547,3 +1547,9 @@ button.pf-row { cursor: pointer; }
 .ap-grid { display: grid; gap: 4px; }
 .ap-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 4px 0; border-bottom: 1px dashed var(--line); }
 .ap-cap { display: inline-flex; align-items: center; gap: 4px; } .ap-cap .in { width: 110px; }
+/* The Cash book (2 Dec 2026) */
+.cbdrawer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; border: 1px solid var(--pri-line); background: var(--pri-tint); border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; }
+.cbdrawer > div:first-child { display: grid; gap: 2px; }
+.cbform { margin-bottom: 12px; border-color: var(--pri-line); } .cbform .chips { margin: 4px 0; }
+.cbtab .ref { color: var(--pri); font-weight: 650; }
+@media print { .topbar, .cbdrawer, .cbform, nav, .btn { display: none !important; } }

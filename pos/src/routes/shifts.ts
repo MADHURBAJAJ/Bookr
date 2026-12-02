@@ -229,7 +229,8 @@ shiftRoutes.post(`${B}/shifts/:day/close`, requireAction('shift.close'), async (
         difference_reason, totals, closed_by, closed_at, counted_at, auto) VALUES (?, ?, ?, 0, '{}', 0, ?, 0, NULL, ?, ?, ?, NULL, 0)`,
         newId(), bid, day, s.cashInPaise - s.cashOutPaise, JSON.stringify(totals), me.id, t),
         // To Bookr too (29 Nov 2026): the bills and the money of the shift, the drawer not counted.
-        ...(await closeMessages(db, bid, day, bizOf(c).shift_start_hour, t, { closedBy: me.name, auto: false, drawerCounted: false, expectedCashPaise: s.cashInPaise - s.cashOutPaise, ...totals }))]);
+        ...(await closeMessages(db, bid, day, bizOf(c).shift_start_hour, t, { closedBy: me.name, auto: false, drawerCounted: false, expectedCashPaise: s.cashInPaise - s.cashOutPaise, ...totals })),
+        endDrawerUncounted(db, bid, t)]);
     } catch (e) {
       if (isUniqueViolation(e)) fail(409, 'This shift is already closed.');
       throw e;
@@ -251,13 +252,16 @@ shiftRoutes.post(`${B}/shifts/:day/close`, requireAction('shift.close'), async (
   const { diff, reason } = countResult(data, countedPaise, expected);
   const start = shiftEnd(day, b.shift_start_hour) - 86_400_000;
   const drawers = (await drawersOfDay(db, bid, start, t)).map((x) => (x.id === dr!.id ? { ...x, to: t, closeKind: 'day_close', countedPaise, expectedPaise: expected, differencePaise: diff, reason } : x));
-  const safePaise = Math.max(0, countedPaise - (floatPaise || opening));
+  // The whole count stays in the drawer (owner, 2 Dec 2026): nothing goes to a safe; the next day starts from it.
+  const safePaise = 0;
   const totals = { deskMissing: s.deskMissing, deskReason, notInDjubo: s.notInDjubo, djuboReason, byMode: s.byMode, receipts: s.receipts, byAccount: s.byAccount, billed: s.billed,
     events: s.events, tabs: s.tabs, drawerOuts: s.drawerOuts, creditNotes: s.creditNotes, tips: s.tips, discountsAtPayment: s.discountsAtPayment,
     carried: { openOrders: s.openOrders, unpaidBills: s.unpaidBills }, drawers, safePaise, floatKeptPaise: countedPaise - safePaise };
   try {
     await db.batch([
       ...closeDrawerStmts(db, bid, dr, { kind: 'day_close', t, counted, countedPaise, expected, diff, reason, by: me.id, byName: me.name, shiftDay: day }),
+      // The same holder carries on with the counted cash (2 Dec 2026), so the next day's should-hold starts from it.
+      stmt(db, "INSERT INTO drawers (id, business_id, held_by, opened_at, opening_paise, opening_from) VALUES (?, ?, ?, ?, ?, 'handover')", newId(), bid, dr.held_by, t, countedPaise),
       stmt(db, `INSERT INTO shift_closes (id, business_id, shift_day, opening_float_paise, counted, counted_paise, expected_paise, difference_paise,
         difference_reason, totals, closed_by, closed_at, counted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         newId(), bid, day, opening, JSON.stringify(counted), countedPaise, expected, diff, reason, JSON.stringify(totals), me.id, t, t),
@@ -306,6 +310,9 @@ export const waitingOf = (totals: string | null): string[] => {
   try { return JSON.parse(String(totals ?? '{}')).waitingRoom ?? []; } catch { return []; }
 };
 
+/** A day closed with counting turned off ends the open drawer, uncounted: the next cash starts a fresh one. */
+const endDrawerUncounted = (db: DB, bid: string, t: number) => stmt(db, "UPDATE drawers SET closed_at = ?, close_kind = 'day_close' WHERE business_id = ? AND closed_at IS NULL", t, bid);
+
 export async function autoCloseAll(db: DB, t = now()) {
   const bs = await all<{ id: string; shift_start_hour: number; tab_age_days: number; drawer_count: number }>(db, "SELECT id, shift_start_hour, tab_age_days, drawer_count FROM businesses WHERE status = 'active'");
   let closed = 0;
@@ -313,8 +320,9 @@ export async function autoCloseAll(db: DB, t = now()) {
     const prev = new Date(Date.parse(shiftDayAt(t, b.shift_start_hour)) - 86_400_000).toISOString().slice(0, 10);
     if (await one(db, 'SELECT 1 FROM shift_closes WHERE business_id = ? AND shift_day >= ?', b.id, prev)) continue;
     const busy = await one(db, `SELECT 1 FROM payments WHERE business_id = ? AND shift_day = ? UNION ALL SELECT 1 FROM bills WHERE business_id = ? AND shift_day = ?
-      UNION ALL SELECT 1 FROM drawer_outs WHERE business_id = ? AND shift_day = ? UNION ALL SELECT 1 FROM orders WHERE business_id = ? AND opened_shift_day = ? LIMIT 1`,
-      b.id, prev, b.id, prev, b.id, prev, b.id, prev);
+      UNION ALL SELECT 1 FROM drawer_outs WHERE business_id = ? AND shift_day = ? UNION ALL SELECT 1 FROM orders WHERE business_id = ? AND opened_shift_day = ?
+      UNION ALL SELECT 1 FROM cash_entries WHERE business_id = ? AND shift_day = ? LIMIT 1`,
+      b.id, prev, b.id, prev, b.id, prev, b.id, prev, b.id, prev);
     if (!busy) continue;
     const s = await shiftSummary(db, b.id, prev, b.tab_age_days, b.shift_start_hour);
     const totals = { deskMissing: s.deskMissing, notInDjubo: s.notInDjubo, byMode: s.byMode, receipts: s.receipts, byAccount: s.byAccount, billed: s.billed, events: s.events,
@@ -328,7 +336,9 @@ export async function autoCloseAll(db: DB, t = now()) {
         difference_reason, totals, closed_by, closed_at, counted_at, auto) VALUES (?, ?, ?, 0, '{}', 0, ?, 0, NULL, ?, NULL, ?, NULL, 1)`,
         newId(), b.id, prev, s.cashInPaise - s.cashOutPaise, JSON.stringify(totals), t),
         // To Bookr too (29 Nov 2026): closed by itself at the shift's hour, the drawer not counted.
-        ...(await closeMessages(db, b.id, prev, b.shift_start_hour, t, { closedBy: null, auto: true, drawerCounted: false, expectedCashPaise: s.cashInPaise - s.cashOutPaise, ...totals }))]);
+        ...(await closeMessages(db, b.id, prev, b.shift_start_hour, t, { closedBy: null, auto: true, drawerCounted: false, expectedCashPaise: s.cashInPaise - s.cashOutPaise, ...totals })),
+        // Counting off (2 Dec 2026): the drawer ends with the day, uncounted, so no drawer runs on over many days.
+        ...(b.drawer_count === 0 ? [endDrawerUncounted(db, b.id, t)] : [])]);
       closed++;
     } catch (e) {
       if (!isUniqueViolation(e)) throw e;   // closed by hand meanwhile

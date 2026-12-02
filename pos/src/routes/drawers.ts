@@ -31,12 +31,15 @@ export async function openDrawer(db: DB, bid: string): Promise<DrawerRow | null>
 
 /** Cash into and out of the drawer between `from` (after) and `to` (up to): cash payments, cash paid out and refunded. */
 export async function cashBetween(db: DB, bid: string, from: number, to: number) {
-  const r = await one<{ inP: number; outP: number; cnP: number }>(db, `SELECT
+  const r = await one<{ inP: number; outP: number; cnP: number; ceIn: number; ceOut: number }>(db, `SELECT
       (SELECT coalesce(sum(amount_paise), 0) FROM payments WHERE business_id = ? AND mode = 'cash' AND at > ? AND at <= ? AND ${counterMoney('payments.settlement_id')}) AS inP,
       (SELECT coalesce(sum(amount_paise), 0) FROM drawer_outs WHERE business_id = ? AND mode = 'cash' AND at > ? AND at <= ?) AS outP,
-      (SELECT coalesce(sum(total_paise), 0) FROM credit_notes WHERE business_id = ? AND refund_mode = 'cash' AND at > ? AND at <= ?) AS cnP`,
-    bid, from, to, bid, from, to, bid, from, to);
-  return { inPaise: r!.inP, outPaise: r!.outP + r!.cnP };
+      (SELECT coalesce(sum(total_paise), 0) FROM credit_notes WHERE business_id = ? AND refund_mode = 'cash' AND at > ? AND at <= ?) AS cnP,
+      -- The Cash book's entries (2 Dec 2026): money added, other income, staff paid back, deposits in; expenses, staff advances, deposits given back out.
+      (SELECT coalesce(sum(amount_paise), 0) FROM cash_entries WHERE business_id = ? AND dir = 'in' AND at > ? AND at <= ?) AS ceIn,
+      (SELECT coalesce(sum(amount_paise), 0) FROM cash_entries WHERE business_id = ? AND dir = 'out' AND at > ? AND at <= ?) AS ceOut`,
+    bid, from, to, bid, from, to, bid, from, to, bid, from, to, bid, from, to);
+  return { inPaise: r!.inP + r!.ceIn, outPaise: r!.outP + r!.cnP + r!.ceOut };
 }
 
 /**
@@ -69,7 +72,7 @@ export async function cashGuard(c: Context<AppEnv>, cash: boolean) {
     throw new HTTPException(409, { message: `The cash drawer is with ${open.holder}. ${open.holder} hands it over first, or you take it over.`,
       cause: { code: 'drawer_held', holder: open.holder, holderId: open.held_by } });
   }
-  if (isManager(c)) return;   // counted in the next drawer
+  // A manager or owner with nobody on the drawer holds it themselves (2 Dec 2026), the same as a cashier.
   const float = (await one<{ f: number }>(db, 'SELECT float_paise AS f FROM businesses WHERE id = ?', bid))!.f;
   try { await startDrawer(db, bid, staff.id, float, 'float'); } catch (e) { if (!isUniqueViolation(e)) throw e; return cashGuard(c, cash); }
 }
