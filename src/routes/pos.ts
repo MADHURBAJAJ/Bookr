@@ -162,11 +162,27 @@ async function file(db: DB, bid: string, id: string, kind: string, body: Obj): P
     const counted = body.drawerCounted !== false;
     const recon: Obj = {};
     for (const k of ['billsPrinted', 'billsSettled', 'settledBillNos', 'billsVoided', 'voidedBillNos', 'modeTotalsPaise', 'openBills', 'expectedCashPaise']) if (body[k] !== undefined) recon[k] = body[k];
-    return [stmt(db, `INSERT INTO pos_shift_closes (business_id, shift_day, message_id, counted_paise, expected_paise, difference_paise, difference_reason, closed_at, closed_by,
-        drawer_counted, auto, recon_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, bid, day, id,
-      counted ? int(body, 'countedPaise') : null, counted ? int(body, 'expectedPaise') : int(body, 'expectedCashPaise', true),
+    const vals = [counted ? int(body, 'countedPaise') : null, counted ? int(body, 'expectedPaise') : int(body, 'expectedCashPaise', true),
       counted ? int(body, 'differencePaise') : null, str(body, 'differenceReason', true), int(body, 'closedAt'), str(body, 'closedBy', true),
-      counted ? 1 : 0, body.auto === true ? 1 : 0, Object.keys(recon).length ? JSON.stringify(recon) : null)];
+      counted ? 1 : 0, body.auto === true ? 1 : 0, Object.keys(recon).length ? JSON.stringify(recon) : null] as const;
+    const insert = `INSERT INTO pos_shift_closes (business_id, shift_day, message_id, counted_paise, expected_paise, difference_paise, difference_reason, closed_at, closed_by,
+        drawer_counted, auto, recon_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    if (body.correction !== true) return [stmt(db, insert, bid, day, id, ...vals)];
+    // A corrected Day close (owner, 2 Dec 2026): replaces Bookr's close for that day; before and after go to the audit log.
+    const why = str(body, 'correctionReason')!;
+    const before = await one<Record<string, unknown>>(db, `SELECT message_id, counted_paise, expected_paise, difference_paise, difference_reason, closed_at, closed_by,
+      drawer_counted, auto FROM pos_shift_closes WHERE business_id = ? AND shift_day = ?`, bid, day);
+    const after = { message_id: id, counted_paise: vals[0], expected_paise: vals[1], difference_paise: vals[2], difference_reason: vals[3], closed_at: vals[4],
+      closed_by: vals[5], drawer_counted: vals[6], auto: vals[7], why };
+    return [
+      stmt(db, `${insert} ON CONFLICT (business_id, shift_day) DO UPDATE SET message_id = excluded.message_id, counted_paise = excluded.counted_paise,
+          expected_paise = excluded.expected_paise, difference_paise = excluded.difference_paise, difference_reason = excluded.difference_reason,
+          closed_at = excluded.closed_at, closed_by = excluded.closed_by, drawer_counted = excluded.drawer_counted, auto = excluded.auto, recon_json = excluded.recon_json`,
+        bid, day, id, ...vals),
+      stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at) VALUES (?, NULL, 'pos.close_corrected', 'pos_shift_closes', ?, ?, ?, ?)`,
+        bid, day, before ? JSON.stringify(before) : null, JSON.stringify(after), now()),
+      ...(before ? [stmt(db, `UPDATE pos_messages SET note = ? WHERE business_id = ? AND id = ?`, `Replaced by a corrected Day close: ${why}`.slice(0, 300), bid, before.message_id)] : []),
+    ];
   }
   if (kind === 'bill_open') {
     // A bill printed but not paid when a shift closed (29 Nov 2026).
