@@ -69,7 +69,7 @@ async function api(method, path, body, extraHeaders = {}) {
   }
   const data = await res.json().catch(() => null);
   // The slow-taps log (30 Nov 2026): this call's wait, and the server's own part of it.
-  speed.call(sentAt, performance.now(), Number(/dur=([\d.]+)/.exec(res.headers.get('Server-Timing') ?? '')?.[1]));
+  speed.call(sentAt, performance.now(), Number(/dur=([\d.]+)/.exec(res.headers.get('Server-Timing') ?? '')?.[1]), path);
   if (res.ok && method === 'GET') { offline.remember(path, data); return offline.merge(path, data); }
   if (res.status === 401 && !['/me', '/auth/login', '/auth/pin'].includes(path) && !path.startsWith('/admin') && !path.startsWith('/serve/')) { me = null; go('#/signin'); throw new ApiError('Please sign in.', 401, 'signin'); }
   if (!res.ok) throw new ApiError(data?.error ?? 'Something went wrong.', res.status, data?.code, data);
