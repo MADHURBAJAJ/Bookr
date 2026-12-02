@@ -1554,3 +1554,8 @@ button.pf-row { cursor: pointer; }
 .cbtab .ref { color: var(--pri); font-weight: 650; }
 @media print { .topbar, .cbdrawer, .cbform, nav, .btn { display: none !important; } }
 .cbtab tr.cbother td { background: var(--warn-tint); }
+/* A count or change of cashier (2 Dec 2026): the balance is set to the count here. */
+.cbtab tr.cbreset td { background: var(--pri-tint); font-weight: 600; }
+.cbtag { display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 1px 8px; white-space: nowrap; border: 1px solid currentColor; }
+.cbtag.go { color: var(--go); } .cbtag.bad { color: var(--bad); }
+.cbsum { display: block; font-variant-numeric: tabular-nums; margin-top: 2px; }

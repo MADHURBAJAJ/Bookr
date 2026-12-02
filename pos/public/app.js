@@ -4593,7 +4593,7 @@ async function shiftScreen() {
 // changing the cashier (hand over, take over), the counts (total only) and closing the day's count; every cash entry of a
 // day in time order with a running balance, what the drawer should hold, and the deposits held. Cashiers, managers, owners.
 const CB_IN = [['money_added', 'Money added from owner'], ['other_income', 'Other income'], ['staff_back', 'Staff paid back'], ['deposit', 'Deposit or advance']];
-const CB_OUT = [['expense', 'Expense'], ['staff_advance', 'Staff advance']];
+const CB_OUT = [['expense', 'Expense'], ['staff_advance', 'Staff advance'], ['taken_out', 'Taken out (owner / bank)']];
 async function cashBookScreen(dayArg) {
   try { me = await api('GET', '/me'); } catch { /* keep */ }
   const today = me.business.shiftDay;
@@ -4615,6 +4615,11 @@ function cashBookView() {
   const cb = ui.cb; const dz = ui.cbDz?.drawer; const day = ui.cbDay; const today = cb.today;
   const mine = dz && dz.heldBy === me.staff.id;
   const inSum = cb.list.reduce((t, r) => t + r.inPaise, 0); const outSum = cb.list.reduce((t, r) => t + r.outPaise, 0);
+  // My drawer or Whole day (owner, 2 Dec 2026): a cashier opens on their drawer, managers and owners on the whole day.
+  const cd0 = cb.drawer;
+  const view = day === today && cd0 ? (ui.cbView ?? (['owner', 'manager'].includes(me.staff.role) ? 'day' : 'mine')) : 'day';
+  const rows = view === 'mine' ? cb.list.filter((r) => r.at >= cd0.since) : cb.list;
+  const changesDiff = cb.list.filter((r) => r.setTo !== undefined).reduce((t, r) => t + (r.differencePaise ?? 0), 0);
   const g = (k) => cb.totals[k] ?? { inPaise: 0, outPaise: 0, n: 0 };
   const sh = ui.cbSh;
   const s = sh?.summary;
@@ -4638,7 +4643,8 @@ function cashBookView() {
         <button type="button" class="chip" style="border-style:dashed" data-act="cbNewHead">+ New head</button></div>` : ''}
       ${ui.cbKind ? html`<div class="grid3">${amt('cbAmt')}
         ${ui.cbKind === 'staff_advance' ? html`<label class="f">Which staff<input class="in" data-model="cbPerson" value="${ui.cbPerson ?? ''}"></label>` : ''}
-        <label class="f">${ui.cbKind === 'expense' ? 'What for' : 'Note (optional)'}<input class="in" data-model="cbNote" value="${ui.cbNote ?? ''}"></label></div>
+        ${ui.cbKind === 'taken_out' ? html`<label class="f">Who took it<input class="in" data-model="cbPerson" value="${ui.cbPerson ?? ''}"></label>` : ''}
+        <label class="f">${ui.cbKind === 'expense' ? 'What for' : ui.cbKind === 'taken_out' ? 'Where to (owner, safe, bank) · optional' : 'Note (optional)'}<input class="in" data-model="cbNote" value="${ui.cbNote ?? ''}"></label></div>
         <div class="row"><button class="btn pri" type="submit" data-act="cbSave" data-dir="out" data-submit>Save</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div>` : ''}</form>`;
     // One "Change cashier" (owner, 2 Dec 2026): the person taking over types their PIN; if the holder is here they confirm the
     // count with theirs, if they left a manager confirms (not needed when a manager or owner takes it).
@@ -4684,14 +4690,18 @@ function cashBookView() {
     ${cb.uncounted && cb.counting ? html`<div class="msg warn" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><span class="grow"><strong>${dayName(cb.uncounted.shift_day)} closed by itself at ${time(cb.uncounted.closed_at)}, drawer not counted.</strong> Count it now: the count goes to Bookr for ${dayName(cb.uncounted.shift_day)}.</span>
       <button class="btn pri" type="button" data-act="cbForm" data-f="count" data-for="${cb.uncounted.shift_day}">Count now</button></div>` : ''}
     ${day === today ? html`<div class="cbdrawer"><div><span class="small quiet">Cash drawer</span><strong>${dz ? `Held by ${dz.holder} · since ${dateTime(dz.since)}` : 'Nobody holds it: the next cash taken starts it'}</strong>
-        ${dz ? html`<span class="small quiet">started with ${rs(dz.openingPaise)} (${dz.openingFrom === 'float' ? 'the float' : 'handed over or counted'})</span>` : ''}</div>
+        ${cd0 ? html`<span class="cbsum">Started ${rs(cd0.openingPaise)} <span class="quiet">+</span> <span style="color:var(--go)">cash in ${rs(cd0.inPaise)}</span> <span class="quiet">−</span> <span style="color:var(--bad)">cash out ${rs(cd0.outPaise)}</span> <span class="quiet">=</span> <strong>should hold ${rs(cd0.holdsPaise)}</strong></span>` : ''}</div>
       <div class="row"><button class="btn" type="button" data-act="cbForm" data-f="in">+ Cash in</button><button class="btn" type="button" data-act="cbForm" data-f="out">− Cash out</button>
         ${dz ? html`<button class="btn" type="button" data-act="cbForm" data-f="handover">Change cashier</button>
           <button class="btn" type="button" data-act="cbForm" data-f="count">Count</button>` : ''}
         ${cb.counting && !cb.closed ? html`<button class="btn pri" type="button" data-act="cbForm" data-f="close">Count and close the day</button>` : ''}</div></div>` : ''}
     ${form()}
-    <div class="kpis">${kpi('Opening cash', rs(cb.opening), 'at the day\'s start')}${kpi('Cash in', rs(inSum), plural(cb.list.filter((r) => r.inPaise).length, 'entry', 'entries'))}${kpi('Cash out', rs(outSum), plural(cb.list.filter((r) => r.outPaise).length, 'entry', 'entries'))}
-      ${kpi('Should hold', rs(cb.closing), day === today ? 'now' : 'at the day\'s close')}
+    ${day === today && cd0 ? html`<div class="row" style="margin:10px 0"><div class="chips" role="group" aria-label="View">
+      <button type="button" class="chip" aria-pressed="${view === 'mine'}" data-act="pick" data-k="cbView" data-id="mine">${cd0.heldBy === me.staff.id ? 'My drawer' : `${cd0.holder}'s drawer`}</button>
+      <button type="button" class="chip" aria-pressed="${view === 'day'}" data-act="pick" data-k="cbView" data-id="day">Whole day</button></div></div>` : ''}
+    ${view === 'day' ? html`<div class="kpis">${kpi('Opening cash', rs(cb.opening), 'at the day\'s start')}${kpi('Cash in', rs(inSum), plural(cb.list.filter((r) => r.inPaise).length, 'entry', 'entries'))}${kpi('Cash out', rs(outSum), plural(cb.list.filter((r) => r.outPaise).length, 'entry', 'entries'))}
+      ${day === today && cd0 ? kpi('Over / short at changes', changesDiff ? `${changesDiff > 0 ? '+' : '−'}${rs(Math.abs(changesDiff))}` : '₹0', changesDiff ? (changesDiff > 0 ? 'over' : 'short') : 'all agreed', changesDiff < 0 ? 'warn' : '')
+        : kpi('Should hold', rs(cb.closing), day === today ? 'now' : 'at the day\'s close')}
       ${kpi('Counted', cb.closed?.countedPaise != null ? rs(cb.closed.countedPaise) : cb.closed ? 'Not counted' : 'Day open', cb.closed?.countedPaise != null ? (cb.closed.differencePaise ? `${cb.closed.differencePaise < 0 ? 'short' : 'over'} ${rs(Math.abs(cb.closed.differencePaise))}` : 'agrees') : cb.closed?.auto ? 'closed by itself' : '', cb.closed && cb.closed.countedPaise == null ? 'warn' : '')}</div>
     <div class="two" style="margin-top:12px">
       <section class="panel"><h2>Cash in</h2><div class="sums">${sumRow(`Restaurant bills paid in cash (${g('bills').n})`, g('bills').inPaise)}${sumRow(`Room and credit receipts in cash (${g('receipts').n})`, g('receipts').inPaise)}
@@ -4699,7 +4709,7 @@ function cashBookView() {
       <section class="panel"><h2>Cash out</h2><div class="sums">${cb.byHead.map((h) => sumRow(`Expense · ${h.head}`, h.paise))}
         ${kindOut.filter(([k]) => k !== 'expense' && g(k).n).map(([k, t]) => sumRow(`${t} (${g(k).n})`, g(k).outPaise))}
         ${g('paid_out').n ? sumRow(`Paid out (before the Cash book) (${g('paid_out').n})`, g('paid_out').outPaise) : ''}${g('refunds').n ? sumRow(`Refunds in cash (${g('refunds').n})`, g('refunds').outPaise) : ''}
-        ${sumRow('Total out', outSum, 'big')}</div></section></div>
+        ${sumRow('Total out', outSum, 'big')}</div></section></div>` : ''}
     ${(cb.signOuts ?? []).length ? html`<div class="msg warn" style="display:block;margin-top:12px"><strong>Signed out holding the drawer, without handing it over:</strong>
       ${cb.signOuts.map((x) => html`<div>${time(x.at)} · ${x.name ?? '?'}</div>`)}</div>` : ''}
     ${cb.counts.length ? html`<section class="panel" style="margin-top:12px"><h2>Handovers and counts</h2><div class="scroll"><table class="t"><thead><tr><th>Time</th><th>What</th><th class="num">Counted</th><th class="num">Should hold</th><th class="num">Difference</th><th>Reason</th></tr></thead><tbody>
@@ -4707,10 +4717,11 @@ function cashBookView() {
         <td class="num">${x.counted == null ? '—' : rs(x.counted)}</td><td class="num">${x.expected == null ? '—' : rs(x.expected)}</td><td class="num" style="${x.diff ? 'color:var(--bad)' : ''}">${x.diff ? rs(x.diff) : x.diff === 0 ? 'agrees' : '—'}</td><td>${x.reason ?? ''}</td></tr>`)}</tbody></table></div></section>` : ''}
     <section class="panel" style="margin-top:12px"><h2>Every cash entry, in time order</h2>
       <div class="scroll"><table class="t cbtab"><thead><tr><th>Time</th><th>What</th><th>Bill / receipt · from</th><th class="num">In</th><th class="num">Out</th><th class="num">Balance</th></tr></thead><tbody>
-        <tr><td>${me.business.shift_start_hour}:00</td><td>Opening</td><td></td><td></td><td></td><td class="num">${rs(cb.opening)}</td></tr>
-        ${cb.list.map((r) => html`<tr class="${r.other ? 'cbother' : ''}"><td>${time(r.at)}</td><td>${r.what}</td><td>${r.ref ? html`<span class="ref">${r.ref}</span>` : ''}${r.ref && r.who ? ' · ' : ''}${r.who ?? ''}</td>
+        ${view === 'mine' && rows[0]?.setTo !== undefined ? '' : html`<tr><td>${view === 'mine' ? time(cd0.since) : `${me.business.shift_start_hour}:00`}</td><td>${view === 'mine' ? 'Started' : 'Opening'}</td><td></td><td></td><td></td><td class="num">${rs(view === 'mine' ? cd0.openingPaise : cb.opening)}</td></tr>`}
+        ${rows.map((r) => r.setTo !== undefined ? html`<tr class="cbreset"><td>${time(r.at)}</td><td>${r.what}</td><td>${r.who ?? ''}${r.differencePaise ? html` <span class="cbtag ${r.differencePaise < 0 ? 'bad' : 'go'}">${r.differencePaise < 0 ? 'short' : 'over'} ${rs(Math.abs(r.differencePaise))}</span>` : ''}</td><td></td><td></td><td class="num">${rs(r.balancePaise)}</td></tr>`
+          : html`<tr class="${r.other ? 'cbother' : ''}"><td>${time(r.at)}</td><td>${r.what}</td><td>${r.ref ? html`<span class="ref">${r.ref}</span>` : ''}${r.ref && r.who ? ' · ' : ''}${r.who ?? ''}</td>
           <td class="num" style="color:var(--go)">${r.inPaise ? rs(r.inPaise) : ''}</td><td class="num" style="color:var(--bad)">${r.outPaise ? `−${rs(r.outPaise)}` : ''}</td><td class="num">${rs(r.balancePaise)}</td></tr>`)}
-        ${cb.list.length ? '' : html`<tr><td colspan="6" class="quiet">No cash entries this day.</td></tr>`}</tbody></table></div></section>
+        ${rows.length ? '' : html`<tr><td colspan="6" class="quiet">${view === 'mine' ? 'Nothing since you took the drawer.' : 'No cash entries this day.'}</td></tr>`}</tbody></table></div></section>
     <section class="panel" style="margin-top:12px"><h2>Deposits and advances held</h2>
       ${cb.held.length ? html`<div class="sums">${cb.held.map((d) => html`<div><span>${d.person ?? ''}${d.note ? ` · ${d.note}` : ''} · ${dayName(d.shiftDay)}${d.by ? ` · taken by ${d.by}` : ''}</span>
         <span>${rs(d.amountPaise)} <button class="btn sm" type="button" data-act="cbDepBack" data-id="${d.id}">Give back</button> <button class="btn sm ghost" type="button" data-act="cbDepUsed" data-id="${d.id}">Used</button></span></div>`)}</div>`

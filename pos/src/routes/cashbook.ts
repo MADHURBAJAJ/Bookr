@@ -9,6 +9,7 @@ import { all, isUniqueViolation, newId, now, one, stmt, type DB } from '../../..
 import { body, date, fail, isUuid, text } from '../../../src/http';
 import { parsePaise } from '../../../src/money';
 import { approval, requireAction, requireStaff } from '../auth';
+import { rs } from '../billing';
 import { cashBetween, cashGuard, openDrawer } from './drawers';
 import { counterMoney } from './receipt-cancels';
 import { sendSoon } from '../sync';
@@ -23,9 +24,9 @@ const DAY = 86_400_000;
 const shiftEnd = (day: string, hour: number) => Date.parse(day + 'T00:00:00Z') + DAY + hour * 3_600_000 - 19_800_000;
 export const DEFAULT_HEADS = ['Groceries', 'Gas', 'Maintenance', 'Transport', 'Other'];
 const IN_KINDS = ['money_added', 'other_income', 'staff_back', 'deposit'] as const;
-const OUT_KINDS = ['expense', 'staff_advance'] as const;
+const OUT_KINDS = ['expense', 'staff_advance', 'taken_out'] as const;
 export const KIND_NAME: Record<string, string> = { money_added: 'Money added from owner', other_income: 'Other income', staff_back: 'Staff paid back', deposit: 'Deposit or advance (held)',
-  expense: 'Expense', staff_advance: 'Staff advance', deposit_back: 'Deposit given back', deposit_used: 'Deposit used' };
+  expense: 'Expense', staff_advance: 'Staff advance', taken_out: 'Taken out', deposit_back: 'Deposit given back', deposit_used: 'Deposit used' };
 
 /** Cash the drawer should hold at a moment: the drawer open then (its opening and the cash since), or the last count. */
 export async function holdAt(db: DB, bid: string, t: number) {
@@ -66,7 +67,9 @@ async function heldDeposits(db: DB, bid: string) {
     FROM cash_entries d WHERE d.business_id = ? AND d.kind = 'deposit' AND NOT EXISTS (SELECT 1 FROM cash_entries x WHERE x.ref_id = d.id) ORDER BY d.at`, bid);
 }
 
-type Row = { at: number; what: string; ref: string | null; who: string | null; inPaise: number; outPaise: number; group: string; other?: boolean };
+type Row = { at: number; what: string; ref: string | null; who: string | null; inPaise: number; outPaise: number; group: string; other?: boolean;
+  /** A count or change of cashier (2 Dec 2026): the balance is set to the counted cash here. */
+  setTo?: number; differencePaise?: number | null };
 
 cashBookRoutes.get(`${B}/cashbook`, requireAction('shift.close'), async (c) => {
   const db = c.env.DB;
@@ -103,9 +106,6 @@ cashBookRoutes.get(`${B}/cashbook`, requireAction('shift.close'), async (c) => {
      FROM cash_entries e WHERE e.business_id = ?1 AND e.shift_day = ?2`, bid, day);
   for (const e of entries) if (e.dir !== 'none') rows.push({ at: e.at, what: `${KIND_NAME[e.kind]}${e.head ? ` · ${e.head}` : ''}`, ref: null,
     who: [e.person, e.note, by(e.by, e.holder) ?? (e.by ? `by ${e.by}` : null)].filter(Boolean).join(' · ') || null, inPaise: e.dir === 'in' ? e.amount_paise : 0, outPaise: e.dir === 'out' ? e.amount_paise : 0, group: e.kind, other: !!by(e.by, e.holder) });
-  rows.sort((a, z) => a.at - z.at);
-  let bal = opening;
-  const list = rows.map((r) => { bal += r.inPaise - r.outPaise; return { ...r, balancePaise: bal }; });
   const sum = (g: string, k: 'inPaise' | 'outPaise') => rows.filter((r) => r.group === g).reduce((t, r) => t + r[k], 0);
   const groups = [...new Set(rows.map((r) => r.group))];
   const totals = Object.fromEntries(groups.map((g) => [g, { inPaise: sum(g, 'inPaise'), outPaise: sum(g, 'outPaise'), n: rows.filter((r) => r.group === g).length }]));
@@ -116,6 +116,20 @@ cashBookRoutes.get(`${B}/cashbook`, requireAction('shift.close'), async (c) => {
     SELECT d.closed_at AS at, d.close_kind AS kind, s.name AS holder, d.counted_paise AS counted, d.expected_paise AS expected, d.difference_paise AS diff, d.difference_reason AS reason,
       (SELECT n.name FROM drawers x JOIN staff n ON n.id = x.held_by WHERE x.business_id = d.business_id AND x.opened_at = d.closed_at LIMIT 1) AS "to"
     FROM drawers d JOIN staff s ON s.id = d.held_by WHERE d.business_id = ? AND d.closed_at > ? AND d.closed_at <= ? ORDER BY d.closed_at`, bid, start, shiftEnd(day, b.shift_start_hour));
+  // Each count or change of cashier is a row too, after the cash of the same moment: the balance is set to the count, so
+  // a difference shows where it happened and the last balance is what the drawer should hold.
+  const countRows: Row[] = counts.filter((x) => x.counted !== null).map((x) => ({ at: x.at, ref: null, inPaise: 0, outPaise: 0, group: 'count', setTo: x.counted!, differencePaise: x.diff,
+    what: x.kind === 'handover' || x.kind === 'takeover' ? `${x.holder} → ${x.to ?? ''}` : x.kind === 'day_close' ? `Day closed · ${x.holder}` : `Counted · ${x.holder}`,
+    who: [`counted ${rs(x.counted!)}`, x.kind === 'takeover' ? `${x.holder} not present` : null, x.reason].filter(Boolean).join(' · ') }));
+  const ordered = [...rows, ...countRows].sort((a, z) => a.at - z.at || (a.setTo === undefined ? 0 : 1) - (z.setTo === undefined ? 0 : 1));
+  let bal = opening;
+  const list = ordered.map((r) => { bal = r.setTo ?? bal + r.inPaise - r.outPaise; return { ...r, balancePaise: bal }; });
+  // The drawer now (2 Dec 2026): its own start, cash in and out since, and what it should hold, for the person holding it.
+  const open = day === today ? await one<{ opened_at: number; opening_paise: number; holder: string; held_by: string }>(db,
+    'SELECT d.opened_at, d.opening_paise, s.name AS holder, d.held_by FROM drawers d JOIN staff s ON s.id = d.held_by WHERE d.business_id = ? AND d.closed_at IS NULL', bid) : null;
+  const since = open ? await cashBetween(db, bid, open.opened_at, now()) : null;
+  const drawer = open && since ? { holder: open.holder, heldBy: open.held_by, since: open.opened_at, openingPaise: open.opening_paise, inPaise: since.inPaise, outPaise: since.outPaise,
+    holdsPaise: open.opening_paise + since.inPaise - since.outPaise } : null;
   const signOuts = await all<{ at: number; name: string | null }>(db, `SELECT a.created_at AS at, (SELECT name FROM staff WHERE id = a.staff_id) AS name FROM audit_log a
     WHERE a.business_id = ? AND a.action = 'drawer.signed_out' AND a.created_at > ? AND a.created_at <= ? ORDER BY a.created_at`, bid, start, shiftEnd(day, b.shift_start_hour));
   const close = await one<{ counted_paise: number; counted_at: number | null; auto: number; closed_at: number; difference_paise: number }>(db,
@@ -126,7 +140,7 @@ cashBookRoutes.get(`${B}/cashbook`, requireAction('shift.close'), async (c) => {
     AND shift_day >= ? AND closed_at > coalesce((SELECT opened_at FROM drawers WHERE business_id = ? AND closed_at IS NULL), 0) ORDER BY shift_day DESC LIMIT 1`,
     bid, new Date(Date.parse(today) - 3 * DAY).toISOString().slice(0, 10), bid);
   const counting = (await one<{ n: number }>(db, 'SELECT drawer_count AS n FROM businesses WHERE id = ?', bid))!.n === 1;
-  return c.json({ day, today, opening, closing, list, totals, byHead, counts, signOuts, closed: close ? { countedPaise: close.counted_at ? close.counted_paise : null, auto: !!close.auto,
+  return c.json({ day, today, opening, closing, drawer, list, totals, byHead, counts, signOuts, closed: close ? { countedPaise: close.counted_at ? close.counted_paise : null, auto: !!close.auto,
     closedAt: close.closed_at, differencePaise: close.counted_at ? close.difference_paise : null } : null, uncounted, counting,
     heads: await heads(db, bid, c.get('staff').id), held: await heldDeposits(db, bid) });
 });
@@ -146,7 +160,7 @@ cashBookRoutes.post(`${B}/cashbook/entries`, requireAction('shift.close'), async
   const amount = parsePaise(typeof data.amount === 'string' ? data.amount : String(data.amount ?? ''));
   if (amount === null || amount <= 0) fail(400, 'Type the amount in rupees.');
   const note = text(data, 'note', 'Note', { optional: true, max: 160 }) ?? null;
-  const person = text(data, 'person', kind === 'deposit' ? 'Who it is from' : 'Which staff', { optional: !['staff_back', 'staff_advance', 'deposit'].includes(kind), max: 80 }) ?? null;
+  const person = text(data, 'person', kind === 'deposit' ? 'Who it is from' : kind === 'taken_out' ? 'Who took it' : 'Which staff', { optional: !['staff_back', 'staff_advance', 'deposit', 'taken_out'].includes(kind), max: 80 }) ?? null;
   let head: string | null = null;
   if (kind === 'expense') {
     const h = await one<{ name: string }>(db, 'SELECT name FROM expense_heads WHERE business_id = ? AND id = ?', bid, typeof data.headId === 'string' ? data.headId : '');
