@@ -667,8 +667,7 @@ async function counterScreen() {
   ui.svLive = (await api('GET', B() + '/serving/live').catch(() => ({ lines: [] }))).lines;
   startLive(async () => { const [o, l] = await Promise.all([api('GET', B() + '/orders'), api('GET', B() + '/serving/live')]); ui.orders = o.orders; ui.svLive = l.lines; });
   ui.arrivals = (fd?.arrivals ?? []).filter((a) => a.kind === 'booking');
-  ui.radv = can('pos.view') ? (await api('GET', B() + '/restaurant-advances').catch(() => ({ advances: [] }))).advances : [];
-  if (can('debtors.receive')) await load('payAccounts').catch(() => null);
+  ui.radv = radv.advances ?? [];
   rerender = () => {
     const orderN = (st) => ui.orders.filter((o) => orderState(o) === st).length;
     const toPay = ui.orders.filter((o) => orderState(o) === 'billed').reduce((t, o) => t + (o.bill?.totalPaise ?? 0), 0);
@@ -768,8 +767,11 @@ actions.counterAdv = () => { pendingAdv = true; go('#/rooms'); };
 let pendingAdv = false;   // "Take advance" on Counter opens the form on Rooms, where it lives
 
 async function tablesScreen() {
-  const [{ orders, tables, tablesFixed, sections }, ev, live] = await Promise.all([api('GET', B() + '/orders'), api('GET', B() + '/event-mode/now').catch(() => ({ event: null })),
-    api('GET', B() + '/serving/live').catch(() => ({ lines: [] })), load('stays')]);
+  // Everything the screen needs at once (owner's speed log, 2 Dec 2026: three rounds one after another took up to 3 s).
+  const [{ orders, tables, tablesFixed, sections }, ev, live, radv] = await Promise.all([api('GET', B() + '/orders'), api('GET', B() + '/event-mode/now').catch(() => ({ event: null })),
+    api('GET', B() + '/serving/live').catch(() => ({ lines: [] })), load('stays'),
+    can('pos.view') ? api('GET', B() + '/restaurant-advances').catch(() => ({ advances: [] })) : { advances: [] },
+    can('debtors.receive') ? load('payAccounts').catch(() => null) : null]);
   ui.svLive = live.lines;
   // Serving timers (28 Nov 2026): the orders and their timers again every 30 seconds.
   startLive(async () => { const [o, l] = await Promise.all([api('GET', B() + '/orders'), api('GET', B() + '/serving/live')]); ui.orders = o.orders; ui.svLive = l.lines; });
@@ -2013,19 +2015,31 @@ const ROOM_VIEWS = [['today', 'Today'], ['chart', 'Room chart'], ['list', 'Reser
 let pendingEdit = null;   // a reservation to change, opened in the reservation form
 async function roomsScreen(view) {
   const v = ROOM_VIEWS.some(([k]) => k === view) ? view : 'today';
-  const [o] = await Promise.all([api('GET', B() + '/orders'), load('stays', 'payAccounts')]);
+  // Everything the view needs in one round (owner's speed log, 2 Dec 2026: three rounds one after another took over 2 s).
+  const se = can('stays.edit');
+  const today0 = me.business.shiftDay;
+  if (se && v === 'register') { ui.regFrom = addDays(today0, -6); ui.regTo = today0; }
+  if (se && v === 'chart') ui.chartFrom = today0;
+  const [o, , bk, arr, fd, audit, hk, reg, res, , bill] = await Promise.all([api('GET', B() + '/orders'), load('stays', 'payAccounts'),
+    se ? api('GET', B() + '/bookings').catch(() => null) : null,
+    se ? api('GET', B() + '/bookings/arrivals').catch(() => null) : null,
+    se && (v === 'today' || v === 'checkin') ? api('GET', B() + '/frontdesk/today').catch(() => null) : null,
+    se && (v === 'audit' || v === 'today') ? api('GET', `${B()}/frontdesk/audit`).catch(() => null) : null,
+    se && (v === 'house' || v === 'checkin') ? api('GET', `${B()}/frontdesk/housekeeping`).catch(() => null) : null,
+    se && v === 'register' ? api('GET', `${B()}/frontdesk/register?from=${ui.regFrom}&to=${ui.regTo}`) : null,
+    se && v === 'list' ? api('GET', `${B()}/reservations`) : null,
+    se && v === 'chart' ? loadChart() : null,
+    se && reopenStay ? api('GET', `${B()}/stays/${reopenStay}/bill`).catch(() => null) : null]);
   // Rooms and beds as set in Settings, Rooms and tables: check-in picks from them (none set up: the room is typed).
   ui.roomSecs = (o.sections ?? []).filter((x) => x.kind === 'rooms' || x.kind === 'dorms');
   ui.view = v;
   if (can('stays.edit')) {
     const today = me.business.shiftDay;
-    [ui.bk, ui.arrivals, ui.fd] = await Promise.all([api('GET', B() + '/bookings').catch(() => null), api('GET', B() + '/bookings/arrivals').then((r) => { ui.lateArrivals = r.late ?? []; return r.arrivals; }).catch(() => []),
-      v === 'today' || v === 'checkin' ? api('GET', B() + '/frontdesk/today').catch(() => null) : null]);
-    if (v === 'chart') { ui.chartFrom = today; await loadChart(); }
-    if (v === 'list') ui.res = await api('GET', `${B()}/reservations`);
-    if (v === 'audit' || v === 'today') ui.audit = await api('GET', `${B()}/frontdesk/audit`).catch(() => null);
-    if (v === 'house' || v === 'checkin') ui.hk = await api('GET', `${B()}/frontdesk/housekeeping`).catch(() => null);
-    if (v === 'register') { ui.regFrom = addDays(today, -6); ui.regTo = today; ui.reg = await api('GET', `${B()}/frontdesk/register?from=${ui.regFrom}&to=${ui.regTo}`); }
+    ui.bk = bk; ui.arrivals = arr?.arrivals ?? []; if (arr) ui.lateArrivals = arr.late ?? []; ui.fd = fd;
+    if (v === 'list') ui.res = res;
+    if (v === 'audit' || v === 'today') ui.audit = audit;
+    if (v === 'house' || v === 'checkin') ui.hk = hk;
+    if (v === 'register') ui.reg = reg;
     if (v === 'new') {
       ui.nrIn = pendingNew?.day ?? today; ui.nrOut = addDays(ui.nrIn, 1); ui.nrStatus = 'confirmed'; ui.nrSource = 'Phone'; ui.nrMeal = 'Room only (EP)'; ui.nrPolicy = 'Non-refundable';
       ui.nrPicks = pendingNew ? { [pendingNew.type]: [pendingNew.room] } : {};
@@ -2048,7 +2062,7 @@ async function roomsScreen(view) {
       ui.ciQ = (p.kind === 'booking' ? (ui.arrivals ?? []).concat(ui.lateArrivals ?? []).find((a) => a.id === p.id)?.guestName : ui.resPicked?.guestName) ?? '';
     }
     // A room bill open before a payment or refund stays open after it.
-    if (reopenStay) ui.roomBill = await api('GET', `${B()}/stays/${reopenStay}/bill`).catch(() => null);
+    if (reopenStay) ui.roomBill = bill;
     // Checked in and out together (25 Nov 2026): the bill opens at check-out, after what was paid is taken.
     if (reopenStay && pendingOut && ui.roomBill && ui.roomBill.balancePaise === 0) {
       ui.rbForm = 'checkout';
