@@ -4652,7 +4652,12 @@ function cashBookView() {
     if (f === 'takeover') return html`<form class="panel cbform"><h3>Take over from ${dz?.holder} (not here)</h3>${countBox}
       <p class="small quiet">A manager confirms with their PIN (a manager taking over uses their own). Any difference stays with ${dz?.holder}.</p>
       <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="takeover" data-submit>Count and take over</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
-    if (f === 'count') return html`<form class="panel cbform"><h3>Count the drawer${ui.cbCountFor ? ` (for ${dayName(ui.cbCountFor)})` : ''}</h3>${countBox}
+    // A day closed by itself and was not counted (2 Dec 2026): ask whether this is the cash at that close or the cash now.
+    const ask = ui.cbAsk ?? (cb.uncounted && (!dz || cb.uncounted.closed_at > dz.since) ? { day: cb.uncounted.shift_day, closedAt: cb.uncounted.closed_at } : null);
+    const which = ask ? html`<div class="f"><span>Which cash is this?</span><div class="small quiet">${dayName(ask.day)} closed by itself at ${time(ask.closedAt)}.</div>
+      <div class="chips"><button type="button" class="chip" aria-pressed="${ui.cbWhich === 'close'}" data-act="pick" data-k="cbWhich" data-id="close">Cash at day close (${time(ask.closedAt)})</button>
+      <button type="button" class="chip" aria-pressed="${ui.cbWhich === 'now'}" data-act="pick" data-k="cbWhich" data-id="now">Cash now</button></div></div>` : '';
+    if (f === 'count') return html`<form class="panel cbform"><h3>Count the drawer${ui.cbCountFor ? ` (for ${dayName(ui.cbCountFor)})` : ''}</h3>${which}${countBox}
       <div class="row"><button class="btn pri" type="submit" data-act="cbDrawer" data-f="count" data-submit>Save the count</button><button class="btn ghost" type="button" data-act="cbForm" data-f="">Cancel</button></div></form>`;
     if (f === 'close') return html`<form class="panel cbform"><h3>Count and close ${dayName(today)}</h3>
       ${blockers ? html`<div class="msg bad" style="display:block">${plural(blockers, 'thing')} to clear on Day close first. <a href="#/shift">Go to Day close</a></div>` : ''}
@@ -4708,7 +4713,7 @@ function cashBookView() {
 }
 actions.cbDayPick = (d, el) => { const v = el?.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) go(`#/cashbook/${v}`); };
 actions.cbForm = (d) => {
-  Object.assign(ui, { cbF: d.f || null, cbKind: null, cbHead: null, cbAmt: '', cbPerson: '', cbNote: '', cbCounted: '', cbReason: '', cbDiff: null, cbTo: '', cbFromPin: '', cbToPin: '', cbCountFor: d.for || null });
+  Object.assign(ui, { cbF: d.f || null, cbKind: null, cbHead: null, cbAmt: '', cbPerson: '', cbNote: '', cbCounted: '', cbReason: '', cbDiff: null, cbTo: '', cbFromPin: '', cbToPin: '', cbCountFor: d.for || null, cbWhich: null, cbAsk: null });
   ui.error = null; rerender();
 };
 actions.cbSave = async (d) => {
@@ -4726,12 +4731,13 @@ const cbCount = () => ({ loose: ui.cbCounted || '0' });
 const cbTry = async (fn) => {
   try { return await fn(); } catch (e) {
     if (e instanceof ApiError && e.code === 'count_differs') { ui.cbDiff = { expected: Number(e.data.expectedPaise), diff: Number(e.data.differencePaise) }; ui.error = null; rerender(); return null; }
+    if (e instanceof ApiError && e.code === 'which_cash') { ui.cbAsk = { day: e.data.shiftDay, closedAt: Number(e.data.closedAt) }; ui.cbWhich = null; ui.error = 'Choose which cash this is.'; rerender(); return null; }
     throw e;
   }
 };
 actions.cbDrawer = async (d) => {
   const path = d.f === 'takeover' ? 'takeover' : d.f === 'count' ? 'count' : 'handover';
-  const r = await cbTry(() => api('POST', `${B()}/drawer/${path}`, { counted: cbCount(), reason: ui.cbReason, toId: ui.cbTo, fromPin: ui.cbFromPin, toPin: ui.cbToPin }));
+  const r = await cbTry(() => api('POST', `${B()}/drawer/${path}`, { counted: cbCount(), reason: ui.cbReason, toId: ui.cbTo, fromPin: ui.cbFromPin, toPin: ui.cbToPin, which: ui.cbWhich || undefined }));
   if (!r) return;
   flash = { kind: r.differencePaise ? 'warn' : 'ok', text: r.message }; ui.cbF = null; me = await api('GET', '/me'); route();
 };

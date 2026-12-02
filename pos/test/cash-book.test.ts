@@ -1,7 +1,8 @@
 // The Cash book (owner, 2 Dec 2026): cash in and out that is not a bill, held deposits, total-only counts, and a manager
 // holding the drawer when no cashier does. Names and amounts are invented.
 import { afterAll, describe, expect, it } from 'vitest';
-import { billed, dispose, q, setupBusiness } from './helpers';
+import { billed, db, dispose, q, setupBusiness } from './helpers';
+import { autoCloseAll } from '../src/routes/shifts';
 
 afterAll(dispose);
 
@@ -87,6 +88,33 @@ describe('cash book', () => {
     const other = cb.list.filter((r: any) => r.other).map((r: any) => r.who);
     expect(other).toEqual([expect.stringContaining("taken by Owner into Ravi's drawer"), expect.stringContaining("taken by Owner into Ravi's drawer")]);
     expect(cb.signOuts).toEqual([expect.objectContaining({ name: 'Ravi' })]);
+  });
+
+  it('a late count asks which cash: at the day close, it is checked up to the close and the next drawer starts there', async () => {
+    const s = await setupBusiness();
+    const { B, counter, ok } = s;
+    const cash = (bill: any) => ({ billIds: [bill.id], payments: [{ mode: 'cash', amount: String(bill.totalPaise / 100) }] });
+    const a = (await billed(s, [['Masala Dosa', 1]])).bill;
+    await ok(counter.post(`${B}/settlements`, cash(a)));
+    const day = a.shiftDay;
+    const mid = Date.now();
+    await new Promise((r) => setTimeout(r, 5));
+    const b = (await billed(s, [['Masala Chai', 2]])).bill;
+    await ok(counter.post(`${B}/settlements`, cash(b)));
+    // The day closed by itself between the two payments (its close time set there, for the test).
+    await autoCloseAll(db, Date.parse(new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10) + 'T00:00:00Z') + 8 * 3_600_000 + 300_000 - 19_800_000);
+    await q('UPDATE shift_closes SET closed_at = ? WHERE business_id = ? AND shift_day = ?', mid, s.businessId, day);
+    const asked = await counter.post(`${B}/drawer/count`, { counted: { loose: String(a.totalPaise / 100) } });
+    expect(asked.json).toMatchObject({ code: 'which_cash', shiftDay: day, closedAt: String(mid) });
+    // Cash at the day close: only a's cash was in the drawer then.
+    const c = await ok(counter.post(`${B}/drawer/count`, { counted: { loose: String(a.totalPaise / 100) }, which: 'close' }));
+    expect(c).toMatchObject({ differencePaise: 0, expectedPaise: a.totalPaise });
+    expect((await q('SELECT counted_paise, expected_paise FROM shift_closes WHERE business_id = ? AND shift_day = ?', s.businessId, day))[0])
+      .toEqual({ counted_paise: a.totalPaise, expected_paise: a.totalPaise });
+    // The next drawer starts at the close with the count, and b's cash is in it.
+    const open = (await q('SELECT opened_at, opening_paise FROM drawers WHERE business_id = ? AND closed_at IS NULL', s.businessId))[0];
+    expect(open).toEqual({ opened_at: mid, opening_paise: a.totalPaise });
+    expect((await counter.post(`${B}/drawer/count`, { counted: { loose: '0' } })).json).toMatchObject({ code: 'count_differs', expectedPaise: String(a.totalPaise + b.totalPaise) });
   });
 
   it('lets a manager hold the drawer when no cashier does', async () => {
