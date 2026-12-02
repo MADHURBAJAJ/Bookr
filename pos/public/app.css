@@ -1553,3 +1553,4 @@ button.pf-row { cursor: pointer; }
 .cbform { margin-bottom: 12px; border-color: var(--pri-line); } .cbform .chips { margin: 4px 0; }
 .cbtab .ref { color: var(--pri); font-weight: 650; }
 @media print { .topbar, .cbdrawer, .cbform, nav, .btn { display: none !important; } }
+.cbtab tr.cbother td { background: var(--warn-tint); }

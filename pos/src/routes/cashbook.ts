@@ -54,7 +54,7 @@ async function heldDeposits(db: DB, bid: string) {
     FROM cash_entries d WHERE d.business_id = ? AND d.kind = 'deposit' AND NOT EXISTS (SELECT 1 FROM cash_entries x WHERE x.ref_id = d.id) ORDER BY d.at`, bid);
 }
 
-type Row = { at: number; what: string; ref: string | null; who: string | null; inPaise: number; outPaise: number; group: string };
+type Row = { at: number; what: string; ref: string | null; who: string | null; inPaise: number; outPaise: number; group: string; other?: boolean };
 
 cashBookRoutes.get(`${B}/cashbook`, requireAction('shift.close'), async (c) => {
   const db = c.env.DB;
@@ -68,25 +68,29 @@ cashBookRoutes.get(`${B}/cashbook`, requireAction('shift.close'), async (c) => {
   const [opening, closing] = await Promise.all([holdAt(db, bid, start), holdAt(db, bid, end)]);
   const rows: Row[] = [];
   // Bills and receipts paid in cash (cancelled receipts and the booking team's advances are not the drawer's).
-  const pays = await all<{ at: number; amount: number; kind: string; receipt_no: string | null; bills: string | null; place: string | null; guest: string | null; account: string | null }>(db, `
-    SELECT p.at, p.amount_paise AS amount, s.kind, s.receipt_no,
+  // Whose drawer each cash went into, and who took it (2 Dec 2026): cash taken by someone other than the holder is marked.
+  const pays = await all<{ at: number; amount: number; kind: string; receipt_no: string | null; bills: string | null; place: string | null; guest: string | null; account: string | null;
+      taker: string | null; holder: string | null }>(db, `
+    SELECT p.at, p.amount_paise AS amount, s.kind, s.receipt_no, (SELECT name FROM staff WHERE id = p.by_staff) AS taker, (SELECT h.name FROM drawers d JOIN staff h ON h.id = d.held_by WHERE d.business_id = ?1 AND d.opened_at < p.at AND (d.closed_at IS NULL OR d.closed_at >= p.at) ORDER BY d.opened_at DESC LIMIT 1) AS holder,
       (SELECT group_concat(b2.bill_no, ', ') FROM allocations a JOIN bills b2 ON b2.id = a.bill_id WHERE a.payment_id = p.id) AS bills,
       (SELECT o.place FROM allocations a JOIN bills b2 ON b2.id = a.bill_id JOIN orders o ON o.id = b2.order_id WHERE a.payment_id = p.id LIMIT 1) AS place,
       (SELECT st.room || ' · ' || st.guest_name FROM debtor_entries e JOIN debtor_accounts da ON da.id = e.account_id JOIN stays st ON st.id = da.stay_id WHERE e.payment_id = p.id LIMIT 1) AS guest,
       (SELECT da.name FROM debtor_entries e JOIN debtor_accounts da ON da.id = e.account_id WHERE e.payment_id = p.id LIMIT 1) AS account
     FROM payments p JOIN settlements s ON s.id = p.settlement_id
-    WHERE p.business_id = ? AND p.mode = 'cash' AND p.shift_day = ? AND ${counterMoney('p.settlement_id')} ORDER BY p.at`, bid, day);
+    WHERE p.business_id = ?1 AND p.mode = 'cash' AND p.shift_day = ?2 AND ${counterMoney('p.settlement_id')} ORDER BY p.at`, bid, day);
+  const by = (taker: string | null, holder: string | null) => (taker && holder && taker !== holder ? `taken by ${taker} into ${holder}'s drawer` : null);
   for (const p of pays) rows.push(p.kind === 'bills'
-    ? { at: p.at, what: 'Restaurant bill', ref: p.bills, who: p.place, inPaise: p.amount, outPaise: 0, group: 'bills' }
-    : { at: p.at, what: p.guest ? 'Room receipt' : 'Receipt', ref: p.receipt_no, who: p.guest ?? p.account, inPaise: p.amount, outPaise: 0, group: 'receipts' });
+    ? { at: p.at, what: 'Restaurant bill', ref: p.bills, who: [p.place, by(p.taker, p.holder)].filter(Boolean).join(' · ') || null, inPaise: p.amount, outPaise: 0, group: 'bills', other: !!by(p.taker, p.holder) }
+    : { at: p.at, what: p.guest ? 'Room receipt' : 'Receipt', ref: p.receipt_no, who: [p.guest ?? p.account, by(p.taker, p.holder)].filter(Boolean).join(' · ') || null, inPaise: p.amount, outPaise: 0, group: 'receipts', other: !!by(p.taker, p.holder) });
   for (const o of await all<{ at: number; kind: string; amount_paise: number; note: string }>(db, "SELECT at, kind, amount_paise, note FROM drawer_outs WHERE business_id = ? AND mode = 'cash' AND shift_day = ?", bid, day))
     rows.push({ at: o.at, what: o.kind === 'refund' ? 'Refund' : 'Paid out', ref: null, who: o.note, inPaise: 0, outPaise: o.amount_paise, group: o.kind === 'refund' ? 'refunds' : 'paid_out' });
   for (const n of await all<{ at: number; cn_no: string; total_paise: number }>(db, "SELECT at, cn_no, total_paise FROM credit_notes WHERE business_id = ? AND refund_mode = 'cash' AND shift_day = ?", bid, day))
     rows.push({ at: n.at, what: 'Refund (credit note)', ref: n.cn_no, who: null, inPaise: 0, outPaise: n.total_paise, group: 'refunds' });
-  const entries = await all<{ id: string; at: number; dir: string; kind: string; head: string | null; person: string | null; amount_paise: number; note: string | null; by: string | null }>(db,
-    `SELECT e.id, e.at, e.dir, e.kind, e.head, e.person, e.amount_paise, e.note, (SELECT name FROM staff WHERE id = e.by_staff) AS "by" FROM cash_entries e WHERE e.business_id = ? AND e.shift_day = ?`, bid, day);
+  const entries = await all<{ id: string; at: number; dir: string; kind: string; head: string | null; person: string | null; amount_paise: number; note: string | null; by: string | null; holder: string | null }>(db,
+    `SELECT e.id, e.at, e.dir, e.kind, e.head, e.person, e.amount_paise, e.note, (SELECT name FROM staff WHERE id = e.by_staff) AS "by", (SELECT h.name FROM drawers d JOIN staff h ON h.id = d.held_by WHERE d.business_id = ?1 AND d.opened_at < e.at AND (d.closed_at IS NULL OR d.closed_at >= e.at) ORDER BY d.opened_at DESC LIMIT 1) AS holder
+     FROM cash_entries e WHERE e.business_id = ?1 AND e.shift_day = ?2`, bid, day);
   for (const e of entries) if (e.dir !== 'none') rows.push({ at: e.at, what: `${KIND_NAME[e.kind]}${e.head ? ` · ${e.head}` : ''}`, ref: null,
-    who: [e.person, e.note, e.by ? `by ${e.by}` : null].filter(Boolean).join(' · ') || null, inPaise: e.dir === 'in' ? e.amount_paise : 0, outPaise: e.dir === 'out' ? e.amount_paise : 0, group: e.kind });
+    who: [e.person, e.note, by(e.by, e.holder) ?? (e.by ? `by ${e.by}` : null)].filter(Boolean).join(' · ') || null, inPaise: e.dir === 'in' ? e.amount_paise : 0, outPaise: e.dir === 'out' ? e.amount_paise : 0, group: e.kind, other: !!by(e.by, e.holder) });
   rows.sort((a, z) => a.at - z.at);
   let bal = opening;
   const list = rows.map((r) => { bal += r.inPaise - r.outPaise; return { ...r, balancePaise: bal }; });
@@ -100,13 +104,15 @@ cashBookRoutes.get(`${B}/cashbook`, requireAction('shift.close'), async (c) => {
     SELECT d.closed_at AS at, d.close_kind AS kind, s.name AS holder, d.counted_paise AS counted, d.expected_paise AS expected, d.difference_paise AS diff, d.difference_reason AS reason,
       (SELECT n.name FROM drawers x JOIN staff n ON n.id = x.held_by WHERE x.business_id = d.business_id AND x.opened_at = d.closed_at LIMIT 1) AS "to"
     FROM drawers d JOIN staff s ON s.id = d.held_by WHERE d.business_id = ? AND d.closed_at > ? AND d.closed_at <= ? ORDER BY d.closed_at`, bid, start, shiftEnd(day, b.shift_start_hour));
+  const signOuts = await all<{ at: number; name: string | null }>(db, `SELECT a.created_at AS at, (SELECT name FROM staff WHERE id = a.staff_id) AS name FROM audit_log a
+    WHERE a.business_id = ? AND a.action = 'drawer.signed_out' AND a.created_at > ? AND a.created_at <= ? ORDER BY a.created_at`, bid, start, shiftEnd(day, b.shift_start_hour));
   const close = await one<{ counted_paise: number; counted_at: number | null; auto: number; closed_at: number; difference_paise: number }>(db,
     'SELECT counted_paise, counted_at, auto, closed_at, difference_paise FROM shift_closes WHERE business_id = ? AND shift_day = ?', bid, day);
   // A day that closed by itself and was not counted: counted now, and that count goes to Bookr for it.
   const uncounted = await one<{ shift_day: string; closed_at: number }>(db, `SELECT shift_day, closed_at FROM shift_closes WHERE business_id = ? AND auto = 1 AND counted_at IS NULL
     AND shift_day >= ? ORDER BY shift_day DESC LIMIT 1`, bid, new Date(Date.parse(today) - 3 * DAY).toISOString().slice(0, 10));
   const counting = (await one<{ n: number }>(db, 'SELECT drawer_count AS n FROM businesses WHERE id = ?', bid))!.n === 1;
-  return c.json({ day, today, opening, closing, list, totals, byHead, counts, closed: close ? { countedPaise: close.counted_at ? close.counted_paise : null, auto: !!close.auto,
+  return c.json({ day, today, opening, closing, list, totals, byHead, counts, signOuts, closed: close ? { countedPaise: close.counted_at ? close.counted_paise : null, auto: !!close.auto,
     closedAt: close.closed_at, differencePaise: close.counted_at ? close.difference_paise : null } : null, uncounted, counting,
     heads: await heads(db, bid, c.get('staff').id), held: await heldDeposits(db, bid) });
 });

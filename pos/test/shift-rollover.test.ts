@@ -59,9 +59,11 @@ describe('shift rollover', () => {
 
     // Counted later with the drawer: it covers both days' cash, and the day closed by itself is marked counted with it.
     const all = (paid.totalPaise + open.totalPaise) / 100;
-    const r = await counter.post(`${B}/drawer/count`, { counted: { loose: String(all - 10) } });
+    // Which cash (2 Dec 2026): asked first, as a day closed by itself while the drawer was open.
+    expect((await counter.post(`${B}/drawer/count`, { counted: { loose: String(all) } })).json).toMatchObject({ code: 'which_cash', shiftDay: day });
+    const r = await counter.post(`${B}/drawer/count`, { counted: { loose: String(all - 10) }, which: 'now' });
     expect(r.json).toMatchObject({ code: 'count_differs', differencePaise: '-1000' });
-    const c = await ok(counter.post(`${B}/drawer/count`, { counted: { loose: String(all) } }));
+    const c = await ok(counter.post(`${B}/drawer/count`, { counted: { loose: String(all) }, which: 'now' }));
     expect(c).toMatchObject({ differencePaise: 0, expectedPaise: paid.totalPaise + open.totalPaise });
     // Counted later: a second shift_closed for the day, with the count (countedWithDrawer).
     expect((await q("SELECT count(*) AS n FROM outbox WHERE business_id = ? AND kind = 'shift_closed' AND json_extract(body, '$.countedWithDrawer') IS NOT NULL", s.businessId))[0].n).toBe(1);

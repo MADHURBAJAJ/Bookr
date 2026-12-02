@@ -8,8 +8,8 @@ import { HTTPException } from 'hono/http-exception';
 import { all, isUniqueViolation, newId, now, one, stmt, type DB } from '../../../src/db';
 import { parsePaise } from '../../../src/money';
 import { body, fail, isUuid, text } from '../../../src/http';
-import { approval, approverOf, isManager, requireAction, requireStaff } from '../auth';
-import { rs } from '../billing';
+import { approval, approverOf, currentDevice, endSession, isManager, requireAction, requireStaff, startSession } from '../auth';
+import { rs, shiftDayAt } from '../billing';
 import { audit, bizOf } from '../util';
 import { sendSoon } from '../sync';
 import type { AppEnv } from '../types';
@@ -47,9 +47,18 @@ export async function cashBetween(db: DB, bid: string, from: number, to: number)
  * with no drawer ever opened, a first count expected every rupee the POS ever took).
  */
 async function lastClose(db: DB, bid: string) {
-  return (await one<{ t: number | null }>(db, `SELECT max(coalesce((SELECT max(closed_at) FROM drawers WHERE business_id = ?1), 0),
-    coalesce((SELECT max(closed_at) FROM shift_closes WHERE business_id = ?1), 0)) AS t`, bid))!.t ?? 0;
+  const r = (await one<{ t: number | null; h: number }>(db, `SELECT max(coalesce((SELECT max(closed_at) FROM drawers WHERE business_id = ?1), 0),
+    coalesce((SELECT max(closed_at) FROM shift_closes WHERE business_id = ?1), 0)) AS t, (SELECT shift_start_hour FROM businesses WHERE id = ?1) AS h`, bid))!;
+  // Never before the start of the current shift day (2 Dec 2026): a first drawer once expected all the cash since the POS began.
+  return Math.max(r.t ?? 0, shiftStartOf(now(), r.h));
 }
+
+/** When the shift day holding this moment began (its start hour, IST). */
+export const shiftStartOf = (t: number, hour: number) => Date.parse(shiftDayAt(t, hour) + 'T00:00:00Z') + hour * 3_600_000 - 19_800_000;
+
+/** The latest day that closed by itself, not counted, while this drawer was open (2 Dec 2026). */
+export const pendingClose = (db: DB, bid: string, from: number) => one<{ shift_day: string; closed_at: number }>(db,
+  'SELECT shift_day, closed_at FROM shift_closes WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at > ? ORDER BY closed_at DESC LIMIT 1', bid, from);
 
 /** Opens a drawer for this person, from the last close, starting with the float. Used when the first cash comes in. */
 export async function startDrawer(db: DB, bid: string, staffId: string, opening: number, from: 'float' | 'handover', at?: number) {
@@ -68,7 +77,15 @@ export async function cashGuard(c: Context<AppEnv>, cash: boolean) {
   const staff = c.get('staff');
   const open = await openDrawer(db, bid);
   if (open) {
-    if (open.held_by === staff.id || isManager(c)) return;
+    if (open.held_by === staff.id) return;
+    if (isManager(c)) {
+      // The holder signed out without handing over (2 Dec 2026): the manager is asked to take the drawer over, or to add
+      // this cash to the holder's drawer knowingly (the Cash book shows it as taken by the manager).
+      const present = await one(db, 'SELECT 1 FROM sessions WHERE staff_id = ? AND expires_at > ?', open.held_by, now());
+      if (!present && c.req.header('X-Drawer-Add') !== '1') throw new HTTPException(409, { message: `The cash drawer is with ${open.holder}, who is not signed in. Take it over first, or add this cash to ${open.holder}'s drawer.`,
+        cause: { code: 'drawer_absent', holder: open.holder, holderId: open.held_by } });
+      return;
+    }
     throw new HTTPException(409, { message: `The cash drawer is with ${open.holder}. ${open.holder} hands it over first, or you take it over.`,
       cause: { code: 'drawer_held', holder: open.holder, holderId: open.held_by } });
   }
@@ -104,7 +121,10 @@ export function countResult(data: Record<string, unknown>, countedPaise: number,
   return { diff, reason: diff === 0 ? null : reason };
 }
 
-/** Statements that close a drawer with its count, and mark days closed by themselves meanwhile as counted with it. */
+/** Only the latest day closed by itself while the drawer was open is counted with it (2 Dec 2026); older ones stay not counted. */
+const LATEST = 'SELECT max(closed_at) FROM shift_closes WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at > ?';
+
+/** Statements that close a drawer with its count, and mark the day closed by itself meanwhile as counted with it. */
 export function closeDrawerStmts(db: DB, bid: string, dr: DrawerRow, close: { kind: 'handover' | 'takeover' | 'count' | 'day_close'; t: number; counted: Record<string, number>;
   countedPaise: number; expected: number; diff: number; reason: string | null; by: string; byName: string; acceptedBy?: string | null; approvedBy?: string | null; shiftDay?: string | null }) {
   return [
@@ -117,11 +137,11 @@ export function closeDrawerStmts(db: DB, bid: string, dr: DrawerRow, close: { ki
       SELECT lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-8' || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))),
         ?, 'shift_closed', json_object('shiftDay', shift_day, 'closedAt', closed_at, 'closedBy', ?, 'auto', json('true'), 'drawerCounted', json('true'), 'countedPaise', ?,
         'expectedPaise', ?, 'differencePaise', ?, 'differenceReason', ?, 'countedWithDrawer', ?), ?
-      FROM shift_closes WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at > ?`,
-      bid, close.byName, close.countedPaise, close.expected, close.diff, close.reason, dr.id, close.t, bid, dr.opened_at),
+      FROM shift_closes WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at = (${LATEST})`,
+      bid, close.byName, close.countedPaise, close.expected, close.diff, close.reason, dr.id, close.t, bid, bid, dr.opened_at),
     stmt(db, `UPDATE shift_closes SET counted_at = ?, counted = ?, counted_paise = ?, expected_paise = ?, difference_paise = ?, difference_reason = ?, closed_by = ?,
-      opening_float_paise = ? WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at > ?`,
-      close.t, JSON.stringify(close.counted), close.countedPaise, close.expected, close.diff, close.reason, close.by, dr.opening_paise, bid, dr.opened_at),
+      opening_float_paise = ? WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at = (${LATEST})`,
+      close.t, JSON.stringify(close.counted), close.countedPaise, close.expected, close.diff, close.reason, close.by, dr.opening_paise, bid, bid, dr.opened_at),
   ];
 }
 
@@ -172,8 +192,15 @@ drawerRoutes.post(`${B}/drawer/handover`, requireAction('shift.close'), async (c
     audit(db, bid, me.id, 'drawer.handover', 'drawers', dr.id, null, { from: dr.holder, to: to.name, countedPaise, expected, diff }),
   ]);
   sendSoon(c, bid);
-  return c.json({ ok: true, from: dr.holder, to: to.name, countedPaise, expectedPaise: expected, differencePaise: diff,
-    message: `Drawer handed from ${dr.holder} to ${to.name}. ${diff === 0 ? 'It agrees.' : `It was ${diff < 0 ? 'short' : 'over'} by ${rs(Math.abs(diff))}.`}` });
+  // The next cashier typed their PIN to accept (owner, 2 Dec 2026): this counter is signed in as them at once, and the
+  // person handing over is signed out. Only on a counter device; elsewhere they sign in themselves.
+  let signedIn: string | null = null;
+  if (to.id !== me.id) {
+    const device = await currentDevice(c);
+    if (device && device.business_id === bid) { await endSession(c, db); await startSession(c, db, to.id, 'pin', device.id); signedIn = to.name; }
+  }
+  return c.json({ ok: true, from: dr.holder, to: to.name, signedIn, countedPaise, expectedPaise: expected, differencePaise: diff,
+    message: `Drawer handed from ${dr.holder} to ${to.name}.${signedIn ? ` ${to.name} is signed in on this counter.` : ''} ${diff === 0 ? 'It agrees.' : `It was ${diff < 0 ? 'short' : 'over'} by ${rs(Math.abs(diff))}.`}` });
 });
 
 // Take the drawer over when its holder has left: the signed-in cashier counts it and a manager confirms.
@@ -214,12 +241,17 @@ drawerRoutes.post(`${B}/drawer/count`, requireAction('shift.close'), async (c) =
   // Nobody held it (only managers took cash): the count starts a drawer from the last close, with the float.
   if (!dr) dr = await startDrawer(db, bid, me.id, (await one<{ f: number }>(db, 'SELECT float_paise AS f FROM businesses WHERE id = ?', bid))!.f, 'float');
   const { counted, countedPaise } = readCounted(data);
-  const t = now();
+  // A day closed by itself since the drawer opened (2 Dec 2026): is this the cash at that close, or the cash now?
+  const pending = await pendingClose(db, bid, dr.opened_at);
+  if (pending && data.which !== 'close' && data.which !== 'now') throw new HTTPException(409, { message: 'Is this the cash at the day close or the cash now?',
+    cause: { code: 'which_cash', shiftDay: pending.shift_day, closedAt: String(pending.closed_at) } });
+  // At the close: the count is checked against the cash up to then, and the next drawer starts there with it.
+  const t = pending && data.which === 'close' ? pending.closed_at : now();
   const cash = await cashBetween(db, bid, dr.opened_at, t);
   const expected = dr.opening_paise + cash.inPaise - cash.outPaise;
   const { diff, reason } = countResult(data, countedPaise, expected);
   await db.batch([
-    ...closeDrawerStmts(db, bid, dr, { kind: 'count', t, counted, countedPaise, expected, diff, reason, by: me.id, byName: me.name }),
+    ...closeDrawerStmts(db, bid, dr, { kind: 'count', t, counted, countedPaise, expected, diff, reason, by: me.id, byName: me.name, shiftDay: pending?.shift_day ?? null }),
     stmt(db, "INSERT INTO drawers (id, business_id, held_by, opened_at, opening_paise, opening_from) VALUES (?, ?, ?, ?, ?, 'handover')", newId(), bid, dr.held_by, t, countedPaise),
     audit(db, bid, me.id, 'drawer.count', 'drawers', dr.id, null, { countedPaise, expected, diff }),
   ]);
