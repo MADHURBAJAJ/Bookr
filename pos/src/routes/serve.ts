@@ -3,7 +3,7 @@
 // The Serve page, on a server's own phone: a server signs in with a 6-digit PIN (on any phone, no device set-up; approved
 // 28 Nov 2026), sees only the running KOTs, and marks items served with a photo. A server's sign-in is a separate cookie
 // and table from staff sign-in, so it can never reach a staff route; and every request here checks, on the server, that the
-// server is still active and their sign-in is from a shift not yet closed. Wrong PINs block only the connection they came
+// server is still active and their sign-in has not run out (30 days; 2 Dec 2026). Wrong PINs block only the connection they came
 // from: 10 in 5 minutes, or 30 from a connection servers have signed in from before (the hotel Wi-Fi); a manager can unlock.
 //
 // The manager's side, on the billing PC (Manager and Owner, checked per request): what is waiting and what was served today,
@@ -24,7 +24,6 @@ export const serveRoutes = new Hono<AppEnv>();
 const B = '/businesses/:businessId';
 export const SERVE_COOKIE = 'pos_serve';
 const MIN = 60_000;
-const SESSION_MS = 16 * 60 * MIN;
 const TRY_WINDOW_MS = 5 * MIN;   // 5 minutes (28 Nov 2026, owner's choice)
 export const WRONG_LIMIT = 10;
 export const WRONG_LIMIT_KNOWN = 30;
@@ -39,12 +38,14 @@ const photoKey = (bid: string, batch: string) => `pos/${bid}/served/${batch}.jpg
 /** What a person on a phone may use (28 Nov 2026): tick boxes the Owner sets in Settings › Staff and PINs › People on phones. */
 // Payment proof for desk staff, Booking advances for the booking team (30 Nov 2026). Reports: the owner's reports on the
 // phone, read only (1 Dec 2026).
-// Admin (1 Dec 2026): everything above, an Admin / Staff switch on the phone, and a sign-in that lasts 7 days and is not
-// ended by closing the day. The switch only changes what the phone shows; the server checks the ticks on every request.
+// Admin (1 Dec 2026): everything above, and an Admin / Staff switch on the phone. The switch only changes what the phone
+// shows; the server checks the ticks on every request.
 export const ACCESS = ['serve', 'bar_count', 'kitchen_count', 'approve_counts', 'payment_proof', 'booking_advances', 'reports', 'admin'] as const;
 export type Access = (typeof ACCESS)[number];
 export interface Server { id: string; name: string; businessId: string; businessName: string; shiftDay: string; access: Access[]; admin: boolean }
-const ADMIN_SESSION_MS = 7 * 24 * 60 * MIN;
+// Every sign-in lasts 30 days on the phone and is not ended by closing the day (owner, 2 Dec 2026: staff were asked
+// for their PIN every day). Switching the person off ends it at once; the server checks their ticks on every request.
+const SIGNIN_MS = 30 * 24 * 60 * MIN;
 const isAdmin = (v: string | null) => accessOf(v).includes('admin');
 const accessOf = (v: string | null): Access[] => { try { const a = JSON.parse(v ?? '[]'); return Array.isArray(a) ? ACCESS.filter((x) => a.includes(x)) : []; } catch { return []; } };
 
@@ -53,20 +54,18 @@ export async function currentServer(c: Context<AppEnv>, need?: Access): Promise<
   const token = getCookie(c, SERVE_COOKIE);
   if (!token) fail(401, 'Please sign in with your PIN.');
   const t = now();
-  const row = await one<{ id: string; name: string; business_id: string; b_name: string; shift_day: string; access: string; closed: number; ssh: number }>(c.env.DB, `
-    SELECT sv.id, sv.name, sv.business_id, b.name AS b_name, ss.shift_day, sv.access, b.shift_start_hour AS ssh,
-      EXISTS (SELECT 1 FROM shift_closes x WHERE x.business_id = b.id AND x.shift_day >= ss.shift_day) AS closed
+  const row = await one<{ id: string; name: string; business_id: string; b_name: string; shift_day: string; access: string; ssh: number }>(c.env.DB, `
+    SELECT sv.id, sv.name, sv.business_id, b.name AS b_name, ss.shift_day, sv.access, b.shift_start_hour AS ssh
     FROM serve_sessions ss JOIN servers sv ON sv.id = ss.server_id JOIN businesses b ON b.id = sv.business_id
     WHERE ss.id = ? AND ss.expires_at > ? AND sv.active = 1 AND b.status = 'active'`, await sha256(token), t);
-  // Closing the day ends a staff sign-in; an admin's lasts its 7 days.
   const admin = !!row && isAdmin(row.access);
-  if (!row || (row.closed && !admin)) {
+  if (!row) {
     deleteCookie(c, SERVE_COOKIE, { path: '/', secure: true });
     fail(401, 'Please sign in with your PIN.');
   }
   const access = admin ? [...ACCESS] : accessOf(row.access);
   if (need && !access.includes(need)) fail(403, need === 'serve' ? 'You are not set up for the Serve app. Ask the owner.' : 'You are not set up for this. Ask the owner.');
-  return { id: row.id, name: row.name, businessId: row.business_id, businessName: row.b_name, shiftDay: admin ? shiftDayAt(t, row.ssh) : row.shift_day, access, admin };
+  return { id: row.id, name: row.name, businessId: row.business_id, businessName: row.b_name, shiftDay: shiftDayAt(t, row.ssh), access, admin };
 }
 
 /** Wrong PINs from this connection in the last 5 minutes, and how many it may have. */
@@ -106,7 +105,7 @@ serveRoutes.post('/serve/signin', async (c) => {
     fail(401, tr.wrong + 1 >= tr.limit ? 'Wrong mobile number or PIN. Too many wrong tries: wait 5 minutes and try again.' : 'Wrong mobile number or PIN.');
   }
   const token = randomToken();
-  const life = isAdmin(sv.access) ? ADMIN_SESSION_MS : SESSION_MS;
+  const life = SIGNIN_MS;
   await c.env.DB.batch([
     stmt(c.env.DB, 'INSERT INTO serve_sessions (id, server_id, business_id, shift_day, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)', await sha256(token), sv.id, bid, day, t, t + life),
     stmt(c.env.DB, 'INSERT INTO serve_signins (business_id, conn, ok, server_id, shift_day, at) VALUES (?, ?, 1, ?, ?, ?)', bid, conn, sv.id, day, t),

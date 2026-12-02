@@ -13,7 +13,7 @@ async function phone(businessId: string, mobile: string, pin: string) {
 }
 
 describe('Admin in the Staff app', () => {
-  it('gives every job, lasts 7 days and past day close; a staff sign-in still ends at day close', async () => {
+  it('gives every job; every sign-in lasts 30 days and past day close (2 Dec 2026)', async () => {
     const { B, owner, ok, businessId } = await setupBusiness();
     const adminId = (await ok(owner.post(`${B}/servers`, { name: 'Sample Admin', phone: '9800044401', pin: '582913', access: ['admin'] }))).id;
     await ok(owner.post(`${B}/servers`, { name: 'Sample Waiter', phone: '9800044402', pin: '693024', access: ['serve'] }));
@@ -29,13 +29,13 @@ describe('Admin in the Staff app', () => {
     expect((await w.get('/serve/reports/rooms')).status).toBe(403);
 
     const [s] = await q('SELECT expires_at - created_at AS life FROM serve_sessions WHERE server_id = ?', adminId);
-    expect(s.life).toBe(7 * 24 * 3600_000);
+    expect(s.life).toBe(30 * 24 * 3600_000);
 
-    // Close today: the waiter is signed out, the admin is not.
+    // Close today: nobody is signed out (owner, 2 Dec 2026: staff are not asked for their PIN every day).
     const day = (await ok(a.get('/serve/reports/rooms'))).today;
     await q(`INSERT INTO shift_closes (id, business_id, shift_day, opening_float_paise, counted, counted_paise, expected_paise, difference_paise, totals, closed_at)
       VALUES (?, ?, ?, 0, '{}', 0, 0, 0, '{}', ?)`, crypto.randomUUID(), businessId, day, Date.now());
-    expect((await w.get('/serve/me')).status).toBe(401);
+    expect((await w.get('/serve/me')).status).toBe(200);
     expect((await a.get('/serve/me')).status).toBe(200);
 
     // Admin taken away: the phone is signed out at once.

@@ -210,7 +210,7 @@ describe('serving time', () => {
     expect((await ok(owner.get(`${B}/reports/daily-check?day=${day}`))).serving).toMatchObject({ managerMarks: 2, undoneByServer: 1, serverUndos: [{ name: 'Ravi (counter)', n: 1 }] });
   });
 
-  it('keeps servers to the Serve page: PIN rules, wrong-PIN blocks per connection, removal and day close', async () => {
+  it('keeps servers to the Serve page: PIN rules, wrong-PIN blocks per connection, removal; day close keeps them signed in', async () => {
     const s = await business();
     const { B, owner, counter, ok, businessId } = s;
     // A mobile number (one per active server) and 6 digits, not too easy. Only the Owner adds servers.
@@ -262,13 +262,13 @@ describe('serving time', () => {
     const list = (await ok(owner.get(`${B}/servers`))).servers;
     expect(list.find((x: any) => x.name === 'Anil')).toMatchObject({ active: false, phone: '9800011101' });
 
-    // Day close ends server sign-ins.
+    // Day close no longer ends a sign-in (owner, 2 Dec 2026): it lasts 30 days on the phone.
     await ok(owner.post(`${B}/servers`, { name: 'Sunita', phone: '9800011102', pin: '551177' }));
     const sun = (await phone(businessId, '551177')).p;
     expect((await sun.get('/serve/kots')).status).toBe(200);
     await q(`INSERT INTO shift_closes (id, business_id, shift_day, opening_float_paise, counted, counted_paise, expected_paise, difference_paise, totals, closed_at)
       VALUES (?, ?, ?, 0, '{}', 0, 0, 0, '{}', ?)`, crypto.randomUUID(), businessId, day, Date.now());
-    expect((await sun.get('/serve/kots')).status).toBe(401);
+    expect((await sun.get('/serve/kots')).status).toBe(200);
   });
 
   it('reads and writes the serve time in the menu sheet', async () => {
