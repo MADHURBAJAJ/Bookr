@@ -596,6 +596,20 @@ async function send(x) {
 }
 
 /** Tries a step that needs a look once more (after the manager fixed what it said), and the steps waiting for it. */
+/** The steps of one order (or one step with no order) that the server did not take, as one group to set aside. */
+export function stuckGroup(key) {
+  const steps = live().filter((x) => (x.orderId ?? x.id) === key);
+  return { key, steps, place: steps.find((x) => x.place)?.place ?? null, madeAt: steps[0]?.at ?? null,
+    amountPaise: steps.reduce((m, x) => Math.max(m, Math.abs(x.amountPaise ?? 0)), 0) || null, error: steps.find((x) => x.error && x.status === 'look')?.error ?? null };
+}
+/** Set aside (2 Dec 2026): after the server has recorded it, the group leaves this PC. */
+export function setAside(key) {
+  s.steps = s.steps.filter((x) => x.status === 'sent' || (x.orderId ?? x.id) !== key);
+  delete s.orders?.[key];
+  for (const [id, b] of Object.entries(s.bills ?? {})) if (b?.orderId === key) delete s.bills[id];
+  changed();
+}
+
 export async function retry() {
   for (const x of s?.steps ?? []) if (x.status === 'look' || x.status === 'blocked') x.status = 'wait';
   save();

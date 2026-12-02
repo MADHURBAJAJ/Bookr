@@ -8,9 +8,9 @@ import { all, one, stmt } from '../../../src/db';
 import { body, fail, isUuid } from '../../../src/http';
 import { istDay } from '../../../src/time';
 import { app } from '../app';
-import { currentDevice, requireAction, requireStaff } from '../auth';
+import { approval, currentDevice, requireAction, requireStaff } from '../auth';
 import { markedDb, offlineBillPattern, realTime, runOffline, type OfflineStep } from '../offline';
-import { bizOf, clock } from '../util';
+import { audit, bizOf, clock } from '../util';
 import type { AppEnv } from '../types';
 
 export const offlineRoutes = new Hono<AppEnv>();
@@ -93,6 +93,26 @@ const ALLOWED: [string, RegExp][] = [
   ['POST', /^\/debtors\/[0-9a-f-]{36}\/receipts$/],
 ];
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+
+// Set aside (owner, 2 Dec 2026): steps made offline that the server will never take (the guest checked out before the PC
+// was back online, say) are cleared from the PC by a manager, with a reason. What was set aside is kept in the log and
+// shown in the Daily check, so nothing made offline disappears without a trace.
+offlineRoutes.post(`${B}/offline/set-aside`, requireAction('pos.view'), async (c) => {
+  const bid = c.get('businessId');
+  const data = await body(c);
+  const str = (k: string, max: number) => (typeof data[k] === 'string' ? (data[k] as string).trim().slice(0, max) : '');
+  const reason = str('reason', 200);
+  if (!reason) fail(400, 'Say why it is set aside (for example, not delivered, guest checked out).');
+  const place = str('place', 60) || null;
+  const amountPaise = Number.isInteger(data.amountPaise) && (data.amountPaise as number) >= 0 ? (data.amountPaise as number) : null;
+  const madeAt = Number.isInteger(data.madeAt) ? (data.madeAt as number) : null;
+  const steps = Array.isArray(data.steps) ? (data.steps as unknown[]).filter((x): x is string => typeof x === 'string').slice(0, 60).map((x) => x.slice(0, 120)) : [];
+  const errorText = str('error', 200) || null;
+  const approver = await approval(c, data, `Setting aside ${place ?? 'steps'} made offline`);
+  await audit(c.env.DB, bid, approver.id, 'offline.set_aside', 'devices', (await currentDevice(c))?.id ?? 'none', null,
+    { place, amountPaise, madeAt, steps, reason, error: errorText, askedBy: c.get('staff').name }).run();
+  return c.json({ ok: true, by: approver.name });
+});
 
 offlineRoutes.post(`${B}/offline/replay`, requireAction('pos.view'), async (c) => {
   const bid = c.get('businessId');

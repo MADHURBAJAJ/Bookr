@@ -6498,6 +6498,8 @@ async function exceptionsScreen(day = me.business.shiftDay) {
     ${(d.managerApprovals ?? []).length ? html`<div class="msg" style="display:block;margin-bottom:12px"><b>Approved by managers: ${d.managerApprovals.length}</b>
       <div class="small">Every step a manager approved with their PIN, for themselves or for the person who asked.</div>
       ${d.managerApprovals.map((x) => html`<div>${time(x.at)} · ${x.by ?? '?'} · ${x.what}${x.paise ? ` · ${rs(x.paise)}` : ''}${x.askedBy ? ` · asked by ${x.askedBy}` : ''}</div>`)}</div>` : ''}
+    ${(d.setAside ?? []).length ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><b>Made offline and set aside: ${d.setAside.length}</b>
+      ${d.setAside.map((x) => html`<div>${time(x.at)} · ${x.place ?? ''}${x.amountPaise ? ` · ${rs(x.amountPaise)}` : ''}${x.madeAt ? ` · made ${dateTime(x.madeAt)}` : ''} · by ${x.by ?? '?'} · "${x.reason}"${x.steps.length ? html`<div class="small quiet">${x.steps.join(' · ')}</div>` : ''}</div>`)}</div>` : ''}
     ${(d.djuboCovered ?? []).length ? html`<div class="msg" style="display:block;margin-bottom:12px"><b>Taken in Djubo, covered by POS receipts: ${d.djuboCovered.length}</b>
       ${d.djuboCovered.map((x) => html`<div>${x.guestName ?? ''} · Djubo ${x.extRef} ${rs(x.deskPaidPaise)}${x.enteredBy ? ` by ${x.enteredBy}` : ''} · covered by ${x.coveredBy.join(', ')}</div>`)}
       <div class="small quiet">Anything still owed shows on the guest's bill and must be paid before check-out.</div></div>` : ''}
@@ -9920,7 +9922,8 @@ function offlineScreen() {
     const sent = steps.filter((x) => x.status === 'sent');
     const row = (x) => html`<tr><td>${time(x.at)}</td><td>${x.what}${x.note ? html`<div class="small quiet">${x.note}</div>` : ''}${x.error ? html`<div class="small" style="color:var(--warn)">${x.error}</div>` : ''}</td>
       <td>${x.place ?? ''}</td><td class="num">${x.amountPaise ? rs(Math.abs(x.amountPaise)) : ''}</td><td>${x.staff ?? ''}</td>
-      <td><span class="stp ${STEP_STATE[x.status][0]}">${offline.isSyncing() && x.status === 'wait' ? 'Sending' : STEP_STATE[x.status][1]}</span></td></tr>`;
+      <td><span class="stp ${STEP_STATE[x.status][0]}">${offline.isSyncing() && x.status === 'wait' ? 'Sending' : STEP_STATE[x.status][1]}</span>
+        ${x.status === 'look' && !offline.isSyncing() ? html`<button class="btn sm ghost" type="button" data-act="offAside" data-k="${x.orderId ?? x.id}">Set aside</button>` : ''}</td></tr>`;
     const table = (list) => html`<div class="scroll"><table class="t"><thead><tr><th>Time</th><th>What</th><th>Where</th><th class="num">Amount</th><th>By</th><th>Status</th></tr></thead><tbody>${list.map(row)}</tbody></table></div>`;
     paint(shell('#/offline', html`${pageHead(waiting.length ? 'Not sent yet · this PC' : 'Everything is sent', offline.isOnline()
       ? (waiting.length ? 'These go up by themselves. Bills keep the numbers they printed with.' : 'Nothing made on this PC is waiting.')
@@ -9934,5 +9937,17 @@ function offlineScreen() {
   rerender();
 }
 actions.offSend = async () => { await offline.retry(); rerender(); };
+// Set aside (2 Dec 2026): steps the server will never take (the guest checked out first, say). A manager approves with a
+// reason; the server records what it was, the Daily check shows it, then it leaves this PC.
+actions.offAside = async (d) => {
+  const g = offline.stuckGroup(d.k);
+  if (!g.steps.length) return;
+  const reason = prompt(`Set aside ${g.place ?? 'these steps'}${g.amountPaise ? ` (${rs(g.amountPaise)})` : ''}: ${plural(g.steps.length, 'step')} made offline will leave this PC.\n\nWhy? (for example: Not delivered, guest checked out)`);
+  if (!reason || !reason.trim()) return;
+  const r = await api('POST', `${B()}/offline/set-aside`, { reason, place: g.place, amountPaise: g.amountPaise, madeAt: g.madeAt, error: g.error,
+    steps: g.steps.map((x) => `${time(x.at)} ${x.what}${x.amountPaise ? ` ${rs(Math.abs(x.amountPaise))}` : ''}`) });
+  offline.setAside(d.k);
+  flash = { kind: 'ok', text: `${g.place ?? 'Steps'} set aside by ${r.by}. It shows in the Daily check.` }; route();
+};
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { /* the counter works online without it */ });

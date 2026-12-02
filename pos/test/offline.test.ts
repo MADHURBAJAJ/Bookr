@@ -142,6 +142,18 @@ describe('offline mode', () => {
     expect((await q('SELECT kind, place, stay_id FROM orders WHERE id = ?', made.serverId))[0]).toEqual({ kind: 'room', place: 'Room 101', stay_id: stay.id });
   });
 
+  it('sets aside steps the server will never take: a manager approves with a reason, and the Daily check lists it (2 Dec 2026)', async () => {
+    const s = await ready();
+    const { B, counter, owner, ok, mgr } = s;
+    const x = { place: 'Room 101', amountPaise: 18600, madeAt: earlier(30), steps: ['2:30 pm New order', '2:31 pm KOT ₹169', '5:36 pm Bill ₹186'], error: 'That room has no open stay.' };
+    expect((await counter.post(`${B}/offline/set-aside`, x)).status).toBe(400);   // no reason
+    expect((await counter.post(`${B}/offline/set-aside`, { ...x, reason: 'Not delivered, guest checked out' })).json.code).toBe('approval');
+    expect(await ok(counter.post(`${B}/offline/set-aside`, { ...x, reason: 'Not delivered, guest checked out', ...mgr }))).toMatchObject({ ok: true });
+    const day = (await ok(counter.get('/me'))).business.shiftDay;
+    const d = await ok(owner.get(`${B}/reports/daily-check?day=${day}`));
+    expect(d.setAside).toEqual([expect.objectContaining({ place: 'Room 101', amountPaise: 18600, reason: 'Not delivered, guest checked out', steps: x.steps })]);
+  });
+
   it('a room payment taken offline keeps its receipt number', async () => {
     const s = await ready();
     const { B, owner, counter, ok } = s;

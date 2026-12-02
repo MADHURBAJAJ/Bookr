@@ -137,6 +137,17 @@ export async function insightsData(db: DB, b: Business, bid: string, from: strin
 reportRoutes.get(`${B}/reports/daily-check`, requireAction('reports.view'), async (c) =>
   c.json(await dailyCheckData(c.env.DB, bizOf(c), c.get('businessId'), date({ d: c.req.query('day') ?? '' }, 'd', 'Shift'))));
 
+/** Steps made offline and set aside on one shift day (2 Dec 2026). */
+async function setAsideOn(db: DB, b: Business, bid: string, day: string) {
+  const rows = await all<{ created_at: number; after: string; name: string | null }>(db, `SELECT a.created_at, a.after, s.name FROM audit_log a LEFT JOIN staff s ON s.id = a.staff_id
+    WHERE a.business_id = ? AND a.action = 'offline.set_aside' AND a.created_at BETWEEN ? AND ? ORDER BY a.created_at`, bid, Date.parse(day) - 86_400_000, Date.parse(day) + 2 * 86_400_000);
+  return rows.filter((r) => shiftDayAt(r.created_at, b.shift_start_hour) === day).map((r) => {
+    let x: { place?: string | null; amountPaise?: number | null; madeAt?: number | null; steps?: string[]; reason?: string; askedBy?: string } = {};
+    try { x = JSON.parse(r.after); } catch { /* keep */ }
+    return { at: r.created_at, by: r.name, place: x.place ?? null, amountPaise: x.amountPaise ?? null, madeAt: x.madeAt ?? null, steps: x.steps ?? [], reason: x.reason ?? '', askedBy: x.askedBy ?? null };
+  });
+}
+
 /** Approvals of one shift day from the audit log: who approved, what, the amount, and who asked (1 Dec 2026). */
 async function approvalsOn(db: DB, b: Business, bid: string, day: string, action: string) {
   const rows = await all<{ created_at: number; after: string; name: string | null }>(db, `SELECT a.created_at, a.after, s.name FROM audit_log a LEFT JOIN staff s ON s.id = a.staff_id
@@ -226,6 +237,8 @@ export async function dailyCheckData(db: DB, b: Business, bid: string, day: stri
     selfApprovals: await approvalsOn(db, b, bid, day, 'approval.self'),
     // Every step a manager approved (owner, 1 Dec 2026): with their own PIN, or for a cashier who asked.
     managerApprovals: await approvalsOn(db, b, bid, day, 'approval.manager'),
+    // Steps made offline that a manager set aside (2 Dec 2026): what, where, how much and why.
+    setAside: await setAsideOn(db, b, bid, day),
     djuboCovered: (await deskAll(db, bid)).filter((r) => r.coveredBy.length && r.deskPaidAt && shiftDayAt(r.deskPaidAt, b.shift_start_hour) === day)
       .map((r) => ({ extRef: r.extRef, guestName: r.guestName, enteredBy: r.enteredBy, deskPaidPaise: r.deskPaidPaise, coveredBy: r.coveredBy })),
     sales: { bills: sales!.bills ?? 0, netPaise: sales!.net, totalPaise: sales!.total, voids: sales!.voids ?? 0, ncBills: sales!.nc ?? 0, ncMenuPaise: sales!.ncMenu }, byMode,
