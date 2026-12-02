@@ -126,6 +126,18 @@ function applyTheme() {
 }
 applyTheme();
 setInterval(applyTheme, 60_000);
+// The shift date moves on at the shift's hour (owner, 2 Dec 2026: the PC kept showing "30 Nov" until someone reloaded). Once a
+// minute: past the hour, ask the server again; if its day moved, the screen is drawn again (or loaded again when nobody is typing).
+const localShiftDay = (h) => new Date(Date.now() + 19_800_000 - h * 3_600_000).toISOString().slice(0, 10);
+setInterval(async () => {
+  if (!me?.business || document.hidden) return;
+  if (localShiftDay(me.business.shift_start_hour) <= me.business.shiftDay) return;
+  const before = me.business.shiftDay;
+  try { me = await api('GET', '/me'); } catch { return; }
+  if (me?.business?.shiftDay === before) return;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? '');
+  if (typing) { if (typeof rerender === 'function') rerender(); } else route();
+}, 60_000);
 const THEME_ICON = {
   day: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`,
   night: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>`,
@@ -229,6 +241,11 @@ const approvalBox = () => {
 };
 
 async function route() {
+  // An order opened and left with nothing on it is dropped (owner, 2 Dec 2026), unless an advance sits on it. The server
+  // drops it only if it is still empty, so items added meanwhile on another device are never lost.
+  const left = ui.order;
+  if (left && left.status === 'open' && !left.lines.some((l) => l.qty > 0) && !(ui.oadv ?? []).length && !location.hash.includes(left.id))
+    await api('POST', `${B()}/orders/${left.id}/cancel`, { onlyIfEmpty: true }).catch(() => null);
   ui = {};
   document.title = 'Bookr POS';
   stopStation();
@@ -571,10 +588,12 @@ actions.switchRestaurant = async (_d, el) => {
 function orderState(o) {
   if (o.status === 'billed') return 'billed';
   if (o.status === 'tab') return 'tab';
+  // Opened and nothing added (owner, 2 Dec 2026): Empty, not "With kitchen", and left out of the counts.
+  if (!o.lines.some((l) => l.qty > 0)) return 'empty';
   return o.lines.some((l) => l.qty > l.sentQty) ? 'new' : 'open';
 }
-const STATE_TEXT = { billed: 'Bill printed · to pay', tab: 'Tab', new: 'Not sent to kitchen', open: 'With kitchen' };
-const STATE_SHORT = { billed: 'To pay', tab: 'Tab', new: 'Not sent', open: 'With kitchen' };
+const STATE_TEXT = { billed: 'Bill printed · to pay', tab: 'Tab', new: 'Not sent to kitchen', open: 'With kitchen', empty: 'Empty' };
+const STATE_SHORT = { billed: 'To pay', tab: 'Tab', new: 'Not sent', open: 'With kitchen', empty: 'Empty' };
 const orderHref = (o) => (o.status === 'billed' ? `#/settle/${o.bill.id}` : `#/order/${o.id}`);
 const KIND_TEXT = { table: 'Table', room: 'Room service', takeaway: 'Takeaway' };
 
@@ -783,7 +802,7 @@ async function tablesScreen() {
   rerender = () => {
     const showGrid = can('orders.edit') && ui.tables.length > 0;
     // Orders that need the cashier first: bills waiting for money, then dishes not yet sent, then the rest.
-    const rank = { billed: 0, new: 1, open: 2, tab: 3 };
+    const rank = { billed: 0, new: 1, open: 2, tab: 3, empty: 4 };
     const rest = ui.orders.filter((o) => !(showGrid && o.kind === 'table')).sort((a, b) => rank[orderState(a)] - rank[orderState(b)] || a.openedAt - b.openedAt);
     const n = (s) => ui.orders.filter((o) => orderState(o) === s).length;
     const onFloor = ui.orders.filter((o) => o.status !== 'billed').reduce((t, o) => t + o.itemsPaise, 0);
@@ -813,7 +832,7 @@ async function tablesScreen() {
       <div class="row between" style="margin-bottom:14px;align-items:center">
         <div class="counts" style="margin:0">
           <span class="badge billed">${n('billed')} to pay</span><span class="badge new">${n('new')} not sent</span>
-          <span class="badge open">${n('open')} with kitchen</span><span class="badge tab">${plural(n('tab'), 'tab')}</span>
+          <span class="badge open">${n('open')} with kitchen</span><span class="badge tab">${plural(n('tab'), 'tab')}</span>${n('empty') ? html`<span class="badge empty">${n('empty')} empty</span>` : ''}
           <span class="small quiet" style="align-self:center">Running total ${rs(onFloor)}</span></div>
         ${can('bills.print') ? html`<form class="findbill" role="search"><label class="vh" for="findNo">Search</label><input class="in" id="findNo" data-model="findNo" placeholder="Search: bill no., guest name, phone, table or room" value="${ui.findNo ?? ''}" inputmode="search" autocomplete="off">
           <button class="btn" type="submit" data-act="findBill" data-submit>Search</button></form>` : ''}

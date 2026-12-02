@@ -571,13 +571,15 @@ orderRoutes.post(`${B}/orders/:id/cancel`, requireAction('orders.edit'), async (
   const db = c.env.DB;
   const o = await order(c, bid, c.req.param('id'), true);
   const ls = await lines(db, o.id);
+  const data = await body(c);
+  // Dropped by itself on leaving an empty order (2 Dec 2026): only if it is still empty.
+  if (data.onlyIfEmpty === true && ls.some((l) => l.qty > 0)) fail(409, 'The order has items now.');
   const sent = ls.filter((l) => l.sent_qty > 0 && l.kot !== 0);
   if (!sent.length) {
     await stmt(db, "UPDATE orders SET status = 'cancelled' WHERE id = ?", o.id).run();
     return c.json({ ok: true, kots: [] });
   }
   if (o.kind === 'table' && !isManager(c) && isNcPlace(tableLayout(bizOf(c)), o.place)) fail(403, 'NC tables are for managers and owners.');
-  const data = await body(c);
   const reason = await reasonLabel(db, bid, 'kot_cancel', data.reasonId, 'A reason for cancelling an order already sent to the kitchen');
   const approver = await approval(c, data, 'Cancelling an order already sent to the kitchen', { key: 'kot_order' });
   const { shiftDay } = clock(bizOf(c));

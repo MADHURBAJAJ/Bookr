@@ -210,6 +210,8 @@ table.t tbody tr:hover td { background: var(--soft); }
 .olist { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
 .ocard { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); border-left-width: 6px; background: var(--panel); color: var(--ink); text-decoration: none; min-height: 96px; }
 .ocard:hover { border-color: var(--ink); }
+/* An order opened with nothing on it (2 Dec 2026). */
+.ocard.empty { border-left-color: var(--line); border-style: dashed; } .tcell.empty { border-style: dashed; } .badge.empty { color: var(--quiet); }
 .ocard.new { border-left-color: var(--warn-line); } .ocard.open { border-left-color: var(--pri); } .ocard.billed { border-left-color: var(--go); } .ocard.tab { border-left-color: var(--tab); }
 .ocard .top-l { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .ocard .pl { font-size: 18px; font-weight: 800; }
