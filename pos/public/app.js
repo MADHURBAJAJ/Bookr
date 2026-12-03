@@ -8594,6 +8594,9 @@ function paintProof() {
 }
 /** A bill or receipt number to tap: it opens the bill (owner, 3 Dec 2026). */
 const pfNo = (no, label = no) => (no ? html`<button type="button" class="pf-link pf-no" data-act="pfBill" data-no="${no}">${label}</button>` : '');
+/** The tables or rooms and guests of a screenshot's bills (owner, 3 Dec 2026: guest names in Needs you and Done too). */
+const pfWho = (u) => { const its = u.items ?? []; const places = [...new Set(its.map((x) => x.place ?? x.label).filter(Boolean))]; const guests = [...new Set(its.map((x) => x.guest).filter((g) => g && !places.includes(g)))];
+  return [places.join(', '), guests.join(', ')].filter(Boolean).join(' · '); };
 /** A list item's place (table or room) and guest, as Bookr sends them. */
 const pfPlace = (it) => it.place ?? it.label ?? '';
 const pfGuest = (it) => (it.guest && it.guest !== pfPlace(it) ? it.guest : '');
@@ -8682,9 +8685,9 @@ function proofDesk(sv, d) {
   const q2 = sv.q.trim();
   const needs = pfFilter(d.needs ?? [], q2); const done = pfFilter(d.done ?? [], q2);
   const none = (empty) => html`<div class="pf-quiet">${q2.length >= 2 ? 'Nothing found.' : empty}</div>`;
-  if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}${pfShotText(u) ? html`<br><span class="m">${pfShotText(u)}</span>` : ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}<br><span class="m">${u.note ?? ''}</span>${pfThreads() && u.threadCount ? html`<br><span class="m">Thread (${u.threadCount})</span>` : ''}${pfThreadTag(u)}</span></button>`)
+  if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${pfWho(u)}${pfShotText(u) ? html`<br><span class="m">${pfShotText(u)}</span>` : ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}<br><span class="m">${u.note ?? ''}</span>${pfThreads() && u.threadCount ? html`<br><span class="m">Thread (${u.threadCount})</span>` : ''}${pfThreadTag(u)}</span></button>`)
     : none('Nothing needs you.');
-  else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x, i) => html`${i ? ' + ' : ''}${pfNo(x.no)}`)}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfShotText(u) ? ` · ${pfShotText(u)}` : ''}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
+  else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x, i) => html`${i ? ' + ' : ''}${pfNo(x.no)}`)}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}${pfWho(u) ? ` · ${pfWho(u)}` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfShotText(u) ? ` · ${pfShotText(u)}` : ''}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
       ${pfNoteLine(u)}
       ${u.id ? html`<br>${Array.isArray(u.shots) && u.shots.length > 1 ? u.shots.map((x, i) => html`${i ? ' · ' : ''}<button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}" data-n="${i + 1}">See ${u.mode === 'card' ? 'slip' : 'screenshot'} ${i + 1}</button>`)
         : html`<button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}">${u.mode === 'card' ? 'See the slip' : 'See the screenshot'}</button>`}
@@ -8701,7 +8704,7 @@ function proofDesk(sv, d) {
           ${tick.map(row)}
           ${grey.map((it) => html`<div class="pf-it grey"><span style="width:18px"></span><span class="grow">${it.no} · on ${it.mode ?? it.kind}${it.shiftDay && it.shiftDay !== d.shiftDay ? ` · ${pfDay(it.shiftDay)} shift` : ''}<br><span class="m">paid through a receipt, not ticked here</span></span><span class="amt">${rs(it.amountPaise)}</span></div>`)}
           ${tick.length ? '' : html`<div class="m" style="padding:0 4px">Nothing to tick now. Money for these bills comes in on a receipt in the POS; it then shows here.</div>`}`; });
-    list = html`      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
+    list = html`      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${pfWho(u) ? ` · ${pfWho(u)}` : ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
       <div class="pf-list">${body}</div>`;
   }
   const places = [...new Set(sel.map(pfPlace))];
