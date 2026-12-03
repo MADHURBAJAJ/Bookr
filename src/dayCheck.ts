@@ -68,13 +68,18 @@ export async function dayCheck(db: DB, bid: string, day: string): Promise<DayChe
   const uploads = await all<Upload>(db, `SELECT u.id, u.mode, u.amount_paise, u.first_paise, u.utr, u.doc_at, u.created_at, u.read_status, u.status,
       (SELECT count(*) FROM proof_shots s WHERE s.upload_id = u.id) AS shots
     FROM proof_uploads u WHERE u.business_id = ? AND u.shift_day BETWEEN ? AND ? AND u.status <> 'removed'`, bid, addDays(day, -1), addDays(day, 2));
+  // Joined, not an id list: a busy day has more screenshots than D1 takes bound values (100).
   const links = uploads.length ? await all<{ upload_id: string; target_key: string }>(db,
-    `SELECT upload_id, target_key FROM proof_links WHERE business_id = ? AND upload_id IN (${placeholders(uploads)})`, bid, ...uploads.map((u) => u.id)) : [];
+    `SELECT k.upload_id, k.target_key FROM proof_links k JOIN proof_uploads u ON u.id = k.upload_id
+     WHERE k.business_id = ? AND u.business_id = ? AND u.shift_day BETWEEN ? AND ? AND u.status <> 'removed'`, bid, bid, addDays(day, -1), addDays(day, 2)) : [];
   const keysOf = new Map<string, string[]>();
   for (const k of links) keysOf.set(k.upload_id, [...(keysOf.get(k.upload_id) ?? []), k.target_key]);
   const mine = uploads.filter((u) => u.mode !== 'card' && (keysOf.get(u.id) ?? []).some((k) => keyName.has(k)));
-  const shots = mine.some((u) => u.shots) ? await all<Shot>(db, `SELECT upload_id, n, amount_paise, utr, doc_at, created_at, read_status FROM proof_shots
-    WHERE business_id = ? AND upload_id IN (${placeholders(mine)}) ORDER BY n`, bid, ...mine.map((u) => u.id)) : [];
+  const mineIds = new Set(mine.map((u) => u.id));
+  const shots = mine.some((u) => u.shots) ? (await all<Shot>(db, `SELECT s.upload_id, s.n, s.amount_paise, s.utr, s.doc_at, s.created_at, s.read_status
+    FROM proof_shots s JOIN proof_uploads u ON u.id = s.upload_id
+    WHERE s.business_id = ? AND u.business_id = ? AND u.shift_day BETWEEN ? AND ? AND u.status <> 'removed' ORDER BY s.n`, bid, bid, addDays(day, -1), addDays(day, 2)))
+    .filter((x) => mineIds.has(x.upload_id)) : [];
 
   // One payment per screenshot.
   type Pay = { uploadId: string; what: string[]; paise: number | null; utr: string | null; at: number; timed: boolean; reading: boolean; n: number };
