@@ -51,6 +51,9 @@ export const PERMISSIONS = {
   // Payment proof (30 Nov 2026): staff add screenshots in the XOXO Staff app (through the POS key); the Owner and
   // Accountant see the same in Bookr, add one themselves, and close what staff explained.
   'proof.review': BOOKS,
+  // Full accounts (3 Dec 2026): the double-entry books (Day book, Ledgers, Opening, Sales sections) are for the Owner and Accountant.
+  'ledger.view': BOOKS,
+  'ledger.post': BOOKS,
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Action = keyof typeof PERMISSIONS;

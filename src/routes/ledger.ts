@@ -1,0 +1,86 @@
+import { Hono } from 'hono';
+import { requireRole } from '../auth';
+import type { AppEnv } from '../types';
+import { all, newId, now, one, stmt } from '../db';
+import { body, fail, text } from '../http';
+import { addDays, istDay } from '../time';
+import { GROUPS, LEDGER_START, books, dayBook, ledgerEntries, ledgerList, mapSection, openingSaved, openingSuggest, saveOpening, sections, type Group } from '../ledger';
+
+/** Full accounts (3 Dec 2026): Day book, Ledgers, Opening and Sales sections. Owner and Accountant only, per business. */
+export const ledgerRoutes = new Hono<AppEnv>();
+const isDay = (d: string | undefined): d is string => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d + 'T00:00:00Z'));
+const P = '/businesses/:businessId/ledger';
+
+ledgerRoutes.get(`${P}/day/:day`, requireRole('ledger.view'), async (c) => {
+  const day = c.req.param('day');
+  if (!isDay(day)) fail(400, 'A day is YYYY-MM-DD.');
+  return c.json(await dayBook(c.env.DB, c.get('businessId'), day));
+});
+
+ledgerRoutes.get(`${P}/ledgers`, requireRole('ledger.view'), async (c) => {
+  const upTo = c.req.query('upTo');
+  const day = isDay(upTo) ? upTo : istDay(Date.now());
+  return c.json({ upTo: day, start: LEDGER_START, groups: GROUPS, ledgers: await ledgerList(c.env.DB, c.get('businessId'), day) });
+});
+
+ledgerRoutes.get(`${P}/ledgers/:id`, requireRole('ledger.view'), async (c) => {
+  const q = c.req.query();
+  const to = isDay(q.to) ? q.to : istDay(Date.now());
+  const from = isDay(q.from) ? q.from : addDays(LEDGER_START, -1);
+  const r = await ledgerEntries(c.env.DB, c.get('businessId'), c.req.param('id'), from, to);
+  if (!r) fail(404, 'No such ledger.');
+  return c.json(r);
+});
+
+ledgerRoutes.post(`${P}/ledgers`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const name = text(data, 'name', 'Name', { max: 80 })!;
+  const grp = data.group;
+  if (typeof grp !== 'string' || !(grp in GROUPS)) fail(400, 'Choose a group.');
+  const bid = c.get('businessId');
+  if (await one(c.env.DB, 'SELECT 1 FROM ledgers WHERE business_id = ? AND lower(name) = lower(?)', bid, name)) fail(409, 'A ledger with this name is already there.');
+  const id = newId();
+  await stmt(c.env.DB, 'INSERT INTO ledgers (id, business_id, name, grp, created_at) VALUES (?, ?, ?, ?, ?)', id, bid, name, grp as Group, now()).run();
+  return c.json({ id }, 201);
+});
+
+ledgerRoutes.get(`${P}/opening`, requireRole('ledger.view'), async (c) => {
+  const db = c.env.DB, bid = c.get('businessId');
+  const [suggested, saved, ledgers] = [await openingSuggest(db, bid), await openingSaved(db, bid), await ledgerList(db, bid, addDays(LEDGER_START, -1))];
+  const bk = await books(db, bid);
+  return c.json({ asAt: addDays(LEDGER_START, -1), start: LEDGER_START, suggested, saved, groups: GROUPS, openingDiffId: bk.sys.opening_diff,
+    ledgers: ledgers.map(({ id, name, grp, group }) => ({ id, name, grp, group })) });
+});
+
+ledgerRoutes.put(`${P}/opening`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  if (!Array.isArray(data.lines) || data.lines.length > 500) fail(400, 'Send the opening lines.');
+  const lines = (data.lines as unknown[]).map((l) => {
+    const x = l as Record<string, unknown>;
+    const ok = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
+    if (!x || typeof x.ledgerId !== 'string' || !ok(x.drPaise) || !ok(x.crPaise) || ((x.drPaise as number) && (x.crPaise as number))) fail(400, 'Each line is a ledger with Dr or Cr.');
+    return { ledgerId: x.ledgerId, drPaise: x.drPaise as number, crPaise: x.crPaise as number, note: typeof x.note === 'string' ? x.note.slice(0, 200) : null };
+  });
+  const seen = new Set<string>();
+  for (const l of lines) { if (seen.has(l.ledgerId)) fail(400, 'A ledger is in the opening twice.'); seen.add(l.ledgerId); }
+  try { await saveOpening(c.env.DB, c.get('businessId'), lines, c.get('user').id); }
+  catch (e) { if (e instanceof Error && e.message.includes('not of this business')) fail(400, e.message); throw e; }
+  return c.json(await openingSaved(c.env.DB, c.get('businessId')));
+});
+
+ledgerRoutes.get(`${P}/sections`, requireRole('ledger.view'), async (c) => {
+  const db = c.env.DB, bid = c.get('businessId');
+  const list = await sections(db, bid);
+  const sales = await all<{ id: string; name: string }>(db, "SELECT id, name FROM ledgers WHERE business_id = ? AND grp IN ('sales', 'direct_income') ORDER BY name", bid);
+  return c.json({ start: LEDGER_START, sections: list, salesLedgers: sales });
+});
+
+ledgerRoutes.put(`${P}/sections`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const section = text(data, 'section', 'Section', { max: 80 })!;
+  if (section === '(no section)') fail(400, 'Bills with no section go to Sales: unmapped.');
+  const ledgerId = text(data, 'ledgerId', 'Ledger')!;
+  const bid = c.get('businessId');
+  if (!await one(c.env.DB, "SELECT 1 FROM ledgers WHERE id = ? AND business_id = ? AND grp IN ('sales', 'direct_income')", ledgerId, bid)) fail(400, 'Choose a sales ledger.');
+  return c.json({ reposted: await mapSection(c.env.DB, bid, section, ledgerId) });
+});

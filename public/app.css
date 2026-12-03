@@ -1043,3 +1043,14 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 .dcl .th-row td { background: var(--soft, #f3f4f6); }
 .dcl .th-msg { font-size: 12px; margin: 2px 0; }
 .dcl .th-row textarea { width: 100%; min-height: 48px; font: inherit; font-size: 13px; }
+
+/* New / Old menu (3 Dec 2026) */
+.mode-sw { display: flex; gap: 0; margin: 0 12px 14px; border: 1px solid rgba(255,255,255,.25); border-radius: 8px; overflow: hidden; }
+.mode-sw button { flex: 1; background: none; border: 0; color: var(--side-ink); padding: 6px 0; font: inherit; font-size: 13px; cursor: pointer; }
+.mode-sw button.on { background: rgba(255,255,255,.18); color: #fff; font-weight: 600; }
+/* Books (3 Dec 2026) */
+.dcl tr.tot td { font-weight: 600; border-top: 1px solid var(--line, #d1d5db); }
+.dcl tr.grp td { background: var(--soft, #f3f4f6); font-weight: 600; font-size: 12px; }
+.dcl input.amt { min-height: 0; height: 30px; width: 110px; text-align: right; font: inherit; font-variant-numeric: tabular-nums; padding: 3px 5px; }
+.vch summary { cursor: pointer; padding: 6px 0; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.vch { border-bottom: 1px solid var(--line-soft, #e5e7eb); }

@@ -136,7 +136,7 @@ const rupeesForInput = (p) => { const r = rupeeParts(p); return `${r.neg ? '-' :
 const rs = (p) => { const r = rupeeParts(p); return r.paise === '00' ? `${r.neg ? '−' : ''}${inrWhole.format(r.rupees)}` : money(p); };
 const rsIn = (p) => { const r = rupeeParts(p); return r.paise === '00' ? `${r.neg ? '-' : ''}${r.rupees}` : rupeesForInput(p); };
 // A school (it keeps cash books) opens on them: the books page, or a cashier's own book (see routeInner).
-const home = (b) => (b.cashBooks ? `#/b/${b.id}` : `#/b/${b.id}/${b.actions.includes('reports.view') ? 'dashboard' : b.actions.includes('rows.upload') ? 'bringin' : 'accounts'}`);
+const home = (b) => (isNewMode(b) ? `#/b/${b.id}/daybook` : b.cashBooks ? `#/b/${b.id}` : `#/b/${b.id}/${b.actions.includes('reports.view') ? 'dashboard' : b.actions.includes('rows.upload') ? 'bringin' : 'accounts'}`);
 const go = (hash) => { if (location.hash !== hash) location.hash = hash; else route(); };
 
 function relative(ts) {
@@ -259,6 +259,11 @@ const NAV = [
   { key: 'proof', label: 'Payment proof', needs: 'proof.review', group: 'Daily work', when: (b) => !b.cashBooks },
   // Restaurant POS (approved 14 Nov 2026): its bills, receipts and shift closes, and Connect POS.
   { key: 'pos', label: 'POS', needs: 'sales.view', group: 'Daily work', when: (b) => !b.cashBooks },
+  // Full accounts (3 Dec 2026): the double-entry books, in the New menu only (Owner and Accountant).
+  { key: 'daybook', label: 'Day book', needs: 'ledger.view', group: 'Books', fresh: true },
+  { key: 'ledgers', label: 'Ledgers', needs: 'ledger.view', group: 'Books', fresh: true },
+  { key: 'opening', label: 'Opening', needs: 'ledger.view', group: 'Books', fresh: true },
+  { key: 'sections', label: 'Sales sections', needs: 'ledger.view', group: 'Books', fresh: true },
   { key: 'reports', label: 'Reports', needs: 'reports.view', group: 'Books', screens: ['reports', 'funds', 'pending', 'statement', 'bills'] },
   { key: 'parties', label: 'Parties', needs: 'heads.view', group: 'Books' },
   // Directors' accounts (approved 23 Nov 2026): each family's ledger.
@@ -271,6 +276,16 @@ const NAV = [
   { key: 'schools', label: 'Schools and cashiers', needs: 'accounts.edit', group: 'Settings' },
   { key: 'wagroups', label: 'WhatsApp groups', needs: 'wa.review', group: 'Settings', when: (b) => !b.cashBooks },
 ];
+// New and Old (3 Dec 2026): New shows only the new books and the screens both share; Old shows today's menu. Remembered
+// per login on this device; only for the Owner and Accountant of a hotel (ledger.view), who start on New.
+const SHARED_KEYS = new Set(['days', 'pos', 'proof', 'whatsapp']);
+const modeKey = () => `bookr.mode.${me?.user?.id ?? ''}`;
+const canNew = (b) => !!b && b.actions.includes('ledger.view') && !b.cashBooks;
+function isNewMode(b) {
+  if (!canNew(b)) return false;
+  try { return localStorage.getItem(modeKey()) !== 'old'; } catch { return true; }
+}
+const inMode = (b, n) => (isNewMode(b) ? n.fresh || SHARED_KEYS.has(n.key) || n.group === 'Settings' : !n.fresh);
 // The menu counts: the Today figures, kept a minute so moving between pages does not ask again.
 let navCounts = { bizId: null, at: 0, n: null };
 async function fillNavCounts(biz) {
@@ -461,7 +476,7 @@ function wireShiftCalendar(biz, box, day, cal, to) {
 }
 
 function shell(biz, current, title, subtitle, body, opts = {}) {
-  const shown = NAV.filter((n) => (!n.owner || biz.role === 'owner') && (!n.needs || biz.actions.includes(n.needs)) && (!n.when || n.when(biz))
+  const shown = NAV.filter((n) => inMode(biz, n) && (!n.owner || biz.role === 'owner') && (!n.needs || biz.actions.includes(n.needs)) && (!n.when || n.when(biz))
     && (n.key !== 'shifts' || SHIFT_SCREENS.some(([, , need]) => biz.actions.includes(need))));
   const link = (n) => html`<a class="nav ${(n.screens ?? [n.key]).includes(current) ? 'on' : ''}" data-navkey="${n.key}" href="${navHref(biz, n.key)}">
       <span>${n.label}</span>${n.badge ? html`<span class="nav-n" data-navn="${n.badge}" hidden></span>` : ''}</a>`;
@@ -479,6 +494,7 @@ function shell(biz, current, title, subtitle, body, opts = {}) {
   <div class="shell">
     <aside class="side">
       <div class="brand">Bookr</div>
+      ${canNew(biz) ? html`<div class="mode-sw" role="group" aria-label="Menu"><button type="button" data-mode="new" class="${isNewMode(biz) ? 'on' : ''}">New</button><button type="button" data-mode="old" class="${isNewMode(biz) ? '' : 'on'}">Old</button></div>` : ''}
       ${nav}
     </aside>
     <main class="main">
@@ -508,6 +524,10 @@ function shell(biz, current, title, subtitle, body, opts = {}) {
 function wireShell() {
   const sb = me?.businesses?.find((b) => b.id === currentBizId());
   if (sb) fillNavCounts(sb);
+  document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
+    try { localStorage.setItem(modeKey(), b.dataset.mode); } catch { /* storage unavailable */ }
+    if (sb) go(home(sb));
+  }));
   document.getElementById('signout')?.addEventListener('click', async () => {
     await api('POST', '/auth/logout', {}).catch(() => {});
     me = null;
@@ -13573,6 +13593,10 @@ async function routeInner() {
       if (screen === 'parties') return partiesView(biz, query);
       if (screen === 'directors') return biz.actions.includes('reports.view') ? directorsView(biz) : go(home(biz));
       if (screen === 'loans') return biz.actions.includes('reports.view') ? loansView(biz) : go(home(biz));
+      if (screen === 'daybook') return biz.actions.includes('ledger.view') ? dayBookView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
+      if (screen === 'ledgers') return biz.actions.includes('ledger.view') ? ledgersView(biz, parts[3], query) : go(home(biz));
+      if (screen === 'opening') return biz.actions.includes('ledger.view') ? openingView(biz) : go(home(biz));
+      if (screen === 'sections') return biz.actions.includes('ledger.view') ? sectionsView(biz) : go(home(biz));
       if (screen === 'days') return biz.actions.includes('bank.link') && !biz.cashBooks ? daysView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'whatsapp') return biz.actions.includes('wa.review') ? whatsappView(biz, query) : go(home(biz));
       if (screen === 'paychecks') return biz.actions.includes('wa.review') && !biz.cashBooks ? payChecksView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
@@ -13588,6 +13612,189 @@ async function routeInner() {
   } catch (e) {
     if (me) render(html`<div class="center"><section class="card"><div class="error">${e.message}</div><a href="#/choose">Back</a></section></div>`);
   }
+}
+
+// ---------- the books (full accounts, 3 Dec 2026): Day book, Ledgers, Opening, Sales sections. Owner and Accountant.
+
+const VTYPE = { opening: 'Opening', sales: 'Sales', receipt: 'Receipt', payment: 'Payment', contra: 'Contra', journal: 'Journal' };
+const drcr = (p) => html`<td class="r">${p > 0 ? money(p) : ''}</td><td class="r">${p < 0 ? money(-p) : ''}</td>`;
+const balWord = (p) => (p ? `${money(Math.abs(p))} ${p > 0 ? 'Dr' : 'Cr'}` : '0.00');
+
+/** Day book: the day's vouchers, first as one line per ledger for each type, then each voucher. */
+async function dayBookView(biz, day) {
+  const d0 = day ?? lastDay(biz.id) ?? addDaysIso(todayIst(), -1);
+  const b = await api('GET', `/businesses/${biz.id}/ledger/day/${d0}`);
+  rememberDay(biz.id, d0);
+  const nav = html`<div style="display:flex;gap:6px;align-items:center">
+    <a class="btn plain" href="#/b/${biz.id}/daybook/${addDaysIso(d0, -1)}">‹</a>
+    <input type="date" id="dbday" value="${d0}" style="width:auto">
+    <a class="btn plain" href="#/b/${biz.id}/daybook/${addDaysIso(d0, 1)}">›</a></div>`;
+  // Posting a day for the first time goes 50 at a time: the page asks again until it is done.
+  if (b.left) {
+    render(shell(biz, 'daybook', 'Day book', dayLabel(d0), html`${nav}<section class="card"><div class="note">Posting the POS bills… ${b.left} left.</div></section>`));
+    wireShell();
+    setTimeout(() => { if (location.hash === `#/b/${biz.id}/daybook${day ? `/${day}` : ''}`) route(); }, 300);
+    return;
+  }
+  const warn = [
+    d0 < b.start ? html`<div class="note">The new books start on ${dayLabel(b.start)}. Before that, use Old.</div>` : '',
+    b.unmappedPaise ? html`<div class="note w">₹ ${money(b.unmappedPaise)} sales have no menu section. <a href="#/b/${biz.id}/sections">Sales sections</a></div>` : '',
+    b.suspenseLines ? html`<div class="note bad">${b.suspenseLines} line${b.suspenseLines === 1 ? '' : 's'} in Suspense. A bill did not add up.</div>` : '',
+  ];
+  const types = Object.keys(b.totals);
+  const summary = types.map((t) => {
+    const rows = b.totals[t];
+    const dr = rows.reduce((x, r) => x + r.drPaise, 0), cr = rows.reduce((x, r) => x + r.crPaise, 0);
+    return html`<section class="card"><div style="font-weight:600">${VTYPE[t] ?? t} <span class="tiny">· ${b.counts[t]} voucher${b.counts[t] === 1 ? '' : 's'}</span></div>
+      <div class="dcl-wrap"><table class="dcl"><thead><tr><th>Ledger</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th></tr></thead><tbody>
+      ${rows.map((r) => html`<tr><td><a href="#/b/${biz.id}/ledgers/${r.ledgerId}?from=${d0}&to=${d0}">${r.ledger}</a></td>
+        <td class="r">${r.drPaise ? money(r.drPaise) : ''}</td><td class="r">${r.crPaise ? money(r.crPaise) : ''}</td></tr>`)}
+      <tr class="tot"><td>Total</td><td class="r">${money(dr)}</td><td class="r">${money(cr)}</td></tr></tbody></table></div></section>`;
+  });
+  const vouchers = b.vouchers.map((v) => {
+    const amt = v.lines.reduce((x, l) => x + l.drPaise, 0);
+    return html`<details class="vch"><summary><span class="chip">${VTYPE[v.type] ?? v.type}</span><strong class="mono">${v.ref ?? '–'}</strong>
+      <span class="tiny">${v.narration ?? ''}</span><span class="r" style="margin-left:auto">₹ ${money(amt)}</span></summary>
+      <table class="dcl" style="margin-bottom:8px"><tbody>${v.lines.map((l) => html`<tr><td>${l.drPaise ? '' : html`<span style="padding-left:18px"></span>`}${l.ledger}
+        ${l.party ? html`<span class="s"> · ${l.party}</span>` : ''}${l.note ? html`<span class="s w"> · ${l.note}</span>` : ''}</td>
+        <td class="r">${l.drPaise ? money(l.drPaise) : ''}</td><td class="r">${l.crPaise ? money(l.crPaise) : ''}</td></tr>`)}</tbody></table></details>`;
+  });
+  render(shell(biz, 'daybook', 'Day book', `${dayLabel(d0)} · every voucher, Dr = Cr`, html`
+    ${nav}${warn}
+    ${types.length ? summary : html`<section class="card"><div class="note">No vouchers on this day.</div></section>`}
+    ${b.vouchers.length ? html`<section class="card"><div style="font-weight:600">Vouchers</div>${vouchers}</section>` : ''}`));
+  wireShell();
+  document.getElementById('dbday')?.addEventListener('change', (e) => { if (isDay(e.target.value)) go(`#/b/${biz.id}/daybook/${e.target.value}`); });
+}
+
+/** Ledgers: every ledger by group with its balance; one ledger's entries; a new ledger. */
+async function ledgersView(biz, id, query) {
+  const q = new URLSearchParams(query);
+  if (id) {
+    const qs = new URLSearchParams();
+    if (isDay(q.get('from'))) qs.set('from', q.get('from'));
+    if (isDay(q.get('to'))) qs.set('to', q.get('to'));
+    const r = await api('GET', `/businesses/${biz.id}/ledger/ledgers/${id}?${qs}`);
+    render(shell(biz, 'ledgers', r.ledger.name, `${r.ledger.group} · ${dayLabel(r.from)} to ${dayLabel(r.to)}`, html`
+      <form class="form-row" id="lgrange" style="gap:6px;align-items:flex-end">
+        <div class="field"><label>From</label><input type="date" name="from" value="${r.from}"></div>
+        <div class="field"><label>To</label><input type="date" name="to" value="${r.to}"></div>
+        <button class="btn plain" type="submit">Show</button> <a class="btn plain" href="#/b/${biz.id}/ledgers">All ledgers</a></form>
+      <section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>Day</th><th>Type</th><th>No</th><th>Details</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th><th class="r">Balance</th></tr></thead><tbody>
+        <tr><td colspan="6" class="s">Brought forward</td><td class="r">${balWord(r.broughtForwardPaise)}</td></tr>
+        ${r.entries.map((e) => html`<tr><td>${dayLabel(e.day)}</td><td>${VTYPE[e.type] ?? e.type}</td><td class="mono"><a href="#/b/${biz.id}/daybook/${e.day}">${e.ref ?? '–'}</a></td>
+          <td>${e.party ?? e.narration ?? ''}${e.note ? html`<span class="s w"> · ${e.note}</span>` : ''}</td>
+          <td class="r">${e.drPaise ? money(e.drPaise) : ''}</td><td class="r">${e.crPaise ? money(e.crPaise) : ''}</td><td class="r">${balWord(e.balancePaise)}</td></tr>`)}
+        <tr class="tot"><td colspan="4">Total</td><td class="r">${money(r.entries.reduce((x, e) => x + e.drPaise, 0))}</td><td class="r">${money(r.entries.reduce((x, e) => x + e.crPaise, 0))}</td>
+          <td class="r">${balWord(r.entries.length ? r.entries[r.entries.length - 1].balancePaise : r.broughtForwardPaise)}</td></tr>
+      </tbody></table></div>${r.entries.length >= 2000 ? html`<div class="note">First 2,000 entries. Choose fewer days.</div>` : ''}</section>`));
+    wireShell();
+    document.getElementById('lgrange').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      go(`#/b/${biz.id}/ledgers/${id}?from=${f.get('from')}&to=${f.get('to')}`);
+    });
+    return;
+  }
+  const r = await api('GET', `/businesses/${biz.id}/ledger/ledgers`);
+  const ed = biz.actions.includes('ledger.post');
+  const byGroup = Object.keys(r.groups).map((g) => [g, r.ledgers.filter((l) => l.grp === g)]).filter(([, ls]) => ls.length);
+  const tot = r.ledgers.reduce((x, l) => x + l.balancePaise, 0);
+  render(shell(biz, 'ledgers', 'Ledgers', `Balances up to ${dayLabel(r.upTo)}`, html`
+    <section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>Ledger</th><th class="r">Entries</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th></tr></thead><tbody>
+      ${byGroup.map(([g, ls]) => html`<tr class="grp"><td colspan="4">${r.groups[g].label}</td></tr>
+        ${ls.map((l) => html`<tr><td><a href="#/b/${biz.id}/ledgers/${l.id}">${l.name}</a>${l.system ? html`<span class="s"> · Bookr</span>` : ''}</td>
+          <td class="r s">${l.entries || ''}</td>${drcr(l.balancePaise)}</tr>`)}`)}
+      <tr class="tot"><td colspan="2">Difference</td>${drcr(tot)}</tr></tbody></table></div></section>
+    ${ed ? html`<form id="lgnew" class="inset"><div style="font-weight:600">New ledger</div>
+      <div class="form-row"><div class="field" style="flex:2 1 180px"><label>Name</label><input name="name" maxlength="80" required></div>
+        <div class="field"><label>Group</label><select name="group">${Object.entries(r.groups).map(([k, g]) => html`<option value="${k}">${g.label}</option>`)}</select></div>
+        <button class="btn" type="submit">Add</button><span class="form-msg"></span></div></form>` : ''}`));
+  wireShell();
+  document.getElementById('lgnew')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try { await api('POST', `/businesses/${biz.id}/ledger/ledgers`, { name: f.get('name'), group: f.get('group') }); route(); }
+    catch (err) { showError(e.target.querySelector('.form-msg'), err); }
+  });
+}
+
+/** Opening as at 30 Nov: every ledger with Dr or Cr, filled from what was saved, else from Bookr's suggestion. */
+async function openingView(biz) {
+  const o = await api('GET', `/businesses/${biz.id}/ledger/opening`);
+  const ed = biz.actions.includes('ledger.post');
+  const val = new Map();
+  const from = new Map(o.suggested.map((x) => [x.ledgerId, x.from]));
+  for (const x of o.saved ? o.saved.lines : o.suggested) val.set(x.ledgerId, x.drPaise - x.crPaise);
+  const ls = o.ledgers.filter((l) => l.id !== o.openingDiffId);
+  const byGroup = Object.keys(o.groups).map((g) => [g, ls.filter((l) => l.grp === g)]).filter(([, x]) => x.length);
+  const cell = (l, side) => {
+    const v = val.get(l.id) ?? 0;
+    const p = side === 'dr' ? Math.max(v, 0) : Math.max(-v, 0);
+    return ed ? html`<td class="r"><input class="amt" inputmode="decimal" data-op="${l.id}" data-side="${side}" value="${p ? rsIn(p) : ''}"></td>` : html`<td class="r">${p ? money(p) : ''}</td>`;
+  };
+  render(shell(biz, 'opening', 'Opening', `As at ${dayLabel(o.asAt)}. The books start ${dayLabel(o.start)}.`, html`
+    <div class="note">${o.saved ? `Saved ${new Date(o.saved.savedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}.` : 'Not saved yet. Filled from the POS and the bank statements.'} What does not add up goes to Opening difference.</div>
+    <section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>Ledger</th><th>From</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th></tr></thead><tbody>
+      ${byGroup.map(([g, x]) => html`<tr class="grp"><td colspan="4">${o.groups[g].label}</td></tr>
+        ${x.map((l) => html`<tr><td>${l.name}</td><td class="s">${from.get(l.id) ?? ''}</td>${cell(l, 'dr')}${cell(l, 'cr')}</tr>`)}`)}
+      <tr class="tot"><td colspan="2">Total</td><td class="r" id="optdr"></td><td class="r" id="optcr"></td></tr>
+      <tr><td colspan="2">Opening difference</td><td class="r" id="opddr"></td><td class="r" id="opdcr"></td></tr>
+    </tbody></table></div>
+    ${ed ? html`<div class="form-row" style="margin-top:10px"><button class="btn" id="opsave" type="button">Save opening</button><span class="form-msg" id="opmsg"></span></div>` : ''}</section>`));
+  wireShell();
+  const read = () => {
+    const lines = []; let bad = false;
+    const by = new Map();
+    document.querySelectorAll('[data-op]').forEach((i) => {
+      const t = i.value.trim();
+      if (!t) return;
+      const p = parsePaiseText(t);
+      if (p === null || p < 0) { bad = true; i.style.outline = '2px solid #B91C1C'; return; }
+      i.style.outline = '';
+      by.set(i.dataset.op, (by.get(i.dataset.op) ?? 0) + (i.dataset.side === 'dr' ? p : -p));
+    });
+    for (const [ledgerId, v] of by) if (v) lines.push({ ledgerId, drPaise: Math.max(v, 0), crPaise: Math.max(-v, 0) });
+    return { lines, bad };
+  };
+  const totals = () => {
+    const { lines } = read();
+    const dr = lines.reduce((x, l) => x + l.drPaise, 0), cr = lines.reduce((x, l) => x + l.crPaise, 0);
+    document.getElementById('optdr').textContent = money(dr);
+    document.getElementById('optcr').textContent = money(cr);
+    document.getElementById('opddr').textContent = cr > dr ? money(cr - dr) : '';
+    document.getElementById('opdcr').textContent = dr > cr ? money(dr - cr) : '';
+  };
+  totals();
+  document.querySelectorAll('[data-op]').forEach((i) => i.addEventListener('input', totals));
+  document.getElementById('opsave')?.addEventListener('click', async () => {
+    const { lines, bad } = read();
+    const m = document.getElementById('opmsg');
+    if (bad) { m.textContent = 'Fix the amounts in red.'; return; }
+    try { await api('PUT', `/businesses/${biz.id}/ledger/opening`, { lines }); m.textContent = 'Saved.'; }
+    catch (err) { showError(m, err); }
+  });
+}
+
+/** Sales sections: each POS menu section and the sales ledger its items go to. Changing one re-posts those bills. */
+async function sectionsView(biz) {
+  const r = await api('GET', `/businesses/${biz.id}/ledger/sections`);
+  const ed = biz.actions.includes('ledger.post');
+  render(shell(biz, 'sections', 'Sales sections', `POS menu sections since ${dayLabel(r.start)}, and their sales ledger`, html`
+    <section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>Section</th><th class="r">Items</th><th class="r">Sales ₹</th><th>Ledger</th><th></th></tr></thead><tbody>
+      ${r.sections.map((x) => html`<tr><td>${x.section}</td><td class="r">${x.items}</td><td class="r">${money(x.paise)}</td>
+        <td>${ed && x.section !== '(no section)' ? html`<select data-sec="${x.section}">${r.salesLedgers.map((l) => html`<option value="${l.id}" ${l.id === x.ledgerId ? 'selected' : ''}>${l.name}</option>`)}</select>`
+          : r.salesLedgers.find((l) => l.id === x.ledgerId)?.name ?? ''}</td>
+        <td class="s">${x.section === '(no section)' ? 'sent before the POS had sections' : x.mapped ? '' : 'Bookr\'s guess'}</td></tr>`)}
+      ${!r.sections.length ? html`<tr><td colspan="5" class="s">No POS bills since the books start.</td></tr>` : ''}
+    </tbody></table></div><div class="form-msg" id="secmsg"></div></section>
+    <div class="note">Need another sales ledger? Add it under <a href="#/b/${biz.id}/ledgers">Ledgers</a> in the Sales group.</div>`));
+  wireShell();
+  document.querySelectorAll('[data-sec]').forEach((s) => s.addEventListener('change', async () => {
+    const m = document.getElementById('secmsg');
+    try { const x = await api('PUT', `/businesses/${biz.id}/ledger/sections`, { section: s.dataset.sec, ledgerId: s.value }); m.textContent = `Saved. ${x.reposted} bill${x.reposted === 1 ? '' : 's'} re-posted.`; }
+    catch (err) { showError(m, err); }
+  }));
 }
 
 /**

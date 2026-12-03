@@ -17,6 +17,7 @@ import { dayRoutes } from './routes/day';
 import { changesRoutes } from './routes/changes';
 import { moneyOutRoutes } from './routes/moneyout';
 import { homeRoutes } from './routes/home';
+import { ledgerRoutes } from './routes/ledger';
 import { expenseRoutes } from './routes/expenses';
 import { fundsRoutes } from './routes/funds';
 import { cashBookRoutes } from './routes/cashbook';
@@ -56,7 +57,8 @@ app.use('*', async (c, next) => {
 
 // A read-only request gets its own handle, so a read asked twice in it is fetched once (19 Nov 2026).
 app.use('*', async (c, next) => {
-  if (c.req.method !== 'GET' || !c.env?.DB) return next();
+  // The books' pages (3 Dec 2026) post what is missing and make their ledgers as they load, so they read fresh.
+  if (c.req.method !== 'GET' || !c.env?.DB || /\/businesses\/[^/]+\/ledger\//.test(c.req.path)) return next();
   const db = readScope(c.env.DB);
   c.env = { ...c.env, DB: db };
   const start = Date.now();
@@ -112,6 +114,7 @@ app.route('/', directorRoutes);
 app.route('/', waInboxRoutes);
 app.route('/', posRoutes);
 app.route('/', proofRoutes);
+app.route('/', ledgerRoutes);
 
 app.notFound((c) => c.json({ error: 'Not found.' }, 404));
 

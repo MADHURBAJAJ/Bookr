@@ -16,6 +16,7 @@ import { askLink, LinkError, linkView } from '../waLink';
 import { recheckAdvance } from '../proof';
 import { loadShiftBills, type PosMode, type ProofBill } from '../posProof';
 import { appProofAnswer } from '../appProof';
+import { postBill, postReceipt } from '../ledger';
 
 export const posRoutes = new Hono<AppEnv>();
 
@@ -300,6 +301,23 @@ async function fileCashEntry(db: DB, bid: string, id: string, body: Obj | null, 
   }
 }
 
+/** Full accounts (3 Dec 2026): what a filed message changes in the books. Never stops the POS message being filed. */
+async function toBooks(db: DB, bid: string, kind: string, body: Obj) {
+  try {
+    if (kind === 'bill_settled' && typeof body.billId === 'string') await postBill(db, bid, body.billId);
+    else if (kind === 'receipt') {
+      // A receipt or advance names its payments; a cancel names the payment ids it takes back.
+      const ids = [...(Array.isArray(body.payments) ? (body.payments as Obj[]).map((p) => p?.paymentId) : []), ...(Array.isArray(body.paymentIds) ? body.paymentIds : [])];
+      for (const pid of new Set(ids)) if (typeof pid === 'string') await postReceipt(db, bid, pid);
+    } else if (kind === 'bill_void' && typeof body.billNo === 'string') {
+      const b = await one<{ id: string }>(db, 'SELECT id FROM pos_bills WHERE business_id = ? AND bill_no = ?', bid, body.billNo);
+      if (b) await postBill(db, bid, b.id);
+    }
+  } catch (e) {
+    console.error('ledger posting', e);
+  }
+}
+
 posRoutes.post('/pos/messages', async (c) => {
   const auth = c.req.header('Authorization') ?? '';
   const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
@@ -339,9 +357,27 @@ posRoutes.post('/pos/messages', async (c) => {
     const save = (outcome: 'stored' | 'rejected', note: string | null) => stmt(db,
       `INSERT INTO ${event ? 'pos_event_messages' : 'pos_messages'} (id, business_id, kind, body, outcome, note, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       id, bid, event || ['bill_settled', 'bill_void', 'receipt', 'shift_closed', 'drawer_out', 'credit_note'].includes(kind) ? kind : 'bill_settled', JSON.stringify(body ?? {}), outcome, note, t);
+    // A bill the POS sends again (resend: true, 3 Dec 2026), to bring in what Bookr did not have (the menu section of each
+    // item): the bill already filed now reads this message. The amounts must be the same; a new bill is filed as usual.
+    if (kind === 'bill_settled' && body?.resend === true && typeof body.billId === 'string') {
+      const was = await one<{ total_paise: number }>(db, 'SELECT total_paise FROM pos_bills WHERE business_id = ? AND id = ?', bid, body.billId);
+      if (was) {
+        const bill = body.bill && typeof body.bill === 'object' ? (body.bill as Obj) : {};
+        if (bill.totalPaise !== was.total_paise) {
+          await save('rejected', 'A resent bill has a different total from the one Bookr has.').run();
+          results.push({ id, result: 'rejected', error: 'A resent bill has a different total from the one Bookr has.' });
+          continue;
+        }
+        await db.batch([save('stored', null), stmt(db, 'UPDATE pos_bills SET message_id = ? WHERE business_id = ? AND id = ?', id, bid, body.billId)]);
+        await toBooks(db, bid, kind, body);
+        results.push({ id, result: 'stored' });
+        continue;
+      }
+    }
     try {
       if (!body) throw new Bad('body is missing.');
       await db.batch([save('stored', null), ...(await file(db, bid, id, kind, body))]);
+      await toBooks(db, bid, kind, body);
       results.push({ id, result: 'stored' });
     } catch (e) {
       const why = e instanceof Bad ? e.message
