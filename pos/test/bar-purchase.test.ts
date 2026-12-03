@@ -53,9 +53,63 @@ describe('bar purchase on the phone', () => {
     const lines = [{ itemId: beer, packs: 2, costPerPack: '1680' }];
     expect((await barman.post('/serve/purchase/receive', { vendor: 'Sample Wines', lines, cameAt: t + 3_600_000 })).status).toBe(400);
     expect((await barman.post('/serve/purchase/receive', { vendor: 'Sample Wines', lines, cameAt: t - 8 * 86_400_000 })).status).toBe(400);
-    await ok(barman.post('/serve/purchase/receive', { vendor: 'Sample Wines', invoiceNo: 'S-2', lines, cameAt: came }));
+    // Asked first (3 Dec 2026): the bar was counted after the goods came.
+    const ask = await barman.post('/serve/purchase/receive', { vendor: 'Sample Wines', invoiceNo: 'S-2', lines, cameAt: came });
+    expect(ask.status).toBe(409);
+    expect(ask.json).toMatchObject({ code: 'counted_since', countAt: String(countAt) });
+    await ok(barman.post('/serve/purchase/receive', { vendor: 'Sample Wines', invoiceNo: 'S-2', lines, cameAt: came, counted: 'yes' }));
     const moves = await q('SELECT kind, qty, at FROM stock_moves WHERE business_id = ? AND item_id = ? ORDER BY at, kind DESC', businessId, beer);
     expect(moves).toEqual([{ kind: 'purchase', qty: 48, at: came }, { kind: 'count', qty: 48, at: countAt }, { kind: 'count', qty: -48, at: countAt }]);
     expect((await q('SELECT sum(qty) AS n FROM stock_moves WHERE business_id = ? AND item_id = ?', businessId, beer))[0].n).toBe(48);
+  });
+
+  it('asks from the bill date; "No, they were not counted" puts them after the count, with no correction', async () => {
+    const s = await setupBusiness();
+    const { B, owner, ok, businessId } = s;
+    const bar = (await ok(owner.post(`${B}/stock/stores`, { name: 'Bar', kind: 'bar' }))).id;
+    const beer = (await ok(owner.post(`${B}/stock/items`, { name: 'Sample Lager', unit: 'pcs', packName: 'box', packSize: 24 }))).id;
+    const other = (await ok(owner.post(`${B}/stock/items`, { name: 'Sample Stout', unit: 'pcs', packName: 'box', packSize: 24 }))).id;
+    const srv = (await ok(owner.post(`${B}/servers`, { name: 'Sample Barman', phone: '9800055504', pin: '582944', access: ['bar_count'] }))).id;
+    const barman = await phone(businessId, '9800055504', '582944');
+    const t = Date.now(); const countAt = t - 2 * 3_600_000;
+    const ist = new Date(countAt + 19_800_000).toISOString().slice(0, 10);
+    await q("INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, counted_qty, shift_day, at) VALUES (?, ?, ?, ?, 'count', 48, 48, ?, ?)", crypto.randomUUID(), businessId, beer, bar, ist, countAt);
+    const bill = crypto.randomUUID();
+    await q("INSERT INTO purchase_bills (id, business_id, read_json, vendor, by_server, created_at) VALUES (?, ?, ?, 'Sample Wines', ?, ?)", bill, businessId,
+      JSON.stringify({ vendor: 'Sample Wines', invoiceNo: 'S-3', billDate: ist, totalRupees: 3360, lines: [] }), srv, t);
+    // An item that was not counted since the bill date: no question.
+    await ok(barman.post('/serve/purchase/receive', { vendor: 'Sample Wines', lines: [{ itemId: other, packs: 1 }] }));
+    // The counted item: asked, from the bill date, with "Goods came on" left as now.
+    const lines = [{ itemId: beer, packs: 2, costPerPack: '1680' }];
+    expect((await barman.post('/serve/purchase/receive', { billId: bill, vendor: 'Sample Wines', lines })).json).toMatchObject({ code: 'counted_since', billDate: ist });
+    await ok(barman.post('/serve/purchase/receive', { billId: bill, vendor: 'Sample Wines', lines, counted: 'no' }));
+    const moves = await q("SELECT kind, qty FROM stock_moves WHERE business_id = ? AND item_id = ? ORDER BY at", businessId, beer);
+    expect(moves).toEqual([{ kind: 'count', qty: 48 }, { kind: 'purchase', qty: 48 }]);
+  });
+});
+
+describe('counts approved oldest first, and the earlier count shown', () => {
+  it('refuses a newer count while an older one waits, and tells each item what the older count found', async () => {
+    const s = await setupBusiness();
+    const { B, owner, ok, businessId } = s;
+    const bar = (await ok(owner.post(`${B}/stock/stores`, { name: 'Bar', kind: 'bar' }))).id;
+    const beer = (await ok(owner.post(`${B}/stock/items`, { name: 'Sample Lager', unit: 'pcs', packName: 'box', packSize: 24 }))).id;
+    const t = Date.now();
+    await q("INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, vendor, shift_day, at) VALUES (?, ?, ?, ?, 'purchase', 100, 'Opening stock', '2026-12-01', ?)", crypto.randomUUID(), businessId, beer, bar, t - 30 * 3_600_000);
+    const mk = async (at: number, counted: number) => { const id = crypto.randomUUID();
+      await q("INSERT INTO stock_counts (id, business_id, store_id, mode, counted_at, status, sent_at, created_at) VALUES (?, ?, ?, 'after_shift', ?, 'waiting', ?, ?)", id, businessId, bar, at, at, at);
+      await q('INSERT INTO stock_count_lines (count_id, item_id, business_id, place1, place2, at) VALUES (?, ?, ?, ?, 0, ?)', id, beer, businessId, counted, at);
+      return id; };
+    const tue = await mk(t - 20 * 3_600_000, 98);
+    const wed = await mk(t - 1000, 98);
+    // Wednesday's sheet shows Tuesday's count of the item, still waiting.
+    const sheet = await ok(owner.get(`${B}/stock/count-sessions/${wed}`));
+    const row = sheet.groups.flatMap((g: any) => g.items).find((r: any) => r.id === beer);
+    expect(row.waiting, JSON.stringify(row.waiting)).toMatchObject({ counted: 98, diff: -2 });
+    expect((await owner.post(`${B}/stock/count-sessions/${wed}/approve`, {})).json.error).toMatch(/earlier count.*still waiting/);
+    await ok(owner.post(`${B}/stock/count-sessions/${tue}/approve`, {}));
+    await ok(owner.post(`${B}/stock/count-sessions/${wed}/approve`, {}));
+    // The 2 short is taken once.
+    expect((await q('SELECT sum(qty) AS n FROM stock_moves WHERE business_id = ? AND item_id = ?', businessId, beer))[0].n).toBe(98);
   });
 });

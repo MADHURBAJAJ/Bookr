@@ -5673,7 +5673,7 @@ async function stockScreen(tab = 'hand') {
         ${ui.rcReading ? html`<p class="small quiet">This can take up to a minute.</p>` : ''}
         ${ui.rcError ? html`<div class="msg warn">${ui.rcError}</div>` : ''}
         ${ui.rcRead ? html`<div class="msg ok">Read ${ui.rcLines.length} line${ui.rcLines.length === 1 ? '' : 's'}${ui.rcUnmatched ? `; ${ui.rcUnmatched} need${ui.rcUnmatched === 1 ? 's' : ''} a stock item chosen` : ''}. Check quantities and prices against the photo.</div>` : ''}</section>`}
-      <form class="panel" style="margin-top:16px"><h2>${ui.rcOpening ? 'Opening stock' : 'Check and receive'}</h2>${errorBox()}
+      <form class="panel" style="margin-top:16px"><h2>${ui.rcOpening ? 'Opening stock' : 'Check and receive'}</h2>${errorBox()}${ui.rcAsk ? countedSheet(ui.rcAsk, 'rcAnswer') : ''}
         ${ui.rcBillId ? '' : html`<label class="tickline"><input type="checkbox" class="sel" data-model="rcOpening" data-act-change="rcOpenTick" ${ui.rcOpening ? 'checked' : ''}> Opening stock: what is on the shelf now, when you start keeping stock (not a purchase; not counted as spend)</label>`}
         <div class="grid3">${storeSel('rcStore', 'Into store')}${ui.rcOpening ? '' : html`<label class="f">Vendor<input class="in" data-model="rcVendor" value="${ui.rcVendor ?? ''}"></label>
           <label class="f">Invoice number<input class="in" data-model="rcInv" value="${ui.rcInv ?? ''}"></label>${cameField('pc', ui.rcCame)}`}</div>
@@ -6144,9 +6144,16 @@ actions.stReceive = async () => {
   if (lines.some((l) => !l.itemId)) throw new Error('Choose the stock item on every line, or remove the line.');
   if (lines.some((l) => !Number.isInteger(l.packs) || !Number.isInteger(l.loose) || l.packs < 0 || l.loose < 0)) throw new Error('Packs and loose pieces are whole numbers.');
   if (lines.some((l) => !(l.packs + l.loose > 0))) throw new Error('Type how many came on every line: packs, loose pieces or both.');
-  await api('POST', `${B()}/stock/purchases`, ui.rcOpening ? { storeId: ui.rcStore, opening: true, lines } : { storeId: ui.rcStore, vendor: ui.rcVendor, invoiceNo: ui.rcInv, billId: ui.rcBillId ?? undefined, cameAt: cameAtOf(ui.rcCame), lines });
+  try {
+    await api('POST', `${B()}/stock/purchases`, ui.rcOpening ? { storeId: ui.rcStore, opening: true, lines } : { storeId: ui.rcStore, vendor: ui.rcVendor, invoiceNo: ui.rcInv, billId: ui.rcBillId ?? undefined, cameAt: cameAtOf(ui.rcCame), counted: ui.rcCounted, lines });
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'counted_since') { ui.rcAsk = { countAt: Number(e.data.countAt), billDate: e.data.billDate || null }; ui.error = null; rerender(); return; }
+    throw e;
+  }
+  ui.rcCounted = undefined;
   flash = { kind: 'ok', text: ui.rcOpening ? `Opening stock saved: ${plural(lines.length, 'item')}.` : `Received ${lines.length} line${lines.length === 1 ? '' : 's'}${ui.rcVendor ? ' from ' + ui.rcVendor : ''}.` }; go('#/stock/hand');
 };
+actions.rcAnswer = (d) => { ui.rcAsk = null; if (d.a === 'x') { ui.rcCounted = undefined; return rerender(); } ui.rcCounted = d.a; return actions.stReceive(); };
 /** A receive line's amount: packs and loose pieces at the price per pack. */
 function rcAmount(l, it) {
   const n = (v) => (String(v ?? '').trim() === '' ? 0 : int(v) || 0);
@@ -6293,7 +6300,7 @@ function countSheetView(ck) {
     : html`<p class="small quiet" style="margin:0">Live: in hand is the stock when each row is typed (now, for rows not typed yet).</p>`;
   const table = html`<div class="scroll"><table class="t"><thead><tr><th>Item</th><th class="num">In hand${k.mode === 'after_shift' && k.countedAt ? ` at ${time(k.countedAt)}` : ''}</th>${typing ? html`<th>Bar counter</th><th>Other place</th>` : html`<th class="num">Counted</th>`}<th class="num">Difference</th>${review ? html`<th></th>` : ''}</tr></thead><tbody>
     ${ck.groups.map((g) => html`<tr><td colspan="${typing ? 5 : review ? 5 : 4}" style="background:var(--soft);font-weight:700;font-size:12px;text-transform:uppercase;letter-spacing:.5px">${g.category}</td></tr>
-      ${[...g.items].sort((a, b) => (typing ? Number(b.recount) - Number(a.recount) : 0)).map((r) => html`<tr><td>${r.name}${r.recount ? html` <span class="status warn">count again</span>` : ''}<div class="small quiet">${r.packSize > 1 ? `${r.packName} of ${r.packSize} ${r.unit}` : r.unit}</div></td>
+      ${[...g.items].sort((a, b) => (typing ? Number(b.recount) - Number(a.recount) : 0)).map((r) => html`<tr><td>${r.name} ${waitIcon(r)}${r.recount ? html` <span class="status warn">count again</span>` : ''}<div class="small quiet">${r.packSize > 1 ? `${r.packName} of ${r.packSize} ${r.unit}` : r.unit}</div></td>
         <td class="num">${packText(r.inHand, r)}</td>
         ${typing ? html`<td>${inp(r, 1)}</td><td>${inp(r, 2)}</td>` : html`<td class="num">${r.counted == null ? html`<span class="quiet">not counted</span>` : packText(r.counted, r)}</td>`}
         <td class="num">${diffCell(r)}${r.diff && !typing ? html`<div class="small quiet">${rs(Math.abs(r.valuePaise))}</div>` : ''}</td>
@@ -8957,7 +8964,7 @@ async function serveCall(method, path, body, type = 'application/json') {
   const r = await fetch(`/api${path}`, { method, credentials: 'same-origin', headers: body !== undefined ? { 'Content-Type': type } : {},
     body: body === undefined ? undefined : type === 'application/json' ? JSON.stringify(body) : body });
   const data = await r.json().catch(() => null);
-  if (!r.ok) throw new ApiError(data?.error ?? 'Could not reach the server. Check the Wi-Fi.', r.status);
+  if (!r.ok) throw new ApiError(data?.error ?? 'Could not reach the server. Check the Wi-Fi.', r.status, data?.code, data);
   return data;
 }
 /**
@@ -9302,7 +9309,25 @@ function paintCount() {
 // ----- Bar purchase on the phone (owner, 3 Dec 2026): photograph a supplier's bill, the POS reads it, check the lines,
 // receive straight into the Bar store. Payment stays separate. The PC's Stock › Receive works as before.
 const PU_RISE = 5;   // a price this many percent above last time is marked
+/** ⏳ (owner, 3 Dec 2026): an earlier count of this item is waiting for approval and found it different. Tap for what was counted. */
+const waitIcon = (r) => (r.waiting ? html`<button type="button" class="wi" data-act="countWait" data-t="${r.waiting.at}" data-c="${packText(r.waiting.counted, r)}" data-d="${r.waiting.diff}" data-n="${r.name}" data-u="${packText(Math.abs(r.waiting.diff), r)}" aria-label="Earlier count waiting" title="Earlier count waiting: counted ${packText(r.waiting.counted, r)}">⏳</button>` : '');
+actions.countWait = (d) => {
+  const box = document.createElement('div');
+  box.className = 'pf-view';
+  box.innerHTML = asHtml(html`<div class="wi-tip"><b>⏳ An earlier count (${dateTime(Number(d.t))}) is waiting for approval</b>
+    <p>${d.n} was counted <b>${d.c}</b> then (${Number(d.d) < 0 ? `${d.u} short` : `${d.u} more`}).</p>
+    <p class="small quiet">"In hand" does not take it in until that count is approved, so it may look ${Number(d.d) < 0 ? `${d.u} more` : `${d.u} less`} than the shelf. Count what you see.</p>
+    <button type="button" class="btn">Close</button></div>`);
+  box.addEventListener('click', () => box.remove());
+  document.body.appendChild(box);
+};
 /** Goods came on (owner, 3 Dec 2026): sent only when it is earlier than now by more than 15 minutes (a bill entered late). */
+/** "Were these counted?" (owner, 3 Dec 2026): the bar was counted on or after the bill's date, before the bill was entered. */
+const countedSheet = (ask, act) => html`<div class="pu-sheet" role="dialog" aria-label="Were these counted?"><h3>Were these counted in the bar count of ${dayName(new Date(ask.countAt + 19_800_000 - (me?.business?.shift_start_hour ?? 8) * 3_600_000).toISOString().slice(0, 10))}?</h3>
+  <div class="pu-facts">${ask.billDate ? html`<span>Bill date: <b>${dayName(ask.billDate)}</b></span>` : ''}<span>Bar counted: <b>${dateTime(ask.countAt)}</b></span></div>
+  <button type="button" class="btn pri big wide" data-act="${act}" data-a="yes">Yes, they were counted</button>
+  <button type="button" class="btn big wide" data-act="${act}" data-a="no">No, they were not counted</button>
+  <button type="button" class="linkbtn" data-act="${act}" data-a="x">Back</button></div>`;
 // The field is India time, as localDT writes it.
 const cameAtOf = (v) => { const ms = v ? Date.parse(`${v}:00+05:30`) : NaN; return Number.isFinite(ms) && ms < Date.now() - 15 * 60_000 ? ms : undefined; };
 const cameField = (where, v) => html`<label class="f">Goods came on<input class="in" type="datetime-local" ${where === 'phone' ? html`data-pu="came"` : html`data-model="rcCame"`} value="${v ?? localDT(Date.now())}" min="${localDT(Date.now() - 7 * 86_400_000)}" max="${localDT(Date.now())}"></label>`;
@@ -9388,7 +9413,7 @@ function paintPurchase(top) {
       <button type="button" class="btn wide" data-act="puAdd">+ Add a line</button>
       <div class="pu-tot" id="puTot">${puTotalsHtml()}</div>
       <button type="button" class="btn pri big wide" data-act="puReceive" ${puTotals().bad || !puTotals().n ? 'disabled' : ''}>Receive into ${d?.store ?? 'Bar'} · ${plural(puTotals().n, 'line')}</button>
-      <button type="button" class="btn wide" data-act="puHome">Cancel (the bill waits under "Not received yet")</button></div></main>`);
+      <button type="button" class="btn wide" data-act="puHome">Cancel (the bill waits under "Not received yet")</button></div>${pu.ask ? countedSheet(pu.ask, 'puAnswer') : ''}</main>`);
     return;
   }
   // The Purchase home: new bill, bills read but not received, and this week's received bills.
@@ -9421,14 +9446,18 @@ actions.puReceive = async () => {
   if (!(pu.vendor ?? '').trim()) { pu.msg = 'Type the supplier name.'; paintCount(); return; }
   if (used.some((u) => !u.x.ok)) { pu.msg = 'Each line needs a stock item and packs, or Leave out.'; paintCount(); return; }
   try {
-    await serveCall('POST', '/serve/purchase/receive', { billId: pu.billId ?? null, vendor: pu.vendor.trim(), invoiceNo: (pu.invoice ?? '').trim() || undefined, cameAt: cameAtOf(pu.came),
+    await serveCall('POST', '/serve/purchase/receive', { billId: pu.billId ?? null, vendor: pu.vendor.trim(), invoiceNo: (pu.invoice ?? '').trim() || undefined, cameAt: cameAtOf(pu.came), counted: pu.counted,
       lines: used.map(({ x }) => ({ itemId: x.it.id, packs: x.whole, loose: x.loose, costPerPack: x.cost === null ? undefined : String(x.cost) })) });
     const left = pu.lines.filter((l) => l.out).length;
     pu.doneText = `${pu.vendor}${pu.invoice ? ` · invoice ${pu.invoice}` : ''} · ${rs(puTotals().sum)} · ${plural(used.length, 'line')}${left ? ` · ${left} left out` : ''}`;
     sv.screen = 'pudone'; pu.msg = null;
-  } catch (e) { pu.msg = e.message; }
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'counted_since') { pu.ask = { countAt: Number(e.data.countAt), billDate: e.data.billDate || null }; pu.msg = null; }
+    else pu.msg = e.message;
+  }
   paintCount();
 };
+actions.puAnswer = (d) => { const pu = ui.sv.pu; pu.counted = d.a === 'x' ? undefined : d.a; pu.ask = null; if (d.a === 'x') return paintCount(); return actions.puReceive(); };
 
 /**
  * The Admin side's "Approve counts" (owner, 1 Dec 2026): only the counts waiting, each saying how many rows differ and what is
@@ -9517,7 +9546,7 @@ function paintCountSheet(top) {
   const open = (r) => html`<div class="ca-item ${fin(r) ? 'done' : ''} ${r.recount && !fin(r) ? 'again' : ''}" data-row="${r.id}">
       <div class="row between"><b>${r.name}</b>${r.recount && !fin(r) ? html`<span class="status warn">count again</span>` : q ? html`<span class="small quiet">${r.category}</span>` : ''}</div>
       <div class="ca-places">${box(r, 1)}${box(r, 2)}</div>
-      <div class="row between small"><span class="quiet ${r.inHand ? '' : 'ca-zero'}">In hand ${packText(r.inHand, r)}${sv.sold?.[r.id] && !fin(r) ? html` <span class="ca-sold">(${packText(sv.sold[r.id], r)} sold since)</span>` : ''}</span><span>Counted <b data-total="${r.id}">${totalText(r)}</b></span></div>
+      <div class="row between small"><span class="quiet ${r.inHand ? '' : 'ca-zero'}">In hand ${packText(r.inHand, r)} ${waitIcon(r)}${sv.sold?.[r.id] && !fin(r) ? html` <span class="ca-sold">(${packText(sv.sold[r.id], r)} sold since)</span>` : ''}</span><span>Counted <b data-total="${r.id}">${totalText(r)}</b></span></div>
       <div class="row between small"><span data-diff="${r.id}">${caDiff(r, caTotal(r))}</span><button class="btn sm" type="button" data-act="caDone" data-id="${r.id}">Done ✓</button></div></div>`;
   const slim = (r) => (sv.openFin === r.id ? open(r) : html`<button class="ca-item done ca-slim" type="button" data-act="caReopen" data-id="${r.id}">
       <span class="row between"><b>${r.name}</b>${caDiff(r, caTotal(r))}</span>

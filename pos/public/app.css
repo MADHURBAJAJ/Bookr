@@ -1612,3 +1612,11 @@ button.pf-row { cursor: pointer; }
 .pu-ln.bad { border-color: var(--warn-line); background: var(--warn-tint); }
 .pu-ln.out { opacity: .6; }
 .pu-tot { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 4px; }
+/* ⏳ an earlier count waiting, and "Were these counted?" (3 Dec 2026). */
+.wi { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--warn-tint); border: 1px solid var(--warn-line); color: var(--warn); font-size: 12px; line-height: 1; padding: 0; cursor: pointer; vertical-align: middle; }
+.wi-tip { background: var(--panel); color: var(--ink); border: 1px solid var(--warn-line); border-radius: 12px; padding: 14px; width: min(360px, 92vw); display: grid; gap: 8px; place-self: center; }
+.wi-tip p { margin: 0; }
+.pu-sheet { border: 1px solid var(--warn-line); background: var(--panel); border-radius: 14px; padding: 14px; display: grid; gap: 10px; box-shadow: 0 -8px 24px rgba(0,0,0,.16); }
+.sv .pu-sheet { position: fixed; left: 0; right: 0; bottom: 0; border-radius: 18px 18px 0 0; z-index: 20; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+.pu-sheet h3 { margin: 0; font-size: 18px; text-wrap: balance; }
+.pu-facts { border: 1px solid var(--warn-line); background: var(--warn-tint); border-radius: 10px; padding: 8px 10px; display: grid; gap: 2px; font-size: 13px; }

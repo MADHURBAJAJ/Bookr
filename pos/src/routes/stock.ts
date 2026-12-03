@@ -2,6 +2,7 @@
 // Every movement is a row that is never changed. A count records the difference from the book as a variance, which also
 // goes on the exceptions report; so does breakage.
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { all, isUniqueViolation, newId, one, stmt, type DB } from '../../../src/db';
 import { body, date, fail, optionalPaise, text } from '../../../src/http';
 import { requireAction, requireStaff } from '../auth';
@@ -377,14 +378,34 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
   // night's bar count saw them. A count after that time already took them in (as "over"): a correction at that count
   // says so, so the stock is not counted twice and that day's variance is explained by the purchase.
   let { t, shiftDay } = now;
-  const late = !opening && data.cameAt !== undefined && data.cameAt !== null && data.cameAt !== '';
-  if (late) {
+  let cameAt: number | null = null;
+  if (!opening && data.cameAt !== undefined && data.cameAt !== null && data.cameAt !== '') {
     const ca = Number(data.cameAt);
     if (!Number.isInteger(ca)) fail(400, 'Goods came on: choose a date and time.');
     if (ca > now.t + 60_000) fail(400, 'Goods came on cannot be in the future.');
     if (ca < now.t - 7 * 86_400_000) fail(400, 'Goods came on must be within the last 7 days.');
-    t = Math.min(ca, now.t); shiftDay = shiftDayAt(t, now.hour);
+    cameAt = Math.min(ca, now.t);
   }
+  // Counted already? (owner, 3 Dec 2026). When the bar was counted on or after the bill's date (read from the photo), or
+  // after the typed "Goods came on", the person is asked once: "Were these counted?" Yes: the goods go in just before
+  // that count (or at "Goods came on" if earlier). No: just after it (or at "Goods came on" if later). Otherwise as typed.
+  if (!opening) {
+    const billDate = data.billId ? await one<{ d: string | null }>(db, "SELECT json_extract(read_json, '$.billDate') AS d FROM purchase_bills WHERE id = ? AND business_id = ?", data.billId, bid) : null;
+    const dayStart = billDate?.d && /^\d{4}-\d{2}-\d{2}$/.test(billDate.d) ? Date.parse(`${billDate.d}T00:00:00+05:30`) : null;
+    const from = dayStart ?? cameAt;
+    const ids = [...new Set((data.lines as unknown[]).map((x) => (x as Record<string, unknown>)?.itemId).filter((x): x is string => typeof x === 'string'))];
+    const k = from !== null && from < now.t && ids.length ? await firstCountSince(db, bid, storeId, ids, from, now.t) : null;
+    if (k !== null) {
+      if (data.counted !== 'yes' && data.counted !== 'no') {
+        throw new HTTPException(409, { message: 'Were these counted in the bar count?', cause: { code: 'counted_since', countAt: String(k), billDate: billDate?.d ?? '' } });
+      }
+      const at = data.counted === 'yes' ? (cameAt !== null && cameAt < k ? cameAt : k - 60_000) : (cameAt !== null && cameAt > k ? cameAt : (cameAt === null ? now.t : k + 60_000));
+      if (at < now.t - 7 * 86_400_000) fail(400, 'That count is more than 7 days ago. Ask the manager to receive this bill on the PC.');
+      cameAt = Math.min(at, now.t);
+    }
+  }
+  const late = cameAt !== null && cameAt < now.t;
+  if (late) { t = cameAt!; shiftDay = shiftDayAt(t, now.hour); }
   const statements = [];
   // A bill photo read earlier: the goods are received against it, once.
   let billId: string | null = null;
@@ -406,7 +427,7 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
     const cost = optionalPaise(r, 'costPerPack', `Price per pack of ${i.name}`);
     statements.push(stmt(db, `INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, cost_per_pack_paise, ref, vendor, by_staff, by_server, shift_day, at, bill_id)
       VALUES (?, ?, ?, ?, 'purchase', ?, ?, ?, ?, ?, ?, ?, ?, ?)`, newId(), bid, i.id, storeId, qty, cost, invoice, vendor, by.staffId, by.serverId, shiftDay, t, billId));
-    if (late && t < now.t) {
+    if (late) {
       const k = await one<{ at: number; shift_day: string; counted_qty: number | null }>(db, `SELECT at, shift_day, counted_qty FROM stock_moves WHERE business_id = ? AND store_id = ? AND item_id = ?
         AND (kind = 'count' OR (kind = 'purchase' AND vendor = 'Opening stock' AND counted_qty IS NOT NULL)) AND at > ? AND at <= ? ORDER BY at LIMIT 1`, bid, storeId, i.id, t, now.t);
       if (k) statements.push(stmt(db, `INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, counted_qty, ref, by_staff, by_server, shift_day, at, bill_id)
@@ -417,6 +438,21 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
   }
   await db.batch(statements);
   return { billId, vendor, invoice, lines: data.lines.length };
+}
+
+/** The first time any of these items was counted in this store from `from` up to `to`: a count saved or approved (its
+ *  moves), or a count made and not yet approved (its lines). Dropped counts do not count. */
+async function firstCountSince(db: DB, bid: string, storeId: string, ids: string[], from: number, to: number) {
+  const marks = ids.map(() => '?').join(', ');
+  const r = await one<{ t: number | null }>(db, `SELECT min(t) AS t FROM (
+      SELECT at AS t FROM stock_moves WHERE business_id = ? AND store_id = ? AND item_id IN (${marks}) AND at >= ? AND at <= ?
+        AND (kind = 'count' OR (kind = 'purchase' AND vendor = 'Opening stock' AND counted_qty IS NOT NULL))
+      UNION ALL
+      SELECT CASE WHEN k.mode = 'after_shift' THEN coalesce(k.counted_at, l.at) ELSE l.at END AS t FROM stock_count_lines l JOIN stock_counts k ON k.id = l.count_id
+        WHERE k.business_id = ? AND k.store_id = ? AND k.status <> 'dropped' AND l.item_id IN (${marks})
+          AND CASE WHEN k.mode = 'after_shift' THEN coalesce(k.counted_at, l.at) ELSE l.at END BETWEEN ? AND ?)`,
+    bid, storeId, ...ids, from, to, bid, storeId, ...ids, from, to);
+  return r?.t ?? null;
 }
 
 // ---------- supplier bill photos, read by Claude

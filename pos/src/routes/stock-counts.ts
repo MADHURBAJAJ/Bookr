@@ -146,6 +146,19 @@ export async function countOut(db: DB, bid: string, k: CountRow) {
   const handAt = async (ts: number) => { if (!at.has(ts)) at.set(ts, await inHandAt(db, bid, s.id, ts)); return at.get(ts)!; };
   const names = await all<{ id: string; name: string }>(db, 'SELECT id, name FROM staff WHERE id IN (?, ?)', k.by_staff, k.decided_by);
   const phones = await all<{ id: string; name: string }>(db, 'SELECT id, name FROM servers WHERE id IN (?, ?)', k.by_server, k.decided_by_server);
+  // ⏳ (owner, 3 Dec 2026): the latest earlier count of this store still waiting, and for each item it found different,
+  // what was counted then. "In hand" does not take it in until it is approved.
+  const prev = await one<CountRow>(db, `SELECT * FROM stock_counts WHERE business_id = ? AND store_id = ? AND status IN ('waiting', 'sent_back') AND id <> ? AND created_at < ?
+    ORDER BY created_at DESC LIMIT 1`, bid, k.store_id, k.id, k.created_at);
+  const waiting = new Map<string, { at: number; counted: number; diff: number }>();
+  if (prev) {
+    for (const y of await all<{ item_id: string; place1: number; place2: number; at: number }>(db, 'SELECT item_id, place1, place2, at FROM stock_count_lines WHERE count_id = ?', prev.id)) {
+      const when = prev.mode === 'after_shift' ? (prev.counted_at ?? y.at) : y.at;
+      const was = (await handAt(when)).get(y.item_id) ?? 0;
+      const counted = y.place1 + y.place2;
+      if (counted !== was) waiting.set(y.item_id, { at: when, counted, diff: counted - was });
+    }
+  }
   const out = [];
   for (const g of groups) {
     const rows = [];
@@ -155,7 +168,7 @@ export async function countOut(db: DB, bid: string, k: CountRow) {
       const inHand = (await handAt(when)).get(i.id) ?? 0;
       const counted = x ? x.place1 + x.place2 : null;
       rows.push({ ...i, inHand, place1: x?.place1 ?? null, place2: x?.place2 ?? null, counted, diff: counted === null ? null : counted - inHand,
-        valuePaise: counted === null ? 0 : Math.round(((counted - inHand) * i.costPerPackPaise) / i.packSize), at: x?.at ?? null, recount: !!x?.recount });
+        valuePaise: counted === null ? 0 : Math.round(((counted - inHand) * i.costPerPackPaise) / i.packSize), at: x?.at ?? null, recount: !!x?.recount, waiting: waiting.get(i.id) ?? null });
     }
     out.push({ category: g.category, items: rows });
   }
@@ -234,6 +247,10 @@ export async function backCount(db: DB, bid: string, k: CountRow, data: Record<s
 export async function approveCount(db: DB, b: Business, k: CountRow, by: Actor) {
   if (k.status !== 'waiting') fail(409, 'Only a count waiting for you can be approved.');
   const bid = b.id;
+  // Oldest first (owner, 3 Dec 2026): a newer count approved before an older one would take the same shortage twice.
+  const older = await one<{ created_at: number; counted_at: number | null }>(db, `SELECT created_at, counted_at FROM stock_counts WHERE business_id = ? AND store_id = ?
+    AND status IN ('waiting', 'sent_back') AND id <> ? AND created_at < ? ORDER BY created_at LIMIT 1`, bid, k.store_id, k.id, k.created_at);
+  if (older) fail(409, `An earlier count of this store (${clock(b, older.counted_at ?? older.created_at).shiftDay}) is still waiting. Approve or drop it first.`);
   const { groups, count } = await countOut(db, bid, k);
   const st = [];
   const rows = groups.flatMap((g) => g.items).filter((r) => r.counted !== null);
