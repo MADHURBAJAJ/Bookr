@@ -3,10 +3,12 @@
 // Bar store. Payment is kept separate. The PC keeps receiving too. Every request checks, on the server, that the person
 // on the phone is active and ticked for Bar count; they reach only the Bar store, its bills and the stock item list.
 import { Hono } from 'hono';
-import { all, one } from '../../../src/db';
+import { all, now, one } from '../../../src/db';
 import { body, fail } from '../../../src/http';
 import { clock, loadBusiness } from '../util';
 import type { AppEnv } from '../types';
+import { approvalLists, approveBill, billDetail } from '../purchase-approval';
+import { sendSoon } from '../sync';
 import { currentServer } from './serve';
 import { readBillPhoto, receivePurchase } from './stock';
 
@@ -76,4 +78,31 @@ barPurchaseRoutes.post('/serve/purchase/receive', async (c) => {
   const b = await loadBusiness(db, sv.businessId);
   const r = await receivePurchase(db, sv.businessId, s.id, data, { ...clock(b), hour: b.shift_start_hour }, { staffId: null, serverId: sv.id });
   return c.json({ ok: true, ...r }, 201);
+});
+
+// Approve purchases on the phone (owner, 3 Dec 2026): the Staff app's Admin mode. Only people ticked Admin; the server
+// checks it on every request. Approving sends the bill to Bookr. Un-approving is on the PC.
+barPurchaseRoutes.get('/serve/approve-purchases', async (c) => {
+  const sv = await currentServer(c, 'admin');
+  return c.json(await approvalLists(c.env.DB, sv.businessId, now()));
+});
+barPurchaseRoutes.get('/serve/approve-purchases/:id', async (c) => {
+  const sv = await currentServer(c, 'admin');
+  const d = await billDetail(c.env.DB, sv.businessId, c.req.param('id'));
+  if (d.status !== 'received') fail(404, 'That bill was not found.');
+  return c.json(d);
+});
+barPurchaseRoutes.get('/serve/approve-purchases/:id/photo', async (c) => {
+  const sv = await currentServer(c, 'admin');
+  const pb = await one<{ photo_key: string | null }>(c.env.DB, 'SELECT photo_key FROM purchase_bills WHERE id = ? AND business_id = ?', c.req.param('id'), sv.businessId);
+  if (!pb?.photo_key || !c.env.BILLS) fail(404, 'Photo not found.');
+  const obj = await c.env.BILLS!.get(pb!.photo_key!);
+  if (!obj) fail(404, 'Photo not found.');
+  return new Response(obj!.body, { headers: { 'Content-Type': obj!.httpMetadata?.contentType ?? 'image/jpeg', 'Cache-Control': 'private, max-age=3600' } });
+});
+barPurchaseRoutes.post('/serve/approve-purchases/:id/approve', async (c) => {
+  const sv = await currentServer(c, 'admin');
+  const r = await approveBill(c.env.DB, sv.businessId, c.req.param('id'), { staffId: null, serverId: sv.id }, now());
+  sendSoon(c, sv.businessId);
+  return c.json(r);
 });

@@ -391,6 +391,8 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
   // says so, so the stock is not counted twice and that day's variance is explained by the purchase.
   let { t, shiftDay } = now;
   let cameAt: number | null = null;
+  // The date on the bill (typed, else read from the photo), kept on the bill for Bookr (3 Dec 2026).
+  let billDate: string | null = null;
   if (!opening && data.cameAt !== undefined && data.cameAt !== null && data.cameAt !== '') {
     const ca = Number(data.cameAt);
     if (!Number.isInteger(ca)) fail(400, 'Goods came on: choose a date and time.');
@@ -409,6 +411,7 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
     const read = data.billId ? await one<{ d: string | null; tm: string | null }>(db, "SELECT json_extract(read_json, '$.billDate') AS d, json_extract(read_json, '$.billTime') AS tm FROM purchase_bills WHERE id = ? AND business_id = ?", data.billId, bid) : null;
     const d = typedDate ?? read?.d ?? null;
     const okDate = d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
+    billDate = okDate;
     const tm = okDate && read?.d === okDate && typeof read?.tm === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(read.tm) ? read.tm : null;
     const billAt = okDate ? Date.parse(`${okDate}T${tm ?? '00:00'}:00+05:30`) : null;
     let from = billAt ?? cameAt;
@@ -451,7 +454,12 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
     if (!pb) fail(400, 'That bill photo was not found.');
     if (pb.status === 'received') fail(409, 'The goods on this bill were already received.');
     billId = pb.id;
-    statements.push(stmt(db, "UPDATE purchase_bills SET status = 'received', vendor = ?, invoice_no = ?, received_at = ? WHERE id = ? AND status = 'draft'", vendor, invoice, t, billId));
+    statements.push(stmt(db, "UPDATE purchase_bills SET status = 'received', vendor = ?, invoice_no = ?, received_at = ?, bill_date = ? WHERE id = ? AND status = 'draft'", vendor, invoice, t, billDate, billId));
+  } else if (!opening) {
+    // Received with no photo (3 Dec 2026): it becomes a bill too, so it can be approved and sent to Bookr.
+    billId = newId();
+    statements.push(stmt(db, `INSERT INTO purchase_bills (id, business_id, vendor, invoice_no, status, by_staff, by_server, created_at, received_at, bill_date)
+      VALUES (?, ?, ?, ?, 'received', ?, ?, ?, ?, ?)`, billId, bid, vendor, invoice, by.staffId, by.serverId, now.t, t, billDate));
   }
   for (const raw of data.lines) {
     const r = (raw ?? {}) as Record<string, unknown>;
