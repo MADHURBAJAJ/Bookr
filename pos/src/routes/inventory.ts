@@ -30,7 +30,7 @@ inventoryRoutes.get(`${B}/stock/shortages`, requireAction('stock.edit'), async (
   const since = Date.now() - days * DAY;
   const rows = await all<{ id: string; name: string; unit: string; pack_name: string; pack_size: number; cost_per_pack_paise: number; reorder_level: number;
     on_hand: number; used: number; first_at: number | null }>(db, `
-    SELECT i.id, i.name, i.unit, i.pack_name, i.pack_size, i.cost_per_pack_paise, i.reorder_level,
+    SELECT i.id, i.name, coalesce(i.unit_name, i.unit) AS unit, i.pack_name, i.pack_size, i.cost_per_pack_paise, i.reorder_level,
       coalesce((SELECT sum(m.qty) FROM stock_moves m WHERE m.item_id = i.id), 0) AS on_hand,
       coalesce((SELECT -sum(m.qty) FROM stock_moves m WHERE m.item_id = i.id AND m.at >= ? AND (m.kind IN ('sale', 'waste') OR (m.kind = 'count' AND m.qty < 0))), 0) AS used,
       (SELECT min(m.at) FROM stock_moves m WHERE m.item_id = i.id) AS first_at
@@ -67,7 +67,7 @@ inventoryRoutes.get(`${B}/stock/consumption`, requireAction('stock.edit'), async
   const storeId = c.req.query('storeId') || null;
   if (storeId && !(await one(db, 'SELECT 1 FROM stock_stores WHERE id = ? AND business_id = ?', storeId, bid))) fail(400, 'Store not found.');
   const rows = await all<{ id: string; name: string; unit: string; pack_size: number; cost_per_pack_paise: number; sold: number; waste: number; missing: number; extra: number }>(db, `
-    SELECT i.id, i.name, i.unit, i.pack_size, i.cost_per_pack_paise,
+    SELECT i.id, i.name, coalesce(i.unit_name, i.unit) AS unit, i.pack_size, i.cost_per_pack_paise,
       coalesce(-sum(CASE WHEN m.kind = 'sale' THEN m.qty END), 0) AS sold,
       coalesce(-sum(CASE WHEN m.kind = 'waste' THEN m.qty END), 0) AS waste,
       coalesce(-sum(CASE WHEN m.kind = 'count' AND m.qty < 0 THEN m.qty END), 0) AS missing,
@@ -116,7 +116,7 @@ inventoryRoutes.get(`${B}/stock/consumption/item`, requireAction('stock.edit'), 
   const to = date({ d: c.req.query('to') ?? '' }, 'd', 'To');
   if (from > to) fail(400, 'From must be on or before To.');
   const storeId = c.req.query('storeId') || null;
-  const item = await one<{ id: string; name: string; unit: string }>(db, 'SELECT id, name, unit FROM stock_items WHERE id = ? AND business_id = ?', c.req.query('itemId') ?? '', bid);
+  const item = await one<{ id: string; name: string; unit: string }>(db, 'SELECT id, name, coalesce(unit_name, unit) AS unit FROM stock_items WHERE id = ? AND business_id = ?', c.req.query('itemId') ?? '', bid);
   if (!item) fail(404, 'Stock item not found.');
   // For one store: only dishes whose station takes stock from it (bar dishes from the Bar, the rest from the Kitchen), as at the KOT.
   let stations: string[] | null = null;
@@ -163,7 +163,7 @@ inventoryRoutes.get(`${B}/stock/purchases`, requireAction('stock.edit'), async (
   if (from > to) fail(400, 'From must be on or before To.');
   const rows = await all<{ id: string; at: number; shift_day: string; vendor: string | null; ref: string | null; bill_id: string | null; store: string; item: string; unit: string;
     pack_name: string; pack_size: number; qty: number; cost: number | null; prev: number | null; by_name: string | null; photo: number }>(db, `
-    SELECT m.id, m.at, m.shift_day, m.vendor, m.ref, m.bill_id, s.name AS store, i.name AS item, i.unit, i.pack_name, i.pack_size, m.qty, m.cost_per_pack_paise AS cost,
+    SELECT m.id, m.at, m.shift_day, m.vendor, m.ref, m.bill_id, s.name AS store, i.name AS item, coalesce(i.unit_name, i.unit) AS unit, i.pack_name, i.pack_size, m.qty, m.cost_per_pack_paise AS cost,
       (SELECT p.cost_per_pack_paise FROM stock_moves p WHERE p.item_id = m.item_id AND p.kind = 'purchase' AND p.cost_per_pack_paise IS NOT NULL
          AND (p.at < m.at OR (p.at = m.at AND p.rowid < m.rowid)) ORDER BY p.at DESC, p.rowid DESC LIMIT 1) AS prev,
       coalesce(st.name, sv.name || ' (phone)') AS by_name, (SELECT pb.photo_key IS NOT NULL FROM purchase_bills pb WHERE pb.id = m.bill_id) AS photo

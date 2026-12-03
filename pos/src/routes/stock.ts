@@ -29,7 +29,7 @@ async function store(db: DB, bid: string, id: unknown, label = 'Store') {
 }
 async function item(db: DB, bid: string, id: unknown) {
   const i = await one<{ id: string; name: string; unit: string; pack_size: number; cost_per_pack_paise: number }>(db,
-    'SELECT id, name, unit, pack_size, cost_per_pack_paise FROM stock_items WHERE id = ? AND business_id = ?', id, bid);
+    'SELECT id, name, coalesce(unit_name, unit) AS unit, pack_size, cost_per_pack_paise FROM stock_items WHERE id = ? AND business_id = ?', id, bid);
   if (!i) fail(400, 'Stock item not found.');
   return i;
 }
@@ -42,7 +42,7 @@ stockRoutes.get(`${B}/stock`, requireAction('stock.edit'), async (c) => {
   const db = c.env.DB;
   const stores = await all<{ id: string; name: string; kind: string }>(db, 'SELECT id, name, kind FROM stock_stores WHERE business_id = ? ORDER BY created_at', bid);
   const items = await all<{ id: string; name: string; unit: string; pack_name: string; pack_size: number; cost_per_pack_paise: number; reorder_level: number; active: number; category: string | null }>(db,
-    'SELECT id, name, unit, pack_name, pack_size, cost_per_pack_paise, reorder_level, active, category FROM stock_items WHERE business_id = ? ORDER BY name', bid);
+    'SELECT id, name, coalesce(unit_name, unit) AS unit, pack_name, pack_size, cost_per_pack_paise, reorder_level, active, category FROM stock_items WHERE business_id = ? ORDER BY name', bid);
   const sums = await all<{ item_id: string; store_id: string; q: number }>(db, 'SELECT item_id, store_id, sum(qty) AS q FROM stock_moves WHERE business_id = ? GROUP BY item_id, store_id', bid);
   const recipes = await all(db, `SELECT r.menu_item_id AS menuItemId, m.name AS menuItem, r.stock_item_id AS stockItemId, r.qty FROM recipes r JOIN menu_items m ON m.id = r.menu_item_id
     WHERE r.business_id = ? ORDER BY m.name`, bid);
@@ -70,9 +70,14 @@ stockRoutes.post(`${B}/stock/stores`, requireAction('stock.edit'), async (c) => 
 });
 
 function itemFields(data: Record<string, unknown>) {
-  if (!['ml', 'pcs', 'g'].includes(data.unit as string)) fail(400, 'Unit must be ml, pcs or g.');
+  // Counted in (owner, 3 Dec 2026): ml, g, pcs or a unit the business names itself (packet, stick, sachet), letters only.
+  const raw = typeof data.unit === 'string' ? data.unit.trim().toLowerCase() : '';
+  const unit = ({ piece: 'pcs', pieces: 'pcs', pc: 'pcs' } as Record<string, string>)[raw] ?? raw;
+  if (!/^[a-z]{1,15}$/.test(unit)) fail(400, 'Counted in: a unit of 1 to 15 letters, such as ml, g, pcs or packet.');
   return {
-    name: text(data, 'name', 'Item name', { max: 80 })!, unit: data.unit as string, pack_name: text(data, 'packName', 'Pack name', { optional: true, max: 20 }) ?? 'pack',
+    name: text(data, 'name', 'Item name', { max: 80 })!, unit,
+    // Kept as pcs with the business's own name for it (migration 0068), so every rule for pieces still applies.
+    base: ['ml', 'g', 'pcs'].includes(unit) ? unit : 'pcs', unit_name: ['ml', 'g', 'pcs'].includes(unit) ? null : unit, pack_name: text(data, 'packName', 'Pack name', { optional: true, max: 20 }) ?? 'pack',
     pack_size: whole(data.packSize, 'Units in a pack'), cost_per_pack_paise: optionalPaise(data, 'costPerPack', 'Cost per pack') ?? 0,
     reorder_level: whole(data.reorderLevel ?? 0, 'Reorder level', 0), active: data.active === false ? 0 : 1,
     // Its category for count sheets (27 Nov 2026), e.g. Whisky, Beer, Cigarettes.
@@ -86,8 +91,8 @@ stockRoutes.post(`${B}/stock/items`, requireAction('stock.edit'), async (c) => {
   const id = newId();
   try {
     await c.env.DB.batch([
-      stmt(c.env.DB, 'INSERT INTO stock_items (id, business_id, name, unit, pack_name, pack_size, cost_per_pack_paise, reorder_level, active, created_at, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        id, bid, f.name, f.unit, f.pack_name, f.pack_size, f.cost_per_pack_paise, f.reorder_level, f.active, Date.now(), f.category),
+      stmt(c.env.DB, 'INSERT INTO stock_items (id, business_id, name, unit, unit_name, pack_name, pack_size, cost_per_pack_paise, reorder_level, active, created_at, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, bid, f.name, f.base, f.unit_name, f.pack_name, f.pack_size, f.cost_per_pack_paise, f.reorder_level, f.active, Date.now(), f.category),
       audit(c.env.DB, bid, c.get('staff').id, 'stock_item.create', 'stock_items', id, null, f),
     ]);
   } catch (e) {
@@ -100,13 +105,16 @@ stockRoutes.post(`${B}/stock/items`, requireAction('stock.edit'), async (c) => {
 stockRoutes.put(`${B}/stock/items/:id`, requireAction('stock.edit'), async (c) => {
   const bid = c.get('businessId');
   const id = c.req.param('id');
-  const before = await one(c.env.DB, 'SELECT name, unit, pack_name, pack_size, cost_per_pack_paise, reorder_level, active, category FROM stock_items WHERE id = ? AND business_id = ?', id, bid);
+  const before = await one(c.env.DB, 'SELECT name, coalesce(unit_name, unit) AS unit, pack_name, pack_size, cost_per_pack_paise, reorder_level, active, category FROM stock_items WHERE id = ? AND business_id = ?', id, bid);
   if (!before) fail(404, 'Stock item not found.');
   const f = itemFields(await body(c));
-  if (f.unit !== before.unit && (await one(c.env.DB, 'SELECT 1 FROM stock_moves WHERE item_id = ? LIMIT 1', id))) fail(409, 'This item has stock movements; its unit cannot change.');
+  // Naming pieces (pcs to packet, packet to stick) keeps the numbers as they are, so it is allowed with stock already
+  // moved; ml, g and pieces cannot change into each other then.
+  const baseOf = (u: string) => (['ml', 'g'].includes(u) ? u : 'pcs');
+  if (baseOf(f.unit) !== baseOf(String(before.unit)) && (await one(c.env.DB, 'SELECT 1 FROM stock_moves WHERE item_id = ? LIMIT 1', id))) fail(409, 'This item has stock movements; its unit cannot change.');
   await c.env.DB.batch([
-    stmt(c.env.DB, 'UPDATE stock_items SET name = ?, unit = ?, pack_name = ?, pack_size = ?, cost_per_pack_paise = ?, reorder_level = ?, active = ?, category = ? WHERE id = ?',
-      f.name, f.unit, f.pack_name, f.pack_size, f.cost_per_pack_paise, f.reorder_level, f.active, f.category, id),
+    stmt(c.env.DB, 'UPDATE stock_items SET name = ?, unit = ?, unit_name = ?, pack_name = ?, pack_size = ?, cost_per_pack_paise = ?, reorder_level = ?, active = ?, category = ? WHERE id = ?',
+      f.name, f.base, f.unit_name, f.pack_name, f.pack_size, f.cost_per_pack_paise, f.reorder_level, f.active, f.category, id),
     audit(c.env.DB, bid, c.get('staff').id, 'stock_item.update', 'stock_items', id, before, f),
   ]);
   return c.json({ ok: true });
@@ -165,7 +173,7 @@ const CocktailReading = z.object({
 const MAX_COCKTAILS = 60;
 const pourSizes = (data: Record<string, unknown>): Pours => ({ peg: whole(data.peg ?? 30, 'Peg size', 5, 200), large: whole(data.large ?? 60, 'Large peg size', 5, 400), glass: whole(data.glass ?? 150, 'Glass of wine', 50, 500) });
 const loadStock = async (db: DB, bid: string): Promise<StockLite[]> =>
-  (await all<{ id: string; name: string; unit: string; pack_size: number }>(db, 'SELECT id, name, unit, pack_size FROM stock_items WHERE business_id = ? AND active = 1 ORDER BY name', bid))
+  (await all<{ id: string; name: string; unit: string; pack_size: number }>(db, 'SELECT id, name, coalesce(unit_name, unit) AS unit, pack_size FROM stock_items WHERE business_id = ? AND active = 1 ORDER BY name', bid))
     .map((x) => ({ id: x.id, name: x.name, unit: x.unit, packSize: x.pack_size }));
 const drinkKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -304,7 +312,7 @@ stockRoutes.post(`${B}/stock/recipes/apply`, requireAction('stock.edit'), async 
   if (!Array.isArray(data.recipes) || !data.recipes.length || data.recipes.length > 500) fail(400, 'Approve at least one recipe.');
   const rawNew = Array.isArray(data.newItems) ? (data.newItems as Record<string, unknown>[]) : [];
   if (rawNew.length > 500) fail(400, 'Too many new stock items at once.');
-  const existing = await all<{ id: string; name: string; unit: string }>(db, 'SELECT id, name, unit FROM stock_items WHERE business_id = ?', bid);
+  const existing = await all<{ id: string; name: string; unit: string }>(db, 'SELECT id, name, coalesce(unit_name, unit) AS unit FROM stock_items WHERE business_id = ?', bid);
   const t = Date.now();
   const made = new Map<string, string>();      // new key → stock item id
   const creates: ReturnType<typeof stmt>[] = [];
@@ -321,8 +329,8 @@ stockRoutes.post(`${B}/stock/recipes/apply`, requireAction('stock.edit'), async 
     const id = newId();
     made.set(n.key, id);
     existing.push({ id, name: f.name, unit: f.unit });
-    creates.push(stmt(db, 'INSERT INTO stock_items (id, business_id, name, unit, pack_name, pack_size, cost_per_pack_paise, reorder_level, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1, ?)',
-      id, bid, f.name, f.unit, f.pack_name, f.pack_size, t));
+    creates.push(stmt(db, 'INSERT INTO stock_items (id, business_id, name, unit, unit_name, pack_name, pack_size, cost_per_pack_paise, reorder_level, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?)',
+      id, bid, f.name, f.base, f.unit_name, f.pack_name, f.pack_size, t));
     createdList.push({ id, ...f });
   }
   const menuIds = (data.recipes as Record<string, unknown>[]).map((r) => r?.menuItemId);
@@ -555,7 +563,7 @@ export async function readBillPhoto(env: AppEnv['Bindings'], bid: string, type: 
   if (today!.n >= limit) error = `Today's limit of ${limit} bill readings is used up. Type this bill in; the photo is kept.`;
   else {
     const items = await all<{ id: string; name: string; unit: string; pack_name: string; pack_size: number }>(db,
-      'SELECT id, name, unit, pack_name, pack_size FROM stock_items WHERE business_id = ? AND active = 1 ORDER BY name', bid);
+      'SELECT id, name, coalesce(unit_name, unit) AS unit, pack_name, pack_size FROM stock_items WHERE business_id = ? AND active = 1 ORDER BY name', bid);
     try {
       const r = await readWithClaude(env, { bytes, mediaType: type }, billInstructions(items), BillReading);
       read = r.data;
@@ -729,7 +737,7 @@ stockRoutes.get(`${B}/stock/report`, requireAction('stock.edit'), async (c) => {
   const s = await store(db, bid, c.req.query('storeId'));
   const rows = await all<{ id: string; name: string; unit: string; pack_size: number; cost_per_pack_paise: number; opening: number; purchase: number; transfer_in: number;
     transfer_out: number; sale: number; waste: number; count: number }>(db, `
-    SELECT i.id, i.name, i.unit, i.pack_size, i.cost_per_pack_paise,
+    SELECT i.id, i.name, coalesce(i.unit_name, i.unit) AS unit, i.pack_size, i.cost_per_pack_paise,
       coalesce(sum(CASE WHEN m.shift_day < ? THEN m.qty END), 0) AS opening,
       coalesce(sum(CASE WHEN m.shift_day BETWEEN ? AND ? AND m.kind = 'purchase' THEN m.qty END), 0) AS purchase,
       coalesce(sum(CASE WHEN m.shift_day BETWEEN ? AND ? AND m.kind = 'transfer_in' THEN m.qty END), 0) AS transfer_in,

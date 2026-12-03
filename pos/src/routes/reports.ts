@@ -284,7 +284,7 @@ export async function dailyCheckData(db: DB, b: Business, bid: string, day: stri
         AND NOT EXISTS (SELECT 1 FROM room_invoices i WHERE i.stay_id = s.id) ORDER BY s.checked_out_at`, bid,
       Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10), b.shift_start_hour) - 19_800_000,
       Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10), b.shift_start_hour) - 19_800_000 + 86_400_000),
-    cancelReturns: await all(db, `SELECT i.name, ss.name AS store, i.unit, sum(m.qty) AS qty FROM stock_moves m JOIN stock_items i ON i.id = m.item_id
+    cancelReturns: await all(db, `SELECT i.name, ss.name AS store, coalesce(i.unit_name, i.unit) AS unit, sum(m.qty) AS qty FROM stock_moves m JOIN stock_items i ON i.id = m.item_id
       JOIN stock_stores ss ON ss.id = m.store_id WHERE m.business_id = ? AND m.shift_day = ? AND m.kind = 'sale' AND m.qty > 0 AND m.ref LIKE '% · cancelled'
       GROUP BY i.id, ss.id ORDER BY i.name`, bid, day),
     serving: await servingOfDay(db, bid, day),
@@ -674,7 +674,7 @@ reportRoutes.get(`${B}/reports/losses`, requireAction('reports.view'), async (c)
     all(db, `SELECT e.kind, e.ref, e.amount_paise AS amountPaise, e.reason, e.detail, coalesce(s.name, '') AS byName, e.shift_day AS day, e.at
       FROM pos_events e LEFT JOIN staff s ON s.id = e.by_staff
       WHERE e.business_id = ? AND e.shift_day BETWEEN ? AND ? AND e.kind IN ('kot_cancel', 'void', 'discount', 'comp', 'credit_note') ORDER BY e.at`, bid, from, to),
-    all(db, `SELECT i.name, i.unit, m.kind, sum(-m.qty) AS qty, round(sum(-m.qty * i.cost_per_pack_paise * 1.0 / i.pack_size)) AS valuePaise
+    all(db, `SELECT i.name, coalesce(i.unit_name, i.unit) AS unit, m.kind, sum(-m.qty) AS qty, round(sum(-m.qty * i.cost_per_pack_paise * 1.0 / i.pack_size)) AS valuePaise
       FROM stock_moves m JOIN stock_items i ON i.id = m.item_id
       WHERE m.business_id = ? AND m.shift_day BETWEEN ? AND ? AND (m.kind = 'waste' OR (m.kind = 'count' AND m.qty < 0))
       GROUP BY i.id, m.kind ORDER BY valuePaise DESC`, bid, from, to),

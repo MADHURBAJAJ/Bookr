@@ -325,7 +325,7 @@ staffReportRoutes.get('/serve/reports/daily', async (c) => {
     all<{ guest: string | null; reason: string | null; paise: number; by: string | null }>(db, `SELECT p.comp_guest AS guest, p.comp_reason AS reason, p.amount_paise AS paise, s.name AS "by"
       FROM payments p LEFT JOIN staff s ON s.id = p.by_staff WHERE p.business_id = ? AND p.shift_day = ? AND p.mode = 'comp' ORDER BY p.at`, bid, day),
     // The bar's counts of the day, item by item, at cost, under each item's stock category.
-    all<{ name: string; category: string | null; unit: string; qty: number; costPaise: number | null; countId: string; at: number }>(db, `SELECT i.name, i.category, i.unit, m.qty,
+    all<{ name: string; category: string | null; unit: string; qty: number; costPaise: number | null; countId: string; at: number }>(db, `SELECT i.name, i.category, coalesce(i.unit_name, i.unit) AS unit, m.qty,
         CASE WHEN i.cost_per_pack_paise IS NULL OR i.pack_size IS NULL OR i.pack_size = 0 THEN NULL ELSE round(m.qty * i.cost_per_pack_paise * 1.0 / i.pack_size) END AS costPaise,
         m.ref AS countId, m.at
       FROM stock_moves m JOIN stock_items i ON i.id = m.item_id JOIN stock_stores ss ON ss.id = m.store_id

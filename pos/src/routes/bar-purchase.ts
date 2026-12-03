@@ -27,7 +27,7 @@ barPurchaseRoutes.get('/serve/purchase', async (c) => {
   const t = Date.now();
   const [items, drafts, received] = await Promise.all([
     all<{ id: string; name: string; unit: string; packName: string; packSize: number; costPerPackPaise: number | null }>(db,
-      `SELECT id, name, unit, pack_name AS packName, pack_size AS packSize, cost_per_pack_paise AS costPerPackPaise FROM stock_items
+      `SELECT id, name, coalesce(unit_name, unit) AS unit, pack_name AS packName, pack_size AS packSize, cost_per_pack_paise AS costPerPackPaise FROM stock_items
        WHERE business_id = ? AND active = 1 ORDER BY name`, sv.businessId),
     all<{ id: string; at: number; vendor: string | null; invoiceNo: string | null; read: string | null; error: string | null; by: string | null }>(db,
       `SELECT pb.id, pb.created_at AS at, pb.vendor, pb.invoice_no AS invoiceNo, pb.read_json AS read, pb.read_error AS error, coalesce(sv.name, st.name) AS by
