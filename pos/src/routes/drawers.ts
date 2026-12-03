@@ -106,7 +106,10 @@ export function readCounted(data: Record<string, unknown>) {
     counted[note] = n;
     paise += n * Number(note) * 100;
   }
-  const loose = parsePaise(typeof raw.loose === 'string' && raw.loose ? raw.loose : '0');
+  // A count left blank is refused (owner, 3 Dec 2026: a handover saved as ₹0 because nothing was typed). No cash is typed as 0.
+  const typed = (typeof raw.loose === 'string' && raw.loose.trim() !== '') || typeof raw.loose === 'number' || paise > 0;
+  if (!typed) fail(400, 'Type the cash counted. If there is no cash in the drawer, type 0.');
+  const loose = parsePaise(typeof raw.loose === 'string' && raw.loose.trim() ? raw.loose.trim() : typeof raw.loose === 'number' ? String(raw.loose) : '0');
   if (loose === null || loose < 0) fail(400, 'Coins and small notes must be an amount in rupees.');
   counted.loose_paise = loose;
   return { counted, countedPaise: paise + loose };
@@ -117,6 +120,8 @@ export function readCounted(data: Record<string, unknown>) {
 export function countResult(data: Record<string, unknown>, countedPaise: number, expected: number) {
   const diff = countedPaise - expected;
   const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 200) : '';
+  // The reason in words (owner, 3 Dec 2026: "654" was taken as a reason).
+  if (diff !== 0 && reason && !/\p{L}{2,}/u.test(reason)) fail(400, 'Write the reason in words (for example, change given short).');
   if (diff !== 0 && !reason) throw new HTTPException(400, { message: `The drawer should hold ${rs(expected)}; counted ${rs(countedPaise)}: ${diff < 0 ? 'short' : 'over'} by ${rs(Math.abs(diff))}. Give a reason.`,
     cause: { code: 'count_differs', expectedPaise: String(expected), differencePaise: String(diff) } });
   return { diff, reason: diff === 0 ? null : reason };

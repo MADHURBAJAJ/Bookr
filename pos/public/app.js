@@ -4664,7 +4664,7 @@ function cashBookView() {
   const f = ui.cbF;
   const amt = (k, ph = 'Amount (₹)') => html`<label class="f">${ph}<input class="in" inputmode="decimal" data-model="${k}" value="${ui[k] ?? ''}"></label>`;
   const cd = ui.cbDiff;
-  const countBox = html`${amt('cbCounted', 'Cash counted (₹) · the total')}
+  const countBox = html`${amt('cbCounted', 'Cash counted (₹) · the total, 0 if none')}
     ${cd ? html`<div class="sums"><div><span>Should hold</span><span>${rs(cd.expected)}</span></div><div class="big" style="color:var(--bad)"><span>${cd.diff < 0 ? 'Short' : 'Over'}</span><span>${rs(Math.abs(cd.diff))}</span></div></div>
       <label class="f">Reason for the difference (required)<input class="in" data-model="cbReason" value="${ui.cbReason ?? ''}" autofocus></label>` : ''}`;
   const form = () => {
@@ -4780,7 +4780,9 @@ actions.cbNewHead = async () => {
   ui.cb.heads = [...ui.cb.heads, { id: r.id, name: r.name }]; ui.cbHead = r.id; rerender();
 };
 /** The drawer's count, total only (owner, 2 Dec 2026). The expected amount comes back only after counting, with the reason asked. */
-const cbCount = () => ({ loose: ui.cbCounted || '0' });
+const cbCount = () => ({ loose: (ui.cbCounted ?? '').trim() });
+/** A count left blank is not sent (owner, 3 Dec 2026): no cash is typed as 0. */
+const cbBlank = () => { if ((ui.cbCounted ?? '').trim() !== '') return false; ui.error = 'Type the cash counted. If there is no cash in the drawer, type 0.'; rerender(); return true; };
 const cbTry = async (fn) => {
   try { return await fn(); } catch (e) {
     if (e instanceof ApiError && e.code === 'count_differs') { ui.cbDiff = { expected: Number(e.data.expectedPaise), diff: Number(e.data.differencePaise) }; ui.error = null; rerender(); return null; }
@@ -4789,6 +4791,7 @@ const cbTry = async (fn) => {
   }
 };
 actions.cbDrawer = async (d) => {
+  if (cbBlank()) return;
   const away = d.f === 'handover' && ui.cbDz?.drawer?.heldBy !== me.staff.id;
   if (away && !ui.cbHere) { ui.error = `Say whether ${ui.cbDz.drawer.holder} is here.`; rerender(); return; }
   const path = d.f === 'takeover' || (away && ui.cbHere === 'no') ? 'takeover' : d.f === 'count' ? 'count' : 'handover';
@@ -4797,6 +4800,7 @@ actions.cbDrawer = async (d) => {
   flash = { kind: r.differencePaise ? 'warn' : 'ok', text: r.message }; ui.cbF = null; me = await api('GET', '/me'); route();
 };
 actions.cbClose = async () => {
+  if (cbBlank()) return;
   const r = await cbTry(() => api('POST', `${B()}/shifts/${ui.cb.today}/close`, { counted: cbCount(), reason: ui.cbReason, openingFloat: '0', djuboReason: ui.cbDjuboReason, deskReason: ui.cbDeskReason }));
   if (!r) return;
   flash = { kind: r.differencePaise ? 'warn' : 'ok', text: `${dayName(ui.cb.today)} closed. ${r.message}` }; ui.cbF = null; me = await api('GET', '/me'); route();
@@ -4832,7 +4836,7 @@ actions.reopenShift = async (d) => {
 };
 actions.closeShift = async () => {
   const counted = {}; for (const [k, v] of Object.entries(ui.counts)) counted[k] = Number(v) || 0;
-  counted.loose = ui.loose || '0';
+  counted.loose = (ui.loose ?? '').trim();
   try {
     const r = await api('POST', `${B()}/shifts/${ui.s.shiftDay}/close`, { openingFloat: ui.floatSet ? undefined : ui.float || '0', counted, reason: ui.reason, deskReason: ui.deskReason, djuboReason: ui.djuboReason });
     flash = { kind: r.differencePaise ? 'warn' : 'ok', text: r.noCount ? r.message : `Day closed. ${r.message}` }; me = await api('GET', '/me'); route();
