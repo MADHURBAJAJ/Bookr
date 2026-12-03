@@ -5541,10 +5541,20 @@ actions.buyCopy = async (d) => {
 };
 // Approve a purchase bill (owner, 3 Dec 2026): a received bill waits until the owner or a manager (here) or an admin on
 // the phone approves it; approving sends it to Bookr. Un-approve sends it to Bookr as cancelled.
+// Bookr's answer on a bill (3 Dec 2026): a rejected one is shown to the admin with Bookr's reason.
+const bookrSays = (bk) => (!bk ? null : bk.state === 'rejected' ? { bad: true, text: `Bookr rejected it: ${bk.error || 'no reason given'}` }
+  : bk.state === 'waiting' ? { bad: false, text: bk.error ? `Not sent to Bookr yet (${bk.error})` : 'Sending to Bookr…' }
+  : { bad: false, text: bk.sent === 'cancelled' ? 'Bookr took it off the accounts' : 'In Bookr\'s accounts' });
 const puWaits = (r) => !r.opening && r.billId && r.approval !== 'approved';
-const puBadge = (r) => (r.opening || !r.billId ? '' : r.approval === 'approved' ? html` <span class="tag-new">Approved</span>` : html` <span class="tag-check">Waiting for approval</span>`);
+const puBadge = (r) => (r.opening || !r.billId ? '' : r.bookr?.state === 'rejected' ? html` <span class="tag-check">Bookr rejected</span>`
+  : r.approval === 'approved' ? html` <span class="tag-new">Approved</span>` : html` <span class="tag-check">Waiting for approval</span>`);
 function puActions(r) {
   if (r.opening || !r.billId) return '';
+  const bk = bookrSays(r.bookr);
+  return html`${bk ? html`<p class="small" style="margin:4px 0;${bk.bad ? 'color:var(--bad);font-weight:650' : ''}">${bk.text}${bk.bad ? '. Fix it, then un-approve and approve again to resend.' : ''}</p>` : ''}${puAct(r)}`;
+}
+function puAct(r) {
+  if (r.approval !== 'approved' && r.amountPaise <= 0) return html`<p class="small quiet" style="margin:6px 0 10px">No prices on this bill, so its total is ₹0. Bookr needs the total, so it can't be approved yet.</p>`;
   if (r.approval !== 'approved') return html`<div class="row" style="margin:6px 0 10px"><button class="btn pri" type="button" data-act="puApprove" data-id="${r.billId}" data-k="${r.key}">Approve ${rs(r.amountPaise)}</button>
     <span class="small quiet">Sends it to Bookr's accounts.${r.approval === 'cancelled' ? ' It was un-approved before.' : ''}</span></div>`;
   if (ui.puUnask === r.billId) return html`<div class="row" style="margin:6px 0 10px"><span>Un-approve? Bookr takes it off the accounts.</span>
@@ -5575,7 +5585,7 @@ function purchasesTab() {
       ${p.receipts.map((r) => html`<details class="receipt-row" ${ui.puOpen === r.key ? 'open' : ''}><summary><span><strong>${r.opening ? 'Opening stock' : r.vendor}</strong>${r.invoice ? ` · ${r.invoice}` : ''} · ${dayName(r.day)} · ${r.store}${r.priceRises ? html` <span class="tag-check">${plural(r.priceRises, 'price rise')}</span>` : ''}${puBadge(r)}</span><span>${rs(r.amountPaise)}</span></summary>
         <div class="scroll"><table class="t"><thead><tr><th>Item</th><th class="num">Packs</th><th class="num">Price a pack</th><th class="num">Amount</th></tr></thead><tbody>
           ${r.lines.map((l) => html`<tr><td>${l.item}</td><td class="num">${l.packs} ${l.packName}${l.packs === 1 ? '' : 's'}</td><td class="num">${l.costPerPackPaise != null ? rs(l.costPerPackPaise) : '—'}${l.risePct ? html`<div class="small" style="color:${l.risePct > 0 ? 'var(--bad)' : 'var(--go-dark)'}">${l.risePct > 0 ? '+' : ''}${l.risePct}% on ${rs(l.prevCostPerPackPaise)}</div>` : ''}</td><td class="num">${rs(l.amountPaise)}</td></tr>`)}</tbody></table></div>
-        <p class="small quiet">${r.by ? `Received by ${r.by}` : ''}${r.photo ? html` · <a href="/api${B()}/stock/bills/${r.billId}/photo" target="_blank" rel="noopener">See the bill photo</a>` : ''}${r.approval === 'approved' ? html` · <strong>Approved by ${r.approvedBy ?? '—'}, ${dateTime(r.approvedAt)} · sent to Bookr</strong>` : ''}</p>
+        <p class="small quiet">${r.by ? `Received by ${r.by}` : ''}${r.photo ? html` · <a href="/api${B()}/stock/bills/${r.billId}/photo" target="_blank" rel="noopener">See the bill photo</a>` : ''}${r.approval === 'approved' ? html` · <strong>Approved by ${r.approvedBy ?? '—'}, ${dateTime(r.approvedAt)}</strong>` : ''}</p>
         ${puActions(r)}</details>`)}`
       : html`<p class="quiet">Nothing received in these dates.</p>`}</section>`;
 }
@@ -8493,7 +8503,8 @@ function paintApprove() {
   const err = sv.err ? html`<p class="sv-err" role="alert">${sv.err}</p>` : '';
   const card = (b, open) => html`<button class="ca-card ap-card" type="button" data-act="apOpen" data-id="${b.id}"><span class="row between"><b>${b.vendor ?? 'Bill'}</b><b>${r0(b.totalPaise)}</b></span>
     <span class="small quiet">${b.invoiceNo ? `Bill ${b.invoiceNo} · ` : ''}${b.billDate ? rpWd(b.billDate) : ''}${b.store ? ` · ${b.store}` : ''} · ${plural(b.lines, 'line')}</span>
-    <span class="small quiet">${open ? `Received${b.receivedBy ? ` by ${b.receivedBy}` : ''}${b.receivedAt ? `, ${dateTime(b.receivedAt)}` : ''}${b.approval === 'cancelled' ? ' · un-approved before' : ''}` : `Approved by ${b.approvedBy ?? '—'}, ${dateTime(b.approvedAt)}`}</span></button>`;
+    <span class="small quiet">${open ? `Received${b.receivedBy ? ` by ${b.receivedBy}` : ''}${b.receivedAt ? `, ${dateTime(b.receivedAt)}` : ''}${b.approval === 'cancelled' ? ' · un-approved before' : ''}` : `Approved by ${b.approvedBy ?? '—'}, ${dateTime(b.approvedAt)}`}</span>
+    ${b.bookr?.state === 'rejected' ? html`<span class="small sv-err">Bookr rejected it</span>` : ''}</button>`;
   if (sv.screen === 'list') {
     const d = sv.d;
     root.innerHTML = asHtml(html`<main class="sv">${top('Approve purchases', false)}<div class="sv-body">${err}
@@ -8507,6 +8518,7 @@ function paintApprove() {
   const b = sv.bill;
   if (!b) { root.innerHTML = asHtml(html`<main class="sv">${top('Bill', true)}<div class="sv-body">${err || html`<p class="quiet">Loading…</p>`}</div></main>`); return; }
   const approved = b.approval === 'approved';
+  const bk = bookrSays(b.bookr);
   root.innerHTML = asHtml(html`<main class="sv">${top(b.invoiceNo ? `Bill ${b.invoiceNo}` : 'Bill', true)}<div class="sv-body">
     <div><b>${b.vendor} · ${r0(b.totalPaise)}</b><div class="small quiet">${b.billDate ? `Bill date ${rpWd(b.billDate)}` : ''}${b.store ? ` · ${b.store}` : ''}</div>
       <div class="small quiet">Received${b.receivedBy ? ` by ${b.receivedBy}` : ''}${b.receivedAt ? `, ${dateTime(b.receivedAt)}` : ''}</div></div>
@@ -8514,8 +8526,11 @@ function paintApprove() {
     <div class="ap-lines">${b.lines.map((l) => html`<div class="ap-ln"><span>${l.description} · ${l.packs} ${l.packs === 1 ? l.packName : apPacks(l.packName)}</span><span>${l.costPerPackPaise === null ? html`<span class="quiet">no price</span>` : r0(l.amountPaise)}</span></div>`)}
       <div class="ap-ln"><b>Total</b><b>${r0(b.totalPaise)}</b></div></div>
     ${err}
+    ${bk?.bad ? html`<p class="sv-err" role="alert">${bk.text}. Tell the owner: it is fixed on the PC.</p>` : ''}
     ${approved ? html`<p class="sv-ok" role="status">${sv.done ? 'Approved. It goes to Bookr.' : 'Approved'} · ${b.approvedBy ?? ''}, ${dateTime(b.approvedAt)}</p>
+        ${bk && !bk.bad ? html`<p class="small quiet" style="margin:0">${bk.text}</p>` : ''}
         <button class="btn big wide" type="button" data-act="apBack">Back to the list</button>`
+      : b.totalPaise <= 0 ? html`<p class="sv-err">No prices on this bill, so its total is ₹0. It can't be approved until the prices are in.</p>`
       : html`<button class="btn pri big wide" type="button" data-act="apApprove" ${sv.busy ? 'disabled' : ''}>${sv.busy ? 'Approving…' : `Approve ${r0(b.totalPaise)}`}</button>
         <p class="small quiet" style="margin:0">Sends it to Bookr's accounts. Something wrong? Don't approve; fix it on the PC first.</p>`}
   </div></main>`);

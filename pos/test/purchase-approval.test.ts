@@ -12,7 +12,7 @@ async function phone(businessId: string, mobile: string, pin: string) {
   if (r.status !== 200) throw new Error(JSON.stringify(r.json));
   return p;
 }
-const messages = async (businessId: string) => (await q<{ body: string }>("SELECT body FROM outbox WHERE business_id = ? AND kind = 'purchase_bill' ORDER BY created_at, rowid", businessId))
+const messages = async (businessId: string) => (await q("SELECT body FROM outbox WHERE business_id = ? AND kind = 'purchase_bill' ORDER BY created_at, rowid", businessId))
   .map((r) => JSON.parse(r.body));
 
 describe('purchase bill approval', () => {
@@ -25,7 +25,7 @@ describe('purchase bill approval', () => {
     // Typed in on the PC with no photo: it becomes a bill too.
     await ok(owner.post(`${B}/stock/purchases`, { storeId: bar, vendor: 'Sample Traders 26-27', invoiceNo: 'ST-101', billDate: '2026-12-01',
       lines: [{ itemId: lager, packs: 3, costPerPack: '1500' }, { itemId: syrup, packs: 1, loose: 375, costPerPack: '333.33' }] }));
-    const [pb] = await q<{ id: string; status: string; bill_date: string; approval: string | null; photo_key: string | null }>(
+    const [pb] = await q(
       'SELECT id, status, bill_date, approval, photo_key FROM purchase_bills WHERE business_id = ?', businessId);
     expect(pb).toMatchObject({ status: 'received', bill_date: '2026-12-01', approval: null, photo_key: null });
     expect(await q("SELECT count(*) AS n FROM stock_moves WHERE bill_id = ? AND kind = 'purchase'", pb.id)).toEqual([{ n: 2 }]);
@@ -56,15 +56,23 @@ describe('purchase bill approval', () => {
     expect((await admin.post(`/serve/approve-purchases/${pb.id}/approve`, {})).status).toBe(409);
     expect((await owner.post(`${B}/stock/bills/${pb.id}/approve`, {})).status).toBe(409);
     const [m] = await messages(businessId);
+    // Bookr's lines: pieces one by one (36 bottles at ₹125), a liquid in packs (1.5 bottles at ₹333.33).
     expect(m).toEqual({ billId: pb.id, status: 'approved', vendor: 'Sample Traders 26-27', invoiceNo: 'ST-101', billDate: '2026-12-01', totalPaise: 500000,
-      lines: [{ description: 'Sample Lager', stockItemId: lager, packs: 3, amountPaise: 450000 }, { description: 'Sample Syrup', stockItemId: syrup, packs: 1.5, amountPaise: 50000 }],
+      lines: [{ item: 'Sample Lager', qty: 36, ratePaise: 12500, amountPaise: 450000 }, { item: 'Sample Syrup', qty: 1.5, ratePaise: 33333, amountPaise: 50000 }],
       approvedBy: 'Sample Admin', approvedAt: a.approvedAt });
+    expect((await ok(admin.get(`/serve/approve-purchases/${pb.id}`))).bookr).toEqual({ sent: 'approved', state: 'waiting', error: null });
+
+    // Bookr rejects it: the admin sees why, on the phone and the PC.
+    await q("UPDATE outbox SET sent_at = 1, last_error = 'Rejected by Bookr: billDate is in the future' WHERE business_id = ? AND kind = 'purchase_bill'", businessId);
+    expect((await ok(admin.get(`/serve/approve-purchases/${pb.id}`))).bookr).toEqual({ sent: 'approved', state: 'rejected', error: 'billDate is in the future' });
+    expect((await ok(admin.get('/serve/approve-purchases'))).approved[0].bookr).toMatchObject({ state: 'rejected' });
     expect(await messages(businessId)).toHaveLength(1);
     expect((await ok(admin.get('/serve/approve-purchases'))).approved).toEqual([expect.objectContaining({ id: pb.id, approvedBy: 'Sample Admin' })]);
 
     // The PC's purchase list shows who approved.
     const day = (await ok(owner.get('/me'))).business.shiftDay;
-    expect((await ok(owner.get(`${B}/stock/purchases?from=${day}&to=${day}`))).receipts[0]).toMatchObject({ billId: pb.id, approval: 'approved', approvedBy: 'Sample Admin' });
+    expect((await ok(owner.get(`${B}/stock/purchases?from=${day}&to=${day}`))).receipts[0]).toMatchObject({ billId: pb.id, approval: 'approved', approvedBy: 'Sample Admin',
+      bookr: { state: 'rejected', error: 'billDate is in the future' } });
   });
 
   it('un-approve on the PC sends cancelled with the same billId; approving again sends it again', async () => {
@@ -73,7 +81,7 @@ describe('purchase bill approval', () => {
     const bar = (await ok(owner.post(`${B}/stock/stores`, { name: 'Bar', kind: 'bar' }))).id;
     const lager = (await ok(owner.post(`${B}/stock/items`, { name: 'Sample Lager', unit: 'pcs', packName: 'case', packSize: 12 }))).id;
     await ok(owner.post(`${B}/stock/purchases`, { storeId: bar, vendor: 'Sample Traders', invoiceNo: 'ST-7', lines: [{ itemId: lager, packs: 2, costPerPack: '1200' }] }));
-    const [{ id, day }] = await q<{ id: string; day: string }>("SELECT pb.id, m.shift_day AS day FROM purchase_bills pb JOIN stock_moves m ON m.bill_id = pb.id WHERE pb.business_id = ?", businessId);
+    const [{ id, day }] = await q("SELECT pb.id, m.shift_day AS day FROM purchase_bills pb JOIN stock_moves m ON m.bill_id = pb.id WHERE pb.business_id = ?", businessId);
     expect((await owner.post(`${B}/stock/bills/${id}/unapprove`, {})).status).toBe(409);
     await ok(owner.post(`${B}/stock/bills/${id}/approve`, {}));
     await ok(owner.post(`${B}/stock/bills/${id}/unapprove`, {}));
@@ -85,6 +93,26 @@ describe('purchase bill approval', () => {
     expect(ms[1]).toMatchObject({ cancelledBy: expect.any(String), approvedAt: ms[0].approvedAt });
     expect(await q("SELECT action FROM audit_log WHERE business_id = ? AND action LIKE 'purchase.%' ORDER BY rowid", businessId))
       .toEqual([{ action: 'purchase.approve' }, { action: 'purchase.unapprove' }, { action: 'purchase.approve' }]);
+  });
+
+  it('a bill with no prices or no bill number: ₹0 cannot be approved; no number, none sent', async () => {
+    const s = await setupBusiness();
+    const { B, owner, ok, businessId } = s;
+    const bar = (await ok(owner.post(`${B}/stock/stores`, { name: 'Bar', kind: 'bar' }))).id;
+    const lager = (await ok(owner.post(`${B}/stock/items`, { name: 'Sample Lager', unit: 'pcs', packName: 'case', packSize: 12 }))).id;
+    await ok(owner.post(`${B}/stock/purchases`, { storeId: bar, vendor: 'Sample Free Goods', lines: [{ itemId: lager, packs: 1 }] }));
+    await ok(owner.post(`${B}/stock/purchases`, { storeId: bar, vendor: 'Sample Traders', lines: [{ itemId: lager, packs: 1, costPerPack: '1200' }] }));
+    const bills = await q('SELECT id, vendor FROM purchase_bills WHERE business_id = ?', businessId);
+    const free = bills.find((b) => b.vendor === 'Sample Free Goods')!.id;
+    const paid = bills.find((b) => b.vendor === 'Sample Traders')!.id;
+    const r = await owner.post(`${B}/stock/bills/${free}/approve`, {});
+    expect(r.status).toBe(409);
+    expect(JSON.stringify(r.json)).toContain('₹0');
+    await ok(owner.post(`${B}/stock/bills/${paid}/approve`, {}));
+    const [m] = await messages(businessId);
+    expect(m.billId).toBe(paid);
+    expect('invoiceNo' in m).toBe(false);
+    expect(m.lines).toEqual([{ item: 'Sample Lager', qty: 12, ratePaise: 10000, amountPaise: 120000 }]);
   });
 
   it('opening stock is not a bill and cannot be approved', async () => {

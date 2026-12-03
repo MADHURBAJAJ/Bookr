@@ -6,7 +6,7 @@ import { all, now, one, stmt } from '../../../src/db';
 import { date, fail } from '../../../src/http';
 import { requireAction, requireStaff } from '../auth';
 import { chosenStores, stockRule, storeFor, storeOfItem, storesOf } from '../stock';
-import { approvalLists, approveBill, unapproveBill } from '../purchase-approval';
+import { approvalLists, approveBill, bookrStates, unapproveBill } from '../purchase-approval';
 import { sendSoon } from '../sync';
 import { audit } from '../util';
 import type { AppEnv } from '../types';
@@ -195,7 +195,8 @@ inventoryRoutes.get(`${B}/stock/purchases`, requireAction('stock.edit'), async (
     if (risePct !== null && risePct >= 5) rc.priceRises += 1;
     receipts.set(key, rc);
   }
-  const list = [...receipts.values()];
+  const sent = await bookrStates(db, c.get('businessId'));
+  const list = [...receipts.values()].map((x) => ({ ...x, bookr: x.billId ? sent.get(x.billId) ?? null : null }));
   const bought = list.filter((x) => !x.opening);
   const byVendor = [...bought.reduce((m, x) => m.set(x.vendor, { vendor: x.vendor, receipts: (m.get(x.vendor)?.receipts ?? 0) + 1, amountPaise: (m.get(x.vendor)?.amountPaise ?? 0) + x.amountPaise }),
     new Map<string, { vendor: string; receipts: number; amountPaise: number }>()).values()].sort((a, b) => b.amountPaise - a.amountPaise);
