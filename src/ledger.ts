@@ -75,6 +75,22 @@ export function guessSection(section: string): string {
   return 'sales_food';
 }
 
+/**
+ * Ledger names (owner, 3 Dec 2026): each word starts with a capital, the rest small ("ALCHOHAL PURCHASE" → "Alchohal
+ * Purchase"). Short joining words stay small after the first word, and known short forms stay in capitals (UPI, CGST, HUF).
+ */
+const CAPS = new Set(['upi', 'cgst', 'sgst', 'igst', 'gst', 'tds', 'huf', 'icici', 'hdfc', 'sbi', 'pnb', 'idfc', 'au', 'neft', 'imps', 'rtgs', 'pos', 'ac', 'ca', 'llp', 'pvt', 'xoxo', 'nc', 'ro', 'tv']);
+const SMALL = new Set(['to', 'of', 'and', 'for', 'the', 'in', 'on', 'by', 'from', 'with', 'at', 'a', 'an', 'or']);
+export function tidyName(name: string): string {
+  let first = true;
+  return name.trim().replace(/\s+/g, ' ').replace(/[A-Za-z][A-Za-z']*/g, (w) => {
+    const l = w.toLowerCase();
+    const out = CAPS.has(l) ? l.toUpperCase() : !first && SMALL.has(l) ? l : l[0].toUpperCase() + l.slice(1);
+    first = false;
+    return out;
+  });
+}
+
 export interface Books { sys: Record<string, string>; byAccount: Map<string, string>; sections: Map<string, string | null> }
 
 /** Makes the system ledgers and a ledger for each cash and bank account if missing; returns where to post. */
@@ -83,13 +99,15 @@ export async function books(db: DB, bid: string, again = false): Promise<Books> 
   const have = await all<{ id: string; system_key: string | null; account_id: string | null; name: string }>(db,
     'SELECT id, system_key, account_id, name FROM ledgers WHERE business_id = ?', bid);
   const add: D1PreparedStatement[] = [];
+  // Names made before the rule, put right once (only the letters' case changes, so no name can clash).
+  for (const l of have) { const n = tidyName(l.name); if (n !== l.name) add.push(stmt(db, 'UPDATE ledgers SET name = ? WHERE id = ?', n, l.id)); }
   const names = new Set(have.map((l) => l.name.toLowerCase()));
   for (const [key, name, grp] of SYSTEM) {
     if (have.some((l) => l.system_key === key)) continue;
     // A ledger the owner already made with this name becomes the system one.
     const same = have.find((l) => l.name.toLowerCase() === name.toLowerCase());
     if (same) add.push(stmt(db, 'UPDATE ledgers SET system_key = ? WHERE id = ? AND system_key IS NULL', key, same.id));
-    else { add.push(stmt(db, 'INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, system_key, created_at) VALUES (?, ?, ?, ?, ?, ?)', newId(), bid, name, grp, key, t)); names.add(name.toLowerCase()); }
+    else { add.push(stmt(db, 'INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, system_key, created_at) VALUES (?, ?, ?, ?, ?, ?)', newId(), bid, tidyName(name), grp, key, t)); names.add(name.toLowerCase()); }
   }
   const accounts = await all<{ id: string; name: string; kind: string }>(db, "SELECT id, name, kind FROM accounts WHERE business_id = ? AND kind IN ('cash', 'bank')", bid);
   for (const a of accounts) {
@@ -98,7 +116,7 @@ export async function books(db: DB, bid: string, again = false): Promise<Books> 
     if (names.has(name.toLowerCase())) name = `${a.name} (${a.kind})`;
     if (names.has(name.toLowerCase())) continue;
     names.add(name.toLowerCase());
-    add.push(stmt(db, 'INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, account_id, created_at) VALUES (?, ?, ?, ?, ?, ?)', newId(), bid, name, a.kind === 'bank' ? 'bank' : 'cash', a.id, t));
+    add.push(stmt(db, 'INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, account_id, created_at) VALUES (?, ?, ?, ?, ?, ?)', newId(), bid, tidyName(name), a.kind === 'bank' ? 'bank' : 'cash', a.id, t));
   }
   // Two requests at once may both add them: OR IGNORE keeps the first, and the second reads it back (once).
   if (add.length && !again) {
@@ -316,6 +334,7 @@ export class LedgerError extends Error {}
 
 /** Adds a ledger at the top of a group, or under another ledger (then in that ledger's group). */
 export async function addLedger(db: DB, bid: string, x: { name: string; group?: string; parentId?: string | null }) {
+  x = { ...x, name: tidyName(x.name) };
   const all_ = await all<LRow>(db, 'SELECT id, name, grp, system_key, account_id, parent_id FROM ledgers WHERE business_id = ?', bid);
   if (all_.some((l) => l.name.toLowerCase() === x.name.toLowerCase())) throw new LedgerError('A ledger with this name is already there.');
   let grp = x.group;
@@ -346,7 +365,7 @@ export async function editLedger(db: DB, bid: string, id: string, x: { name?: st
   const me = ls.find((l) => l.id === id);
   if (!me) throw new LedgerError('No such ledger.');
   if (!canMove(me)) throw new LedgerError('Bookr keeps this ledger as it is.');
-  const name = x.name ?? me.name;
+  const name = tidyName(x.name ?? me.name);
   if (ls.some((l) => l.id !== id && l.name.toLowerCase() === name.toLowerCase())) throw new LedgerError('A ledger with this name is already there.');
   let parent = me.parent_id, grp = me.grp;
   if (x.parentId !== undefined) {

@@ -47,8 +47,8 @@ describe('POS bills in the books', () => {
     const b = await book();
     expect(b.vouchers).toHaveLength(1);
     expect(b.vouchers[0]).toMatchObject({ type: 'sales', ref: 'C1', narration: 'T1 · Test Guest' });
-    expect(shape(b.vouchers[0])).toEqual(['Cash (counter) Dr 54400', 'Discount allowed Dr 10000', 'Output CGST Cr 3675', 'Output SGST Cr 3675', 'Round off Cr 50',
-      'Sales: Bar Cr 50000', 'Sales: Food Cr 100000', 'Service charge Cr 7000', 'UPI to clear Dr 100000'].sort());
+    expect(shape(b.vouchers[0])).toEqual(['Cash (Counter) Dr 54400', 'Discount Allowed Dr 10000', 'Output CGST Cr 3675', 'Output SGST Cr 3675', 'Round Off Cr 50',
+      'Sales: Bar Cr 50000', 'Sales: Food Cr 100000', 'Service Charge Cr 7000', 'UPI to Clear Dr 100000'].sort());
     const dr = b.totals.sales.reduce((s: number, l: { drPaise: number }) => s + l.drPaise, 0);
     const cr = b.totals.sales.reduce((s: number, l: { crPaise: number }) => s + l.crPaise, 0);
     expect(dr).toBe(cr);
@@ -63,9 +63,9 @@ describe('POS bills in the books', () => {
     ]);
     const b = await book();
     const by = Object.fromEntries(b.vouchers.map((v: { ref: string }) => [v.ref, v]));
-    expect(shape(by.C2)).toEqual(['Guest credit accounts Dr 30000', 'Sales: unmapped Cr 30000']);
+    expect(shape(by.C2)).toEqual(['Guest Credit Accounts Dr 30000', 'Sales: Unmapped Cr 30000']);
     expect(by.C2.lines.find((l: { drPaise: number }) => l.drPaise).party).toBe('Test Travels');
-    expect(shape(by.C3)).toEqual(['Room accounts Dr 5000', 'Sales: Beverages Cr 5000']);
+    expect(shape(by.C3)).toEqual(['Room Accounts Dr 5000', 'Sales: Beverages Cr 5000']);
     expect(shape(by.C4)).toEqual(['Complimentary Dr 8000', 'Sales: Food Cr 8000']);
     expect(b.unmappedPaise).toBe(30000);
   });
@@ -79,8 +79,8 @@ describe('POS bills in the books', () => {
     await pos([odd]);
     const b = await book();
     const by = Object.fromEntries(b.vouchers.map((v: { ref: string }) => [v.ref, v]));
-    expect(shape(by.C5)).toEqual(['Cash (counter) Dr 21000', 'Sales: Food Cr 20000', 'Service charge Cr 1000']);
-    expect(shape(by.C6)).toEqual(['Cash (counter) Dr 10500', 'Sales: Food Cr 10000', 'Service charge Cr 900', 'Suspense Dr 400']);
+    expect(shape(by.C5)).toEqual(['Cash (Counter) Dr 21000', 'Sales: Food Cr 20000', 'Service Charge Cr 1000']);
+    expect(shape(by.C6)).toEqual(['Cash (Counter) Dr 10500', 'Sales: Food Cr 10000', 'Service Charge Cr 900', 'Suspense Dr 400']);
     expect(by.C6.lines.find((l: { ledger: string }) => l.ledger === 'Suspense').note).toBe('Bill C6 does not add up');
     expect(b.suspenseLines).toBe(1);
   });
@@ -99,10 +99,10 @@ describe('POS bills in the books', () => {
 
   it('a resent bill brings in its sections; a resent bill with another total is refused', async () => {
     await pos([bill('C9', { items: [{ name: 'Wine (test)', amountPaise: 40000 }], pays: [{ mode: 'card', paise: 40000 }] })]);
-    expect(shape((await book()).vouchers[0])).toEqual(['Card to clear Dr 40000', 'Sales: unmapped Cr 40000']);
+    expect(shape((await book()).vouchers[0])).toEqual(['Card to Clear Dr 40000', 'Sales: Unmapped Cr 40000']);
     const again = await pos([bill('C9', { items: [{ name: 'Wine (test)', category: 'Bar', amountPaise: 40000 }], pays: [{ mode: 'card', paise: 40000 }], resend: true })]);
     expect(again.json.results[0]).toMatchObject({ result: 'stored' });
-    expect(shape((await book()).vouchers[0])).toEqual(['Card to clear Dr 40000', 'Sales: Bar Cr 40000']);
+    expect(shape((await book()).vouchers[0])).toEqual(['Card to Clear Dr 40000', 'Sales: Bar Cr 40000']);
     const wrong = await pos([bill('C9', { items: [{ name: 'Wine (test)', category: 'Bar', amountPaise: 41000 }], pays: [{ mode: 'card', paise: 41000 }], resend: true })]);
     expect(wrong.json.results[0]).toMatchObject({ result: 'rejected', error: 'A resent bill has a different total from the one Bookr has.' });
     // Without resend the same bill is still "already have".
@@ -119,9 +119,9 @@ describe('POS bills in the books', () => {
       rc('r3', { kind: 'advance', mode: 'card', paise: 20000, name: 'Test Guest', no: 'RCPT 3' })]);
     let b = await book();
     const by = Object.fromEntries(b.vouchers.map((v: { ref: string }) => [v.ref, v]));
-    expect(shape(by['RCPT 1'])).toEqual(['Room accounts Cr 5000', 'UPI to clear Dr 5000']);
-    expect(shape(by['RCPT 2'])).toEqual(['Cash (counter) Dr 30000', 'Guest credit accounts Cr 30000']);
-    expect(shape(by['RCPT 3'])).toEqual(['Advances from guests Cr 20000', 'Card to clear Dr 20000']);
+    expect(shape(by['RCPT 1'])).toEqual(['Room Accounts Cr 5000', 'UPI to Clear Dr 5000']);
+    expect(shape(by['RCPT 2'])).toEqual(['Cash (Counter) Dr 30000', 'Guest Credit Accounts Cr 30000']);
+    expect(shape(by['RCPT 3'])).toEqual(['Advances from Guests Cr 20000', 'Card to Clear Dr 20000']);
     expect(b.counts).toEqual({ receipt: 3 });
     await pos([{ id: crypto.randomUUID(), kind: 'receipt', body: { kind: 'cancel', at: at(16), paymentIds: ['r2'] } }]);
     b = await book();
@@ -146,7 +146,7 @@ describe('catching up', () => {
     b = await book();
     expect(b).toMatchObject({ left: 0 });
     expect(b.vouchers).toHaveLength(55);
-    expect(shape(b.vouchers[0])).toEqual(['Cash (counter) Dr 1000', 'Sales: Beverages Cr 1000']);
+    expect(shape(b.vouchers[0])).toEqual(['Cash (Counter) Dr 1000', 'Sales: Beverages Cr 1000']);
     const m = crypto.randomUUID();
     await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at) VALUES (${m}, ${bid}, 'bill_void', '{}', 'stored', 1)`;
     await sql`INSERT INTO pos_voids (bill_no, business_id, message_id, total_paise, reason, voided_at, shift_day) VALUES ('X7', ${bid}, ${m}, 1000, 'test', ${at(13)}, ${DAY})`;
@@ -163,12 +163,12 @@ describe('Ledgers, Sales sections and the opening', () => {
     const bar = s.salesLedgers.find((l: { name: string }) => l.name === 'Sales: Bar');
     expect((await staff.put(`/businesses/${bid}/ledger/sections`, { section: 'Mocktails', ledgerId: bar.id })).status).toBe(403);
     expect((await accountant.put(`/businesses/${bid}/ledger/sections`, { section: 'Mocktails', ledgerId: bar.id })).json).toEqual({ reposted: 1 });
-    expect(shape((await book()).vouchers[0])).toEqual(['Cash (counter) Dr 25000', 'Sales: Bar Cr 25000']);
+    expect(shape((await book()).vouchers[0])).toEqual(['Cash (Counter) Dr 25000', 'Sales: Bar Cr 25000']);
     s = (await owner.get(`/businesses/${bid}/ledger/sections`)).json;
     expect(s.sections[0]).toMatchObject({ mapped: true, ledgerId: bar.id });
 
     const l = (await owner.get(`/businesses/${bid}/ledger/ledgers?upTo=${DAY}`)).json;
-    const cash = l.ledgers.find((x: { name: string }) => x.name === 'Cash (counter)');
+    const cash = l.ledgers.find((x: { name: string }) => x.name === 'Cash (Counter)');
     expect(cash).toMatchObject({ balancePaise: 25000, entries: 1, group: 'Cash', system: true });
     expect(l.ledgers.reduce((t: number, x: { balancePaise: number }) => t + x.balancePaise, 0)).toBe(0);
     const e = (await owner.get(`/businesses/${bid}/ledger/ledgers/${cash.id}?from=${DAY}&to=${DAY}`)).json;
@@ -180,7 +180,7 @@ describe('Ledgers, Sales sections and the opening', () => {
 
   it('suggests the opening from the POS and the bank, and saves it with the difference to Opening difference', async () => {
     const acct = crypto.randomUUID();
-    await sql`INSERT INTO accounts (id, business_id, name, kind, opening_balance_paise, opening_date, created_at) VALUES (${acct}, ${bid}, 'Test Bank (test)', 'bank', 0, '2026-04-01', 1)`;
+    await sql`INSERT INTO accounts (id, business_id, name, kind, opening_balance_paise, opening_date, created_at) VALUES (${acct}, ${bid}, 'Test Bank (Test)', 'bank', 0, '2026-04-01', 1)`;
     await sql`INSERT INTO bank_rows (id, business_id, account_id, tran_id, value_date, posted_at, day, description, direction, amount_paise, balance_paise, kind, created_at)
       VALUES ('br1', ${bid}, ${acct}, 't1', '2026-11-30', ${istToMs(2026, 11, 30, 18)}, '2026-11-30', 'UPI/1/A', 'CR', 1000, 7500000, 'upi_in', 1),
              ('br2', ${bid}, ${acct}, 't2', '2026-12-01', ${istToMs(2026, 12, 1, 10)}, '2026-12-01', 'UPI/2/B', 'CR', 1000, 7501000, 'upi_in', 1)`;
@@ -200,7 +200,7 @@ describe('Ledgers, Sales sections and the opening', () => {
     expect(o).toMatchObject({ asAt: '2026-11-30', start: '2026-12-01', saved: null });
     const name = (id: string) => o.ledgers.find((l: { id: string }) => l.id === id).name;
     expect(o.suggested.map((x: { ledgerId: string; drPaise: number; crPaise: number }) => [name(x.ledgerId), x.drPaise, x.crPaise]).sort()).toEqual([
-      ['Advances from guests', 0, 100000], ['Card to clear', 30000, 0], ['Cash (counter)', 100000, 0], ['Guest credit accounts', 30000, 0], ['Test Bank (test)', 7500000, 0]]);
+      ['Advances from Guests', 0, 100000], ['Card to Clear', 30000, 0], ['Cash (Counter)', 100000, 0], ['Guest Credit Accounts', 30000, 0], ['Test Bank (Test)', 7500000, 0]]);
 
     expect((await staff.put(`/businesses/${bid}/ledger/opening`, { lines: [] })).status).toBe(403);
     const other = await businessWithAllRoles('Other Hostel');
@@ -215,6 +215,6 @@ describe('Ledgers, Sales sections and the opening', () => {
     // Balances on 1 Dec: the opening and the first day, still adding up to nothing.
     const l = (await owner.get(`/businesses/${bid}/ledger/ledgers?upTo=2026-12-01`)).json;
     expect(l.ledgers.reduce((t: number, x: { balancePaise: number }) => t + x.balancePaise, 0)).toBe(0);
-    expect(l.ledgers.find((x: { name: string }) => x.name === 'Cash (counter)').balancePaise).toBe(115000);
+    expect(l.ledgers.find((x: { name: string }) => x.name === 'Cash (Counter)').balancePaise).toBe(115000);
   });
 });

@@ -11,7 +11,7 @@
  * - Book: a Payment voucher (Dr the ledgers, Cr the bank), or a Contra when the other side is an own bank or cash.
  */
 import { all, newId, now, one, stmt, type DB } from './db';
-import { LEDGER_START, books, type Group } from './ledger';
+import { LEDGER_START, books, tidyName, type Group } from './ledger';
 import { addDays, istToMs } from './time';
 
 const PURCHASE = /grocery|vegetable|alchohal|alcohol|liquor|water bott|charcoal|^purchases?$|^food$/i;
@@ -37,7 +37,7 @@ export async function oldHeadLedgers(db: DB, bid: string) {
   const caps = families.filter((f) => !has(`family:${f.toLowerCase()}`));
   if (caps.length) {
     await db.batch(caps.map((f) => stmt(db, `INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, system_key, created_at) VALUES (?, ?, ?, 'capital', ?, ?)`,
-      newId(), bid, `${f} family (capital)`, `family:${f.toLowerCase()}`, t)));
+      newId(), bid, tidyName(`${f} family (capital)`), `family:${f.toLowerCase()}`, t)));
     ledgers = await read();
   }
   const add: D1PreparedStatement[] = [];
@@ -47,14 +47,14 @@ export async function oldHeadLedgers(db: DB, bid: string) {
     if (!cap || has(`withdrawals:${k}`)) continue;
     const head = heads.find((h) => familyOf(h.name)?.toLowerCase() === k && !ledgers.some((l) => l.head_id === h.id));
     add.push(stmt(db, `INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, system_key, parent_id, head_id, created_at) VALUES (?, ?, ?, 'capital', ?, ?, ?, ?)`,
-      newId(), bid, `${f} withdrawals`, `withdrawals:${k}`, cap.id, head?.id ?? null, t));
+      newId(), bid, tidyName(`${f} withdrawals`), `withdrawals:${k}`, cap.id, head?.id ?? null, t));
   }
   // 2. Every other old head not yet a ledger: the ledger of the same name if there is one, else a new one.
   for (const h of heads) {
     if (familyOf(h.name) || ledgers.some((l) => l.head_id === h.id)) continue;
-    const same = ledgers.find((l) => l.name.toLowerCase() === h.name.trim().toLowerCase() && !l.system_key && !l.account_id && !l.head_id);
+    const same = ledgers.find((l) => l.name.toLowerCase() === tidyName(h.name).toLowerCase() && !l.system_key && !l.account_id && !l.head_id);
     if (same) add.push(stmt(db, 'UPDATE ledgers SET head_id = ? WHERE id = ? AND head_id IS NULL', h.id, same.id));
-    else add.push(stmt(db, 'INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, head_id, created_at) VALUES (?, ?, ?, ?, ?, ?)', newId(), bid, h.name.trim(),
+    else add.push(stmt(db, 'INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, head_id, created_at) VALUES (?, ?, ?, ?, ?, ?)', newId(), bid, tidyName(h.name),
       (PURCHASE.test(h.name) ? 'direct_expenses' : 'indirect_expenses') satisfies Group, h.id, t));
   }
   if (add.length) { await db.batch(add); ledgers = await read(); }

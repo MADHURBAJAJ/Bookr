@@ -37,9 +37,9 @@ beforeEach(async () => {
   bid = h.bid;
   ({ owner, entry_staff: staff } = h.clients);
   bank = crypto.randomUUID(); yes = crypto.randomUUID();
-  await sql`INSERT INTO accounts (id, business_id, name, kind, opening_balance_paise, opening_date, created_at) VALUES (${bank}, ${bid}, 'Test Icici Hostel', 'bank', 0, '2026-04-01', 1),
+  await sql`INSERT INTO accounts (id, business_id, name, kind, opening_balance_paise, opening_date, created_at) VALUES (${bank}, ${bid}, 'Test ICICI Hostel', 'bank', 0, '2026-04-01', 1),
     (${yes}, ${bid}, 'Yes Bank Hostelco Private Limited', 'bank', 0, '2026-04-01', 1)`;
-  for (const name of ['GROCERY', 'VEGETABLE', 'Water Tanker', 'Salaries', 'REPAIR & MAINTAINANCE', 'UPI charges', 'BAJAJ WITHDRAWL', 'GENERAL EXP']) {
+  for (const name of ['Grocery', 'Vegetable', 'Water Tanker', 'Salaries', 'Repair & Maintainance', 'UPI Charges', 'BAJAJ WITHDRAWL', 'General Exp']) {
     await sql`INSERT OR IGNORE INTO heads (id, business_id, name, type, created_at) VALUES (${crypto.randomUUID()}, ${bid}, ${name}, 'expense', 1)`;
     heads[name] = (await sql`SELECT id FROM heads WHERE business_id = ${bid} AND type = 'expense' AND lower(name) = lower(${name})`)[0].id;
   }
@@ -49,11 +49,11 @@ beforeEach(async () => {
 describe('bank to book', () => {
   it('makes ledgers from the old heads and suggests each line: sure, check, ask, transfer, UPI charges by day', async () => {
     // Booked before 1 Dec: the same UPI ID twice to VEGETABLE (usual ₹2,000), once to Water Tanker; a card shop twice.
-    await line({ rupees: 2000, at: nov(20), desc: 'UPI/1/UPI Pay/xxveg@okaxis', vpa: 'xxveg@okaxis', remark: 'UPI Pay', bookedTo: 'VEGETABLE' });
-    await line({ rupees: 2000, at: nov(21), desc: 'UPI/2/UPI Pay/xxveg@okaxis', vpa: 'xxveg@okaxis', remark: 'UPI Pay', bookedTo: 'VEGETABLE' });
+    await line({ rupees: 2000, at: nov(20), desc: 'UPI/1/UPI Pay/xxveg@okaxis', vpa: 'xxveg@okaxis', remark: 'UPI Pay', bookedTo: 'Vegetable' });
+    await line({ rupees: 2000, at: nov(21), desc: 'UPI/2/UPI Pay/xxveg@okaxis', vpa: 'xxveg@okaxis', remark: 'UPI Pay', bookedTo: 'Vegetable' });
     await line({ rupees: 1500, at: nov(21), desc: 'UPI/3/UPI Pay/xxwat@ybl', vpa: 'xxwat@ybl', remark: 'UPI Pay', bookedTo: 'Water Tanker' });
-    await line({ rupees: 900, at: nov(22), desc: 'VPS/TEST FUELS /2026/1/GOA', remark: 'TEST FUELS', kind: 'card_purchase', bookedTo: 'GENERAL EXP' });
-    await line({ rupees: 700, at: nov(23), desc: 'VPS/TEST FUELS /2026/2/GOA', remark: 'TEST FUELS', kind: 'card_purchase', bookedTo: 'GENERAL EXP' });
+    await line({ rupees: 900, at: nov(22), desc: 'VPS/TEST FUELS /2026/1/GOA', remark: 'TEST FUELS', kind: 'card_purchase', bookedTo: 'General Exp' });
+    await line({ rupees: 700, at: nov(23), desc: 'VPS/TEST FUELS /2026/2/GOA', remark: 'TEST FUELS', kind: 'card_purchase', bookedTo: 'General Exp' });
     // From 1 Dec.
     await line({ rupees: 1800, at: dec(1, 10), desc: 'UPI/4/UPI Pay/xxveg@okaxis', vpa: 'xxveg@okaxis', remark: 'UPI Pay' });           // sure
     await line({ rupees: 5000, at: dec(1, 11), desc: 'UPI/5/UPI Pay/xxveg@okaxis', vpa: 'xxveg@okaxis', remark: 'UPI Pay' });           // 2.5× usual: check
@@ -73,38 +73,38 @@ describe('bank to book', () => {
     expect((await staff.get(`/businesses/${bid}/ledger/bank`)).status).toBe(403);
     const r = await list();
     const groups = new Map(r.ledgers.map((l: { name: string; grp: string }) => [l.name, l.grp]));
-    expect(groups.get('VEGETABLE')).toBe('direct_expenses');
-    expect(groups.get('GROCERY')).toBe('direct_expenses');
+    expect(groups.get('Vegetable')).toBe('direct_expenses');
+    expect(groups.get('Grocery')).toBe('direct_expenses');
     expect(groups.get('Water Tanker')).toBe('indirect_expenses');
-    expect(groups.get('Bajaj family (capital)')).toBe('capital');
+    expect(groups.get('Bajaj Family (Capital)')).toBe('capital');
     expect(groups.has('BAJAJ WITHDRAWL')).toBe(false);
-    expect(groups.get('Bajaj withdrawals')).toBe('capital');
-    const w = r.ledgers.find((l: { name: string }) => l.name === 'Bajaj withdrawals');
-    expect(nameOf(r, w.parentId)).toBe('Bajaj family (capital)');
+    expect(groups.get('Bajaj Withdrawals')).toBe('capital');
+    const w = r.ledgers.find((l: { name: string }) => l.name === 'Bajaj Withdrawals');
+    expect(nameOf(r, w.parentId)).toBe('Bajaj Family (Capital)');
     const got = r.items.map((i: any) => [i.paidTo, i.paise, i.s.state, nameOf(r, i.s.ledgerId), i.s.why]);
     expect(got).toEqual([
-      ['3 lines · UPI charges', 850, 'sure', 'UPI charges', 'UPI charges'],
-      ['UPI Pay', 180000, 'sure', 'VEGETABLE', 'same ID 2×'],
-      ['UPI Pay', 500000, 'check', 'VEGETABLE', '2.5× usual 2,000'],
+      ['3 lines · UPI charges', 850, 'sure', 'UPI Charges', 'UPI charges'],
+      ['UPI Pay', 180000, 'sure', 'Vegetable', 'same ID 2×'],
+      ['UPI Pay', 500000, 'check', 'Vegetable', '2.5× usual 2,000'],
       ['UPI Pay', 150000, 'check', 'Water Tanker', 'same ID 1×'],
-      ['Card · TEST FUELS', 65000, 'sure', 'GENERAL EXP', 'same shop 2×'],
-      ['xoac', 250000, 'check', 'REPAIR & MAINTAINANCE', '"xoac" · new ID'],
+      ['Card · TEST FUELS', 65000, 'sure', 'General Exp', 'same shop 2×'],
+      ['xoac', 250000, 'check', 'Repair & Maintainance', '"xoac" · new ID'],
       ['UPI Pay', 30000, 'ask', null, 'no clue'],
-      ['IMPS · NA', 1000000, 'check', 'Bajaj withdrawals', 'name: Mohak'],
-      ['1 line · UPI charges', 300, 'sure', 'UPI charges', 'UPI charges'],
+      ['IMPS · NA', 1000000, 'check', 'Bajaj Withdrawals', 'name: Mohak'],
+      ['1 line · UPI charges', 300, 'sure', 'UPI Charges', 'UPI charges'],
       ['MMT · IMPS', 3600000, 'transfer', 'Yes Bank Hostelco Private Limited', 'own account'],
     ]);
   });
 
   it('one UPI ID paid for two things: the remark picks the ledger; a new remark is asked', async () => {
-    await line({ rupees: 30000, at: nov(1), desc: 'UPI/11/sales/xxsc@okicici', vpa: 'xxsc@okicici', remark: 'sales', bookedTo: 'GENERAL EXP' });
+    await line({ rupees: 30000, at: nov(1), desc: 'UPI/11/sales/xxsc@okicici', vpa: 'xxsc@okicici', remark: 'sales', bookedTo: 'General Exp' });
     await line({ rupees: 46000, at: nov(8), desc: 'UPI/12/delhi/xxsc@okicici', vpa: 'xxsc@okicici', remark: 'delhi', bookedTo: 'Water Tanker' });
     await line({ rupees: 34000, at: dec(1, 10), desc: 'UPI/13/sales/xxsc@okicici', vpa: 'xxsc@okicici', remark: 'sales' });
     await line({ rupees: 45000, at: dec(1, 11), desc: 'UPI/14/Delhi /xxsc@okicici', vpa: 'xxsc@okicici', remark: 'Delhi ' });
     await line({ rupees: 5000, at: dec(1, 12), desc: 'UPI/15/misc/xxsc@okicici', vpa: 'xxsc@okicici', remark: 'misc' });
     const r = await list();
     expect(r.items.map((i: any) => [i.paidTo.trim(), i.s.state, nameOf(r, i.s.ledgerId), i.s.why])).toEqual([
-      ['sales', 'check', 'GENERAL EXP', 'same ID "sales" 1×'],
+      ['sales', 'check', 'General Exp', 'same ID "sales" 1×'],
       ['Delhi', 'check', 'Water Tanker', 'same ID "Delhi" 1×'],
       ['misc', 'ask', null, 'ID used for 2 ledgers'],
     ]);
@@ -123,13 +123,13 @@ describe('bank to book', () => {
 
     expect((await staff.post(`/businesses/${bid}/ledger/bank/book`, { items: [] })).status).toBe(403);
     const res = (await book([
-      { rowIds: [a], lines: [{ ledgerId: L('REPAIR & MAINTAINANCE'), paise: 250000 }], remember: true },
-      { rowIds: [b], lines: [{ ledgerId: L('VEGETABLE'), paise: 60000 }, { ledgerId: L('GROCERY'), paise: 40000 }] },
+      { rowIds: [a], lines: [{ ledgerId: L('Repair & Maintainance'), paise: 250000 }], remember: true },
+      { rowIds: [b], lines: [{ ledgerId: L('Vegetable'), paise: 60000 }, { ledgerId: L('Grocery'), paise: 40000 }] },
       { rowIds: [c], lines: [{ ledgerId: L('Yes Bank Hostelco Private Limited'), paise: 3600000 }] },
-      { rowIds: [f1, f2], lines: [{ ledgerId: L('UPI charges'), paise: 300 }] },
-      { rowIds: [d], lines: [{ ledgerId: L('GROCERY'), paise: 4000 }] },
-      { rowIds: [a], lines: [{ ledgerId: L('GROCERY'), paise: 250000 }] },
-      { rowIds: [d], lines: [{ ledgerId: L('Test Icici Hostel'), paise: 5000 }] },
+      { rowIds: [f1, f2], lines: [{ ledgerId: L('UPI Charges'), paise: 300 }] },
+      { rowIds: [d], lines: [{ ledgerId: L('Grocery'), paise: 4000 }] },
+      { rowIds: [a], lines: [{ ledgerId: L('Grocery'), paise: 250000 }] },
+      { rowIds: [d], lines: [{ ledgerId: L('Test ICICI Hostel'), paise: 5000 }] },
     ])).json.results;
     expect(res.map((x: { error?: string }) => x.error ?? 'ok')).toEqual(['ok', 'ok', 'ok', 'ok', 'The ledgers do not add up to the bank lines.',
       'A bank line is already booked.', 'Choose a ledger other than this bank.']);
@@ -138,9 +138,9 @@ describe('bank to book', () => {
     const shape = (v: any) => v.lines.map((l: any) => `${l.ledger} ${l.drPaise ? 'Dr' : 'Cr'} ${l.drPaise || l.crPaise}`).sort();
     expect(b1.counts).toEqual({ payment: 3 });
     expect(b1.vouchers.map(shape)).toEqual(expect.arrayContaining([
-      ['REPAIR & MAINTAINANCE Dr 250000', 'Test Icici Hostel Cr 250000'],
-      ['GROCERY Dr 40000', 'Test Icici Hostel Cr 100000', 'VEGETABLE Dr 60000'],
-      ['Test Icici Hostel Cr 300', 'UPI charges Dr 300'],
+      ['Repair & Maintainance Dr 250000', 'Test ICICI Hostel Cr 250000'],
+      ['Grocery Dr 40000', 'Test ICICI Hostel Cr 100000', 'Vegetable Dr 60000'],
+      ['Test ICICI Hostel Cr 300', 'UPI Charges Dr 300'],
     ]));
     const b2 = (await owner.get(`/businesses/${bid}/ledger/day/2026-12-02`)).json;
     expect(b2.counts).toEqual({ contra: 1 });
@@ -148,7 +148,7 @@ describe('bank to book', () => {
     // The rule: the next line to the same UPI ID is sure.
     const e = await line({ rupees: 900, at: dec(3, 10), desc: 'UPI/11/xoac/xxnew@oksbi', vpa: 'xxnew@oksbi', remark: 'xoac' });
     r = await list();
-    expect(r.items.map((i: any) => [i.rowIds[0], i.s.state, nameOf(r, i.s.ledgerId), i.s.why])).toEqual([[d, 'ask', null, 'no clue'], [e, 'sure', 'REPAIR & MAINTAINANCE', 'your rule']]);
+    expect(r.items.map((i: any) => [i.rowIds[0], i.s.state, nameOf(r, i.s.ledgerId), i.s.why])).toEqual([[d, 'ask', null, 'no clue'], [e, 'sure', 'Repair & Maintainance', 'your rule']]);
     expect(r.done).toHaveLength(5);
 
     expect((await owner.post(`/businesses/${bid}/ledger/bank/skip`, { rowId: d, note: '' })).status).toBe(400);
@@ -163,7 +163,7 @@ describe('bank to book', () => {
 
     // Another business's line cannot be booked from here.
     const other = await businessWithAllRoles('Other Hostel');
-    expect((await other.clients.owner.post(`/businesses/${other.bid}/ledger/bank/book`, { items: [{ rowIds: [e], lines: [{ ledgerId: L('GROCERY'), paise: 90000 }] }] })).json.results[0].error)
+    expect((await other.clients.owner.post(`/businesses/${other.bid}/ledger/bank/book`, { items: [{ rowIds: [e], lines: [{ ledgerId: L('Grocery'), paise: 90000 }] }] })).json.results[0].error)
       .toBe('A bank line is not a payment of this business.');
   });
 });

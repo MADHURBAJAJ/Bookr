@@ -5,12 +5,12 @@
  * supplier later (bank, cash, a director) is booked against the same ledger, so the cost is booked once.
  */
 import { all, newId, now, one, stmt, type DB } from './db';
-import { LEDGER_START, writeVoucher } from './ledger';
+import { LEDGER_START, tidyName, writeVoucher } from './ledger';
 import { oldHeadLedgers } from './bankBook';
 
 /** "AMANCIO WINES 26-27" → "amancio wines". */
 export const supplierKey = (vendor: string) => vendor.toLowerCase().replace(/\s+(fy\s*)?(20)?\d{2}\s*[-/]\s*(20)?\d{2}\s*$/, '').replace(/[^a-z0-9&]+/g, ' ').trim();
-const title = (k: string) => k.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+const title = (k: string) => tidyName(k);
 
 /** The supplier's ledger: by the name seen before, else a ledger of that name under Sundry creditors, else a new one. */
 export async function supplierLedger(db: DB, bid: string, vendor: string): Promise<string> {
@@ -33,7 +33,7 @@ export async function barPurchases(db: DB, bid: string): Promise<string> {
   const old = await one<{ id: string }>(db, `SELECT l.id FROM ledgers l JOIN heads h ON h.id = l.head_id WHERE l.business_id = ? AND
     (lower(h.name) LIKE '%alch%' OR lower(h.name) LIKE '%alcoh%' OR lower(h.name) LIKE '%liquor%') ORDER BY l.created_at LIMIT 1`, bid);
   if (old) return old.id;
-  await stmt(db, "INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, system_key, created_at) VALUES (?, ?, 'Bar purchases', 'direct_expenses', 'purchases_bar', ?)", newId(), bid, now()).run();
+  await stmt(db, "INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, system_key, created_at) VALUES (?, ?, 'Bar Purchases', 'direct_expenses', 'purchases_bar', ?)", newId(), bid, now()).run();
   return (await one<{ id: string }>(db, "SELECT id FROM ledgers WHERE business_id = ? AND system_key = 'purchases_bar'", bid))!.id;
 }
 

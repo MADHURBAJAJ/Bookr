@@ -22,9 +22,9 @@ beforeEach(async () => {
   bid = h.bid;
   ({ owner } = h.clients);
   key = (await owner.post(`/businesses/${bid}/pos/link`)).json.key;
-  await sql`INSERT OR IGNORE INTO heads (id, business_id, name, type, created_at) VALUES (${crypto.randomUUID()}, ${bid}, 'ALCHOHAL PURCHASE', 'expense', 1)`;
+  await sql`INSERT OR IGNORE INTO heads (id, business_id, name, type, created_at) VALUES (${crypto.randomUUID()}, ${bid}, 'Alchohal Purchase', 'expense', 1)`;
   bank = crypto.randomUUID();
-  await sql`INSERT INTO accounts (id, business_id, name, kind, opening_balance_paise, opening_date, created_at) VALUES (${bank}, ${bid}, 'Test Icici Hostel', 'bank', 0, '2026-04-01', 1)`;
+  await sql`INSERT INTO accounts (id, business_id, name, kind, opening_balance_paise, opening_date, created_at) VALUES (${bank}, ${bid}, 'Test ICICI Hostel', 'bank', 0, '2026-04-01', 1)`;
 });
 
 describe('purchases from the POS', () => {
@@ -32,20 +32,20 @@ describe('purchases from the POS', () => {
     let r = await send(bill());
     expect(r.json.results[0].result).toBe('stored');
     let v = await purchases('2026-12-02');
-    expect(v.map(lines)).toEqual([['ALCHOHAL PURCHASE Dr 4811000', 'Test Wines Cr 4811000']]);
+    expect(v.map(lines)).toEqual([['Alchohal Purchase Dr 4811000', 'Test Wines Cr 4811000']]);
     expect(v[0].ref).toBe('101');
     const sup = (await owner.get(`/businesses/${bid}/ledger/ledgers`)).json.ledgers.find((l: { name: string }) => l.name === 'Test Wines');
     expect(sup.grp).toBe('sundry_creditors');
 
     r = await send(bill({ totalPaise: 4800000 }));                      // the admin corrected it
     v = await purchases('2026-12-02');
-    expect(v.map(lines)).toEqual([['ALCHOHAL PURCHASE Dr 4800000', 'Test Wines Cr 4800000']]);
+    expect(v.map(lines)).toEqual([['Alchohal Purchase Dr 4800000', 'Test Wines Cr 4800000']]);
 
     // Renamed, the supplier keeps its bills; another spelling of the year finds it too.
     expect((await owner.patch(`/businesses/${bid}/ledger/ledgers/${sup.id}`, { name: 'Test Wines (Goa)' })).status).toBe(200);
     await send(bill({ billId: 'pb-2', vendor: 'Test Wines 2026-27', invoiceNo: '102', totalPaise: 100000 }));
     v = await purchases('2026-12-02');
-    expect(v.map(lines)).toContainEqual(['ALCHOHAL PURCHASE Dr 100000', 'Test Wines (Goa) Cr 100000']);
+    expect(v.map(lines)).toContainEqual(['Alchohal Purchase Dr 100000', 'Test Wines (Goa) Cr 100000']);
 
     await send(bill({ status: 'cancelled' }));
     v = await purchases('2026-12-02');
