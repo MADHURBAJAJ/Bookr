@@ -143,6 +143,9 @@ describe('settle', () => {
     expect(msg).toHaveLength(1);
     const m = JSON.parse(msg[0].body);
     expect(m.bill).toMatchObject({ billNo: bill.billNo, totalPaise: 44100, entityName: 'Sample Hotels Pvt Ltd' });
+    // Each line carries its menu category (3 Dec 2026), for Bookr's sales ledgers.
+    expect(m.bill.items.length).toBeGreaterThan(0);
+    expect(m.bill.items.map((i: any) => i.category)).toEqual(m.bill.items.map(() => 'Food'));
     expect(m.payments).toEqual(expect.arrayContaining([expect.objectContaining({ mode: 'card', cardApproval: 'A1B2C3', cardLast4: '4242', amountPaise: 20000 })]));
     expect((await pay([{ mode: 'cash', amount: '441' }])).json.error).toMatch(/already paid/);
   });
