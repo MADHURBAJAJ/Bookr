@@ -184,7 +184,9 @@ export async function uploadsOf(db: DB, bid: string, where: string, ...args: unk
                      ELSE (SELECT json_extract(m.body, '$.receiptNo') FROM pos_payment_lines l JOIN pos_messages m ON m.id = l.message_id WHERE l.payment_id = k.target_key AND l.business_id = k.business_id LIMIT 1) END,
           'label', CASE k.target_kind WHEN 'bill' THEN (SELECT coalesce(b.place, b.guest_name) FROM pos_bills b WHERE b.id = k.target_key)
                      WHEN 'advance' THEN (SELECT x.guest_name FROM pos_booking_advances x WHERE x.business_id = k.business_id AND x.advance_id = k.target_key)
-                     ELSE (SELECT l.debtor_name FROM pos_payment_lines l WHERE l.payment_id = k.target_key AND l.business_id = k.business_id LIMIT 1) END))
+                     ELSE (SELECT l.debtor_name FROM pos_payment_lines l WHERE l.payment_id = k.target_key AND l.business_id = k.business_id LIMIT 1) END,
+          'guest', CASE k.target_kind WHEN 'bill' THEN (SELECT b.guest_name FROM pos_bills b WHERE b.id = k.target_key) END,
+          'place', CASE k.target_kind WHEN 'bill' THEN (SELECT b.place FROM pos_bills b WHERE b.id = k.target_key) END))
        FROM proof_links k WHERE k.upload_id = u.id) AS links
      FROM proof_uploads u LEFT JOIN users cu ON cu.id = u.created_by LEFT JOIN users xu ON xu.id = u.closed_by
      WHERE u.business_id = ? AND ${where} ORDER BY u.created_at DESC LIMIT 200`, bid, ...args);
@@ -195,7 +197,9 @@ export async function uploadsOf(db: DB, bid: string, where: string, ...args: unk
     staffNote: r.staff_note, remark: r.remark,
     // Screenshots in the order sent (2 Dec 2026); amountPaise above is their sum.
     shots: shotsOut(r),
-    items: (JSON.parse(r.links ?? '[]') as { kind: string; mode: ProofMode; id: string; amountPaise: number; no: string | null; label: string | null }[]) }));
+    // A bill's guest and table or room apart (3 Dec 2026, for the Staff app); receipts and advances keep their label only.
+    items: (JSON.parse(r.links ?? '[]') as { kind: string; mode: ProofMode; id: string; amountPaise: number; no: string | null; label: string | null; guest: string | null; place: string | null }[])
+      .map(({ guest, place, ...i }) => (i.kind === 'bill' ? { ...i, guest, place } : i)) }));
 }
 
 function shotsOut(r: UploadRow): ShotOut[] {

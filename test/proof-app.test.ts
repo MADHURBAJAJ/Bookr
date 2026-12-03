@@ -365,7 +365,7 @@ describe('card slips (1 Dec 2026)', () => {
     expect((await sa('POST', `/pos/staff-proof/uploads/${ids.K13}/reason`, { body: { reason: 'wrong' } })).json.status).toBe('removed');
     expect((await view()).json.waiting.map((i: any) => i.no)).toEqual(['K13']);
     const done = (await view()).json.done.find((u: any) => u.id === ids.K10);
-    expect(done).toMatchObject({ mode: 'card', cardLast4: '4321', cardApproval: 'AP0001', items: [expect.objectContaining({ mode: 'card', no: 'K10' })] });
+    expect(done).toMatchObject({ mode: 'card', cardLast4: '4321', cardApproval: 'AP0001', items: [expect.objectContaining({ mode: 'card', no: 'K10', place: 'OH 7', guest: null, label: 'OH 7' })] });
   });
 });
 
