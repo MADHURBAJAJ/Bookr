@@ -17,31 +17,60 @@ import { istToMs } from './time';
 const PURCHASE = /grocery|vegetable|alchohal|alcohol|liquor|water bott|charcoal|^purchases?$|^food$/i;
 const WITHDRAW = /withdraw/i;
 
-/** Ledgers from the old expense heads and one capital account per director family; returns name (lower) → ledger id. */
+/**
+ * Ledgers from the old expense heads and, per director family, a capital account with "<Family> withdrawals" under it
+ * (owner, 3 Dec 2026). A "<FAMILY> WITHDRAWL" head is that withdrawals ledger. A ledger keeps the head it came from, so
+ * once renamed or moved under another ledger it is not made again. Returns name (lower) → ledger id, family → the
+ * withdrawals ledger, and old head → ledger.
+ */
 export async function oldHeadLedgers(db: DB, bid: string) {
   await books(db, bid);
   const heads = await all<{ id: string; name: string }>(db, "SELECT id, name FROM heads WHERE business_id = ? AND type = 'expense'", bid);
   const families = (await all<{ family: string }>(db, 'SELECT DISTINCT family FROM directors WHERE business_id = ?', bid)).map((f) => f.family);
+  type L = { id: string; name: string; system_key: string | null; head_id: string | null; account_id: string | null };
+  const read = () => all<L>(db, 'SELECT id, name, system_key, head_id, account_id FROM ledgers WHERE business_id = ?', bid);
+  let ledgers = await read();
   const t = now();
-  const add: D1PreparedStatement[] = [];
-  for (const f of families) add.push(stmt(db, `INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, system_key, created_at) VALUES (?, ?, ?, 'capital', ?, ?)`,
-    newId(), bid, `${f} family (capital)`, `family:${f.toLowerCase()}`, t));
-  for (const h of heads) {
-    if (WITHDRAW.test(h.name) && families.some((f) => h.name.toLowerCase().includes(f.toLowerCase()))) continue;
-    add.push(stmt(db, 'INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, created_at) VALUES (?, ?, ?, ?, ?)', newId(), bid, h.name.trim(),
-      (PURCHASE.test(h.name) ? 'direct_expenses' : 'indirect_expenses') satisfies Group, t));
+  const familyOf = (name: string) => (WITHDRAW.test(name) ? families.find((f) => name.toLowerCase().includes(f.toLowerCase())) : undefined);
+  const has = (key: string) => ledgers.some((l) => l.system_key === key);
+  // 1. Each family's capital account, then its withdrawals ledger under it.
+  const caps = families.filter((f) => !has(`family:${f.toLowerCase()}`));
+  if (caps.length) {
+    await db.batch(caps.map((f) => stmt(db, `INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, system_key, created_at) VALUES (?, ?, ?, 'capital', ?, ?)`,
+      newId(), bid, `${f} family (capital)`, `family:${f.toLowerCase()}`, t)));
+    ledgers = await read();
   }
-  if (add.length) await db.batch(add);
-  const ledgers = await all<{ id: string; name: string; system_key: string | null }>(db, 'SELECT id, name, system_key FROM ledgers WHERE business_id = ?', bid);
+  const add: D1PreparedStatement[] = [];
+  for (const f of families) {
+    const k = f.toLowerCase();
+    const cap = ledgers.find((l) => l.system_key === `family:${k}`);
+    if (!cap || has(`withdrawals:${k}`)) continue;
+    const head = heads.find((h) => familyOf(h.name)?.toLowerCase() === k && !ledgers.some((l) => l.head_id === h.id));
+    add.push(stmt(db, `INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, system_key, parent_id, head_id, created_at) VALUES (?, ?, ?, 'capital', ?, ?, ?, ?)`,
+      newId(), bid, `${f} withdrawals`, `withdrawals:${k}`, cap.id, head?.id ?? null, t));
+  }
+  // 2. Every other old head not yet a ledger: the ledger of the same name if there is one, else a new one.
+  for (const h of heads) {
+    if (familyOf(h.name) || ledgers.some((l) => l.head_id === h.id)) continue;
+    const same = ledgers.find((l) => l.name.toLowerCase() === h.name.trim().toLowerCase() && !l.system_key && !l.account_id && !l.head_id);
+    if (same) add.push(stmt(db, 'UPDATE ledgers SET head_id = ? WHERE id = ? AND head_id IS NULL', h.id, same.id));
+    else add.push(stmt(db, 'INSERT OR IGNORE INTO ledgers (id, business_id, name, grp, head_id, created_at) VALUES (?, ?, ?, ?, ?, ?)', newId(), bid, h.name.trim(),
+      (PURCHASE.test(h.name) ? 'direct_expenses' : 'indirect_expenses') satisfies Group, h.id, t));
+  }
+  if (add.length) { await db.batch(add); ledgers = await read(); }
   const byName = new Map(ledgers.map((l) => [l.name.toLowerCase(), l.id]));
-  const family = new Map(ledgers.filter((l) => l.system_key?.startsWith('family:')).map((l) => [l.system_key!.slice(7), l.id]));
+  /** family (lower) → where a withdrawal goes: the withdrawals ledger, else the capital account. */
+  const family = new Map(families.map((f) => [f.toLowerCase(), (ledgers.find((l) => l.system_key === `withdrawals:${f.toLowerCase()}`)
+    ?? ledgers.find((l) => l.system_key === `family:${f.toLowerCase()}`))?.id]).filter((x): x is [string, string] => !!x[1]));
   /** The ledger an old head now is. */
   const ofHead = new Map<string, string>();
+  for (const l of ledgers) if (l.head_id) ofHead.set(l.head_id, l.id);
   for (const h of heads) {
-    const f = WITHDRAW.test(h.name) ? families.find((x) => h.name.toLowerCase().includes(x.toLowerCase())) : undefined;
-    const id = f ? family.get(f.toLowerCase()) : byName.get(h.name.trim().toLowerCase());
-    if (id) ofHead.set(h.id, id);
+    const f = familyOf(h.name);
+    if (f && !ofHead.has(h.id) && family.get(f.toLowerCase())) ofHead.set(h.id, family.get(f.toLowerCase())!);
   }
+  // An old head's name finds its ledger even after the ledger is renamed.
+  for (const h of heads) { const id = ofHead.get(h.id); if (id) byName.set(h.name.trim().toLowerCase(), id); }
   return { byName, family, ofHead, families };
 }
 
@@ -161,7 +190,7 @@ export async function toBook(db: DB, bid: string) {
     }
     items.push({ ...base, rowIds: [r.id], paise: r.amount_paise, lines: 1, paidTo, key, s });
   }
-  const ledgers = await all<{ id: string; name: string; grp: string }>(db, 'SELECT id, name, grp FROM ledgers WHERE business_id = ? ORDER BY name', bid);
+  const ledgers = await all<{ id: string; name: string; grp: string; parentId: string | null }>(db, 'SELECT id, name, grp, parent_id AS parentId FROM ledgers WHERE business_id = ? ORDER BY name', bid);
   return { start: LEDGER_START, items, ledgers };
 }
 

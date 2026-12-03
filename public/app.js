@@ -13670,13 +13670,42 @@ async function dayBookView(biz, day) {
 }
 
 /** Ledgers: every ledger by group with its balance; one ledger's entries; a new ledger. */
+/** Ledgers in tree order within each group: each with its depth, its path ("Parent › Child") and, for a parent, the total of
+ * itself and every ledger under it. */
+function ledgerTree(ledgers) {
+  const kids = new Map();
+  for (const l of ledgers) { const k = l.parentId ?? ''; if (!kids.has(k)) kids.set(k, []); kids.get(k).push(l); }
+  const byId = new Map(ledgers.map((l) => [l.id, l]));
+  const out = [];
+  const total = (l) => (l.balancePaise ?? 0) + (kids.get(l.id) ?? []).reduce((t, k) => t + total(k), 0);
+  const walk = (l, depth, path) => {
+    const p = path ? `${path} › ${l.name}` : l.name;
+    out.push({ ...l, depth, path: p, hasKids: kids.has(l.id), totalPaise: total(l) });
+    for (const k of (kids.get(l.id) ?? []).sort((a, b) => a.name.localeCompare(b.name))) walk(k, depth + 1, p);
+  };
+  for (const l of ledgers) if (!l.parentId || !byId.has(l.parentId)) walk(l, 0, '');
+  return out;
+}
+/** "Under" choices for a new or moved ledger: the top of each group, or a ledger that can hold others (not too deep). */
+function underOptions(groups, tree, sel, skip) {
+  const bad = new Set();
+  if (skip) { const mark = (id) => { bad.add(id); tree.filter((l) => l.parentId === id).forEach((l) => mark(l.id)); }; mark(skip); }
+  return html`<optgroup label="Top of a group">${Object.entries(groups).map(([k, g]) => html`<option value="g:${k}" ${sel === 'g:' + k ? 'selected' : ''}>${g.label}</option>`)}</optgroup>
+    <optgroup label="Under a ledger">${tree.filter((l) => l.canHold && l.depth < 2 && !bad.has(l.id)).map((l) => html`<option value="l:${l.id}" ${sel === 'l:' + l.id ? 'selected' : ''}>${l.path}</option>`)}</optgroup>`;
+}
 async function ledgersView(biz, id, query) {
   const q = new URLSearchParams(query);
   if (id) {
     const qs = new URLSearchParams();
     if (isDay(q.get('from'))) qs.set('from', q.get('from'));
     if (isDay(q.get('to'))) qs.set('to', q.get('to'));
-    const r = await api('GET', `/businesses/${biz.id}/ledger/ledgers/${id}?${qs}`);
+    const [r, list] = await Promise.all([api('GET', `/businesses/${biz.id}/ledger/ledgers/${id}?${qs}`), api('GET', `/businesses/${biz.id}/ledger/ledgers`)]);
+    const ed = biz.actions.includes('ledger.post');
+    const tree = ledgerTree(list.ledgers);
+    const me = tree.find((l) => l.id === id) ?? { depth: 0, totalPaise: 0 };
+    const sub = [];
+    { const take = (pid) => tree.filter((l) => l.parentId === pid).forEach((l) => { sub.push(l); take(l.id); }); take(id); }
+    sub.sort((a, b) => tree.indexOf(a) - tree.indexOf(b));
     render(shell(biz, 'ledgers', r.ledger.name, `${r.ledger.group} · ${dayLabel(r.from)} to ${dayLabel(r.to)}`, html`
       <form class="form-row" id="lgrange" style="gap:6px;align-items:flex-end">
         <div class="field"><label>From</label><input type="date" name="from" value="${r.from}"></div>
@@ -13689,34 +13718,53 @@ async function ledgersView(biz, id, query) {
           <td class="r">${e.drPaise ? money(e.drPaise) : ''}</td><td class="r">${e.crPaise ? money(e.crPaise) : ''}</td><td class="r">${balWord(e.balancePaise)}</td></tr>`)}
         <tr class="tot"><td colspan="4">Total</td><td class="r">${money(r.entries.reduce((x, e) => x + e.drPaise, 0))}</td><td class="r">${money(r.entries.reduce((x, e) => x + e.crPaise, 0))}</td>
           <td class="r">${balWord(r.entries.length ? r.entries[r.entries.length - 1].balancePaise : r.broughtForwardPaise)}</td></tr>
-      </tbody></table></div>${r.entries.length >= 2000 ? html`<div class="note">First 2,000 entries. Choose fewer days.</div>` : ''}</section>`));
+      </tbody></table></div>${r.entries.length >= 2000 ? html`<div class="note">First 2,000 entries. Choose fewer days.</div>` : ''}</section>
+      ${sub.length ? html`<section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>Under ${r.ledger.name}</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th></tr></thead><tbody>
+        ${sub.map((l) => html`<tr><td style="padding-left:${(l.depth - me.depth - 1) * 16 + 6}px"><a href="#/b/${biz.id}/ledgers/${l.id}">${l.name}</a></td>${drcr(l.totalPaise)}</tr>`)}
+        <tr class="tot"><td>With ${r.ledger.name}'s own entries</td>${drcr(me.totalPaise)}</tr></tbody></table></div></section>` : ''}
+      ${ed && !r.ledger.fixed ? html`<form id="lgedit" class="inset"><div style="font-weight:600">Rename or move</div>
+        <div class="form-row"><div class="field" style="flex:2 1 180px"><label>Name</label><input name="name" maxlength="80" required value="${r.ledger.name}"></div>
+          <div class="field" style="flex:2 1 220px"><label>Under</label><select name="under">${underOptions(list.groups, tree, r.ledger.parentId ? 'l:' + r.ledger.parentId : 'g:' + r.ledger.grp, id)}</select></div>
+          <button class="btn" type="submit">Save</button><span class="form-msg"></span></div>
+        <div class="s">Moving it moves the ledgers under it too. Under a ledger, it takes that ledger's group.</div></form>` : ''}`));
     wireShell();
     document.getElementById('lgrange').addEventListener('submit', (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
       go(`#/b/${biz.id}/ledgers/${id}?from=${f.get('from')}&to=${f.get('to')}`);
     });
+    document.getElementById('lgedit')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const u = String(f.get('under'));
+      try {
+        await api('PATCH', `/businesses/${biz.id}/ledger/ledgers/${id}`, u.startsWith('l:') ? { name: f.get('name'), parentId: u.slice(2) } : { name: f.get('name'), parentId: null, group: u.slice(2) });
+        route();
+      } catch (err) { showError(e.target.querySelector('.form-msg'), err); }
+    });
     return;
   }
   const r = await api('GET', `/businesses/${biz.id}/ledger/ledgers`);
   const ed = biz.actions.includes('ledger.post');
-  const byGroup = Object.keys(r.groups).map((g) => [g, r.ledgers.filter((l) => l.grp === g)]).filter(([, ls]) => ls.length);
+  const tree = ledgerTree(r.ledgers);
+  const byGroup = Object.keys(r.groups).map((g) => [g, tree.filter((l) => l.grp === g)]).filter(([, ls]) => ls.length);
   const tot = r.ledgers.reduce((x, l) => x + l.balancePaise, 0);
   render(shell(biz, 'ledgers', 'Ledgers', `Balances up to ${dayLabel(r.upTo)}`, html`
     <section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>Ledger</th><th class="r">Entries</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th></tr></thead><tbody>
       ${byGroup.map(([g, ls]) => html`<tr class="grp"><td colspan="4">${r.groups[g].label}</td></tr>
-        ${ls.map((l) => html`<tr><td><a href="#/b/${biz.id}/ledgers/${l.id}">${l.name}</a>${l.system ? html`<span class="s"> · Bookr</span>` : ''}</td>
-          <td class="r s">${l.entries || ''}</td>${drcr(l.balancePaise)}</tr>`)}`)}
+        ${ls.map((l) => html`<tr class="${l.hasKids ? 'par' : ''}"><td style="padding-left:${l.depth * 18 + 6}px"><a href="#/b/${biz.id}/ledgers/${l.id}">${l.name}</a>${l.system && !l.parentId ? html`<span class="s"> · Bookr</span>` : ''}</td>
+          <td class="r s">${l.entries || ''}</td>${drcr(l.hasKids ? l.totalPaise : l.balancePaise)}</tr>`)}`)}
       <tr class="tot"><td colspan="2">Difference</td>${drcr(tot)}</tr></tbody></table></div></section>
     ${ed ? html`<form id="lgnew" class="inset"><div style="font-weight:600">New ledger</div>
       <div class="form-row"><div class="field" style="flex:2 1 180px"><label>Name</label><input name="name" maxlength="80" required></div>
-        <div class="field"><label>Group</label><select name="group">${Object.entries(r.groups).map(([k, g]) => html`<option value="${k}">${g.label}</option>`)}</select></div>
+        <div class="field" style="flex:2 1 220px"><label>Under</label><select name="under">${underOptions(r.groups, tree, '')}</select></div>
         <button class="btn" type="submit">Add</button><span class="form-msg"></span></div></form>` : ''}`));
   wireShell();
   document.getElementById('lgnew')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    try { await api('POST', `/businesses/${biz.id}/ledger/ledgers`, { name: f.get('name'), group: f.get('group') }); route(); }
+    const u = String(f.get('under'));
+    try { await api('POST', `/businesses/${biz.id}/ledger/ledgers`, u.startsWith('l:') ? { name: f.get('name'), parentId: u.slice(2) } : { name: f.get('name'), group: u.slice(2) }); route(); }
     catch (err) { showError(e.target.querySelector('.form-msg'), err); }
   });
 }
@@ -13790,9 +13838,10 @@ async function bankToBookView(biz) {
   const bankShort = (n) => (/huf/i.test(n) ? 'HUF' : n.split(/\s+/)[0].toUpperCase());
   const hm = (ms) => new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
   const shortDay = (d) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+  const btbTree = ledgerTree(r.ledgers);
   const opts = (sel) => html`<option value="">Choose…</option>${LEDGER_OPT_GROUPS.map(([label, gs]) => {
-    const ls = r.ledgers.filter((l) => gs.includes(l.grp));
-    return ls.length ? html`<optgroup label="${label}">${ls.map((l) => html`<option value="${l.id}" ${l.id === sel ? 'selected' : ''}>${l.name}</option>`)}</optgroup>` : '';
+    const ls = btbTree.filter((l) => gs.includes(l.grp));
+    return ls.length ? html`<optgroup label="${label}">${ls.map((l) => html`<option value="${l.id}" ${l.id === sel ? 'selected' : ''}>${l.path}</option>`)}</optgroup>` : '';
   })}`;
   const fee = (it) => it.kind === 'upi_fee';
   const groups = [['sure', r.items.filter((i) => i.s.state === 'sure' && !fee(i))], ['check', r.items.filter((i) => i.s.state === 'check')],

@@ -78,6 +78,9 @@ describe('bank to book', () => {
     expect(groups.get('Water Tanker')).toBe('indirect_expenses');
     expect(groups.get('Bajaj family (capital)')).toBe('capital');
     expect(groups.has('BAJAJ WITHDRAWL')).toBe(false);
+    expect(groups.get('Bajaj withdrawals')).toBe('capital');
+    const w = r.ledgers.find((l: { name: string }) => l.name === 'Bajaj withdrawals');
+    expect(nameOf(r, w.parentId)).toBe('Bajaj family (capital)');
     const got = r.items.map((i: any) => [i.paidTo, i.paise, i.s.state, nameOf(r, i.s.ledgerId), i.s.why]);
     expect(got).toEqual([
       ['3 lines · UPI charges', 850, 'sure', 'UPI charges', 'UPI charges'],
@@ -87,7 +90,7 @@ describe('bank to book', () => {
       ['Card · TEST FUELS', 65000, 'sure', 'GENERAL EXP', 'same shop 2×'],
       ['xoac', 250000, 'check', 'REPAIR & MAINTAINANCE', '"xoac" · new ID'],
       ['UPI Pay', 30000, 'ask', null, 'no clue'],
-      ['IMPS · NA', 1000000, 'check', 'Bajaj family (capital)', 'name: Mohak'],
+      ['IMPS · NA', 1000000, 'check', 'Bajaj withdrawals', 'name: Mohak'],
       ['1 line · UPI charges', 300, 'sure', 'UPI charges', 'UPI charges'],
       ['MMT · IMPS', 3600000, 'transfer', 'Yes Bank Hostelco Private Limited', 'own account'],
     ]);

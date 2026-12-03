@@ -295,17 +295,75 @@ export async function dayBook(db: DB, bid: string, day: string) {
 /** Every ledger with its group and balance (Dr positive) up to a day. */
 export async function ledgerList(db: DB, bid: string, upTo: string) {
   await books(db, bid);
-  const rows = await all<{ id: string; name: string; grp: string; system_key: string | null; account_id: string | null; dr: number | null; cr: number | null; n: number }>(db,
-    `SELECT g.id, g.name, g.grp, g.system_key, g.account_id, sum(l.dr_paise) AS dr, sum(l.cr_paise) AS cr, count(l.id) AS n
+  const rows = await all<{ id: string; name: string; grp: string; system_key: string | null; account_id: string | null; parent_id: string | null; dr: number | null; cr: number | null; n: number }>(db,
+    `SELECT g.id, g.name, g.grp, g.system_key, g.account_id, g.parent_id, sum(l.dr_paise) AS dr, sum(l.cr_paise) AS cr, count(l.id) AS n
      FROM ledgers g LEFT JOIN voucher_lines l ON l.ledger_id = g.id AND l.voucher_id IN (SELECT id FROM vouchers WHERE business_id = ? AND day <= ?)
      WHERE g.business_id = ? GROUP BY g.id ORDER BY g.grp, g.name`, bid, upTo, bid);
   return rows.map((r) => ({ id: r.id, name: r.name, grp: r.grp, group: GROUPS[r.grp as Group]?.label ?? r.grp, system: !!r.system_key, accountId: r.account_id,
-    balancePaise: (r.dr ?? 0) - (r.cr ?? 0), entries: r.n }));
+    parentId: r.parent_id, fixed: !canMove(r), canHold: canHold(r), balancePaise: (r.dr ?? 0) - (r.cr ?? 0), entries: r.n }));
+}
+
+// ---------- Sub-ledgers (owner, 3 Dec 2026): a ledger under a ledger, up to three levels below the group, in the parent's group.
+
+export const MAX_DEPTH = 3;
+type LRow = { id: string; name: string; grp: string; system_key: string | null; account_id: string | null; parent_id: string | null };
+/** Bookr's own ledgers and the bank and cash ledgers stay where they are; the rest can be renamed and moved. */
+const canMove = (l: { system_key: string | null; account_id: string | null }) => !l.system_key && !l.account_id;
+/** Ledgers can go under any ledger of the owner's, or under a family's capital or withdrawals ledger. */
+const canHold = (l: { system_key: string | null; account_id: string | null }) => !l.account_id && (!l.system_key || /^(family|withdrawals):/.test(l.system_key));
+
+export class LedgerError extends Error {}
+
+/** Adds a ledger at the top of a group, or under another ledger (then in that ledger's group). */
+export async function addLedger(db: DB, bid: string, x: { name: string; group?: string; parentId?: string | null }) {
+  const all_ = await all<LRow>(db, 'SELECT id, name, grp, system_key, account_id, parent_id FROM ledgers WHERE business_id = ?', bid);
+  if (all_.some((l) => l.name.toLowerCase() === x.name.toLowerCase())) throw new LedgerError('A ledger with this name is already there.');
+  let grp = x.group;
+  if (x.parentId) {
+    const p = placeUnder(all_, x.parentId, null);
+    grp = p.grp;
+  } else if (!grp || !(grp in GROUPS)) throw new LedgerError('Choose a group.');
+  const id = newId();
+  await stmt(db, 'INSERT INTO ledgers (id, business_id, name, grp, parent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, bid, x.name, grp, x.parentId || null, now()).run();
+  return id;
+}
+
+/** Checks a ledger can go under parentId (moving `self` with its own sub-ledgers); returns the parent. */
+function placeUnder(ls: LRow[], parentId: string, self: string | null) {
+  const p = ls.find((l) => l.id === parentId);
+  if (!p) throw new LedgerError('Choose a ledger of this business to put it under.');
+  if (!canHold(p)) throw new LedgerError(`Ledgers cannot go under ${p.name}.`);
+  const depthOf = (id: string | null): number => { let d = 0; for (let l = ls.find((x) => x.id === id); l; l = ls.find((x) => x.id === l!.parent_id)) d++; return d; };
+  const below = (id: string): number => 1 + Math.max(0, ...ls.filter((l) => l.parent_id === id).map((l) => below(l.id)));
+  if (self) for (let l: LRow | undefined = p; l; l = ls.find((x) => x.id === l!.parent_id)) if (l.id === self) throw new LedgerError('A ledger cannot go under itself or a ledger under it.');
+  if (depthOf(p.id) + (self ? below(self) : 1) > MAX_DEPTH) throw new LedgerError(`Ledgers go at most ${MAX_DEPTH} levels deep.`);
+  return p;
+}
+
+/** Renames and moves a ledger: under another ledger (into its group, with its own sub-ledgers), or to the top of a group. */
+export async function editLedger(db: DB, bid: string, id: string, x: { name?: string; parentId?: string | null; group?: string }) {
+  const ls = await all<LRow>(db, 'SELECT id, name, grp, system_key, account_id, parent_id FROM ledgers WHERE business_id = ?', bid);
+  const me = ls.find((l) => l.id === id);
+  if (!me) throw new LedgerError('No such ledger.');
+  if (!canMove(me)) throw new LedgerError('Bookr keeps this ledger as it is.');
+  const name = x.name ?? me.name;
+  if (ls.some((l) => l.id !== id && l.name.toLowerCase() === name.toLowerCase())) throw new LedgerError('A ledger with this name is already there.');
+  let parent = me.parent_id, grp = me.grp;
+  if (x.parentId !== undefined) {
+    if (x.parentId) { parent = x.parentId; grp = placeUnder(ls, x.parentId, id).grp; }
+    else { if (!x.group || !(x.group in GROUPS)) throw new LedgerError('Choose a group.'); parent = null; grp = x.group; }
+  }
+  const tree: string[] = [];
+  const walk = (i: string) => { tree.push(i); ls.filter((l) => l.parent_id === i).forEach((l) => walk(l.id)); };
+  walk(id);
+  await db.batch([stmt(db, 'UPDATE ledgers SET name = ?, parent_id = ? WHERE id = ? AND business_id = ?', name, parent, id, bid),
+    stmt(db, 'UPDATE ledgers SET grp = ? WHERE business_id = ? AND id IN (SELECT value FROM json_each(?))', grp, bid, JSON.stringify(tree))]);
 }
 
 /** One ledger's entries between two days, with the balance brought forward and running. */
 export async function ledgerEntries(db: DB, bid: string, ledgerId: string, from: string, to: string) {
-  const g = await one<{ id: string; name: string; grp: string }>(db, 'SELECT id, name, grp FROM ledgers WHERE id = ? AND business_id = ?', ledgerId, bid);
+  const g = await one<{ id: string; name: string; grp: string; system_key: string | null; account_id: string | null; parent_id: string | null }>(db,
+    'SELECT id, name, grp, system_key, account_id, parent_id FROM ledgers WHERE id = ? AND business_id = ?', ledgerId, bid);
   if (!g) return null;
   const bf = await one<{ b: number | null }>(db, `SELECT sum(l.dr_paise - l.cr_paise) AS b FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id
     WHERE l.ledger_id = ? AND v.business_id = ? AND v.day < ?`, ledgerId, bid, from);
@@ -313,7 +371,7 @@ export async function ledgerEntries(db: DB, bid: string, ledgerId: string, from:
     `SELECT v.day, v.type, v.ref, v.narration, l.dr_paise, l.cr_paise, l.party, l.note, v.id AS voucher_id FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id
      WHERE l.ledger_id = ? AND v.business_id = ? AND v.day BETWEEN ? AND ? ORDER BY v.day, v.type, v.ref LIMIT 2000`, ledgerId, bid, from, to);
   let run = bf?.b ?? 0;
-  return { ledger: { id: g.id, name: g.name, group: GROUPS[g.grp as Group]?.label ?? g.grp }, from, to, broughtForwardPaise: bf?.b ?? 0,
+  return { ledger: { id: g.id, name: g.name, grp: g.grp, group: GROUPS[g.grp as Group]?.label ?? g.grp, parentId: g.parent_id, fixed: !canMove(g) }, from, to, broughtForwardPaise: bf?.b ?? 0,
     entries: rows.map((r) => { run += r.dr_paise - r.cr_paise; return { day: r.day, type: r.type, ref: r.ref, narration: r.narration, party: r.party, note: r.note,
       drPaise: r.dr_paise, crPaise: r.cr_paise, balancePaise: run, voucherId: r.voucher_id }; }) };
 }

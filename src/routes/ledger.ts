@@ -1,11 +1,11 @@
 import { Hono } from 'hono';
 import { requireRole } from '../auth';
 import type { AppEnv } from '../types';
-import { all, newId, now, one, stmt } from '../db';
+import { all, one } from '../db';
 import { body, fail, text } from '../http';
 import { addDays, istDay } from '../time';
 import { BookError, bookLines, doneLines, skipLine, toBook, undoLine } from '../bankBook';
-import { GROUPS, LEDGER_START, books, dayBook, ledgerEntries, ledgerList, mapSection, openingSaved, openingSuggest, saveOpening, sections, type Group } from '../ledger';
+import { GROUPS, LEDGER_START, LedgerError, addLedger, books, editLedger, dayBook, ledgerEntries, ledgerList, mapSection, openingSaved, openingSuggest, saveOpening, sections, type Group } from '../ledger';
 
 /** Full accounts (3 Dec 2026): Day book, Ledgers, Opening and Sales sections. Owner and Accountant only, per business. */
 export const ledgerRoutes = new Hono<AppEnv>();
@@ -36,13 +36,19 @@ ledgerRoutes.get(`${P}/ledgers/:id`, requireRole('ledger.view'), async (c) => {
 ledgerRoutes.post(`${P}/ledgers`, requireRole('ledger.post'), async (c) => {
   const data = await body(c);
   const name = text(data, 'name', 'Name', { max: 80 })!;
-  const grp = data.group;
-  if (typeof grp !== 'string' || !(grp in GROUPS)) fail(400, 'Choose a group.');
-  const bid = c.get('businessId');
-  if (await one(c.env.DB, 'SELECT 1 FROM ledgers WHERE business_id = ? AND lower(name) = lower(?)', bid, name)) fail(409, 'A ledger with this name is already there.');
-  const id = newId();
-  await stmt(c.env.DB, 'INSERT INTO ledgers (id, business_id, name, grp, created_at) VALUES (?, ?, ?, ?, ?)', id, bid, name, grp as Group, now()).run();
-  return c.json({ id }, 201);
+  const parentId = typeof data.parentId === 'string' && data.parentId ? data.parentId : null;
+  try { return c.json({ id: await addLedger(c.env.DB, c.get('businessId'), { name, parentId, group: typeof data.group === 'string' ? data.group : undefined }) }, 201); }
+  catch (e) { if (e instanceof LedgerError) fail(e.message.includes('already') ? 409 : 400, e.message); throw e; }
+});
+
+/** Rename, or move under another ledger (parentId) or to the top of a group (parentId null + group). */
+ledgerRoutes.patch(`${P}/ledgers/:id`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const name = data.name === undefined ? undefined : text(data, 'name', 'Name', { max: 80 })!;
+  const parentId = data.parentId === undefined ? undefined : typeof data.parentId === 'string' && data.parentId ? data.parentId : null;
+  try { await editLedger(c.env.DB, c.get('businessId'), c.req.param('id'), { name, parentId, group: typeof data.group === 'string' ? data.group : undefined }); }
+  catch (e) { if (e instanceof LedgerError) fail(e.message.includes('already') ? 409 : e.message === 'No such ledger.' ? 404 : 400, e.message); throw e; }
+  return c.json({ ok: true });
 });
 
 ledgerRoutes.get(`${P}/opening`, requireRole('ledger.view'), async (c) => {

@@ -1054,3 +1054,5 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 .dcl input.amt { min-height: 0; height: 30px; width: 110px; text-align: right; font: inherit; font-variant-numeric: tabular-nums; padding: 3px 5px; }
 .vch summary { cursor: pointer; padding: 6px 0; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .vch { border-bottom: 1px solid var(--line-soft, #e5e7eb); }
+
+.dcl tr.par td { font-weight: 600; }
