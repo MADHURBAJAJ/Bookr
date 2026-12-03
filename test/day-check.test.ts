@@ -144,4 +144,13 @@ describe('the day check', () => {
     expect(r.json.check).toMatchObject({ day: DAY, cash: { state: 'notClosed' }, status: 'sort' });
     expect((await owner.get(`/businesses/${bid}/days/2026-11-23`)).json.check).toBeNull();
   });
+
+  it('a busy day with more screenshots than D1 takes bound values still checks', async () => {
+    for (let k = 0; k < 110; k++) {
+      const { billId } = await line({ no: `B${k}`, mode: 'upi', rupees: 100 + k, paidAt: at(10, 0, k) });
+      await shot({ target: billId!, rupees: 100 + k, docAt: at(10, 0, k), addedAt: at(10, 1, k) });
+    }
+    const r = await dayCheck(env.DB, bid, DAY);
+    expect(r!.upi.n).toBe(110);
+  });
 });
