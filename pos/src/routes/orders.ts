@@ -773,7 +773,9 @@ export async function billOut(db: D1Database, bid: string, id: string) {
   const [items, creditNotes, pays, differences, taxRows, accounts] = await Promise.all([
     all<Record<string, unknown> & { options: string | null }>(db, `SELECT id, name, sac, qty, rate_paise AS ratePaise, amount_paise AS amountPaise, discount_paise AS discountPaise, taxed, options,
       coalesce(tax_kind, CASE WHEN taxed = 1 THEN 'gst' ELSE 'liquor' END) AS taxKind, gst_bp AS gstBp, price_by IS NOT NULL AS typedPrice,
-      service_charge AS serviceCharge, price_incl AS priceIncl FROM bill_lines WHERE bill_id = ? ORDER BY rowid`, id),
+      service_charge AS serviceCharge, price_incl AS priceIncl,
+      -- The menu category at the time the bill is read (3 Dec 2026): Bookr maps each to a sales ledger.
+      coalesce((SELECT m.category FROM menu_items m WHERE m.id = bill_lines.item_id), 'Other') AS category FROM bill_lines WHERE bill_id = ? ORDER BY rowid`, id),
     all(db, `SELECT id, cn_no AS cnNo, reason, lines, total_paise AS totalPaise, refund_mode AS refundMode, at FROM credit_notes WHERE bill_id = ? ORDER BY seq`, id),
     all(db, `SELECT p.id, p.mode, p.shift_day AS shiftDay, a.amount_paise AS amountPaise, p.card_last4 AS cardLast4, p.card_approval AS cardApproval, pa.name AS payAccount,
       d.name AS debtorAccount, p.comp_guest AS compGuest, p.comp_reason AS compReason, p.tendered_paise AS tenderedPaise
