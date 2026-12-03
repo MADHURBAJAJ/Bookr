@@ -153,4 +153,13 @@ describe('the day check', () => {
     const r = await dayCheck(env.DB, bid, DAY);
     expect(r!.upi.n).toBe(110);
   });
+
+  it('a screenshot time read with the wrong year is ignored; it is matched by when it was added', async () => {
+    const { billId } = await line({ no: 'Y1', mode: 'upi', rupees: 110, paidAt: at(18, 35) });
+    await shot({ target: billId!, rupees: 110, docAt: at(18, 35) - 730 * 86_400_000, addedAt: at(18, 35, 54) });
+    await credit({ rupees: 110, at: at(18, 35, 13), desc: 'UPI/633500000001/test' });
+    const r = await dayCheck(env.DB, bid, DAY);
+    expect(r!.upi.found).toBe(1);
+    expect(r!.bankNoBill).toEqual([]);
+  });
 });

@@ -22,6 +22,10 @@ const OWN_COMPANY = /EXOSPARK/i;
 
 type Line = { kind: 'bill' | 'receipt' | 'advance'; mode: string; amount_paise: number; bill_id: string | null; payment_id: string; advance_id: string | null;
   card_approval: string | null; card_last4: string | null; paid_at: number; bill_no: string | null };
+/** The time read off a screenshot, if it can be right: not after it was added, nor days before (a misread year or
+ *  date, 3 Dec 2026). Otherwise null, and the screenshot is matched by when it was added, as one with no time. */
+const docAt = (doc: number | null, added: number) => (doc != null && doc <= added + 5 * 60_000 && doc >= added - 3 * 86_400_000 ? doc : null);
+
 type Upload = { id: string; mode: string; amount_paise: number | null; first_paise: number | null; utr: string | null; doc_at: number | null; created_at: number;
   read_status: string; status: string; shots: number };
 type Shot = { upload_id: string; n: number; amount_paise: number | null; utr: string | null; doc_at: number | null; created_at: number; read_status: string };
@@ -86,10 +90,10 @@ export async function dayCheck(db: DB, bid: string, day: string): Promise<DayChe
   const pays: Pay[] = [];
   for (const u of mine) {
     const what = [...new Set((keysOf.get(u.id) ?? []).map((k) => keyName.get(k)).filter((x): x is string => !!x))];
-    pays.push({ uploadId: u.id, what, paise: u.shots ? u.first_paise : u.amount_paise, utr: u.utr, at: u.doc_at ?? u.created_at, timed: u.doc_at != null,
+    pays.push({ uploadId: u.id, what, paise: u.shots ? u.first_paise : u.amount_paise, utr: u.utr, at: docAt(u.doc_at, u.created_at) ?? u.created_at, timed: docAt(u.doc_at, u.created_at) != null,
       reading: u.read_status === 'waiting' || u.read_status === 'reading', n: 1 });
-    for (const s of shots.filter((x) => x.upload_id === u.id)) pays.push({ uploadId: u.id, what, paise: s.amount_paise, utr: s.utr, at: s.doc_at ?? s.created_at,
-      timed: s.doc_at != null, reading: s.read_status === 'waiting' || s.read_status === 'reading', n: s.n });
+    for (const s of shots.filter((x) => x.upload_id === u.id)) pays.push({ uploadId: u.id, what, paise: s.amount_paise, utr: s.utr, at: docAt(s.doc_at, s.created_at) ?? s.created_at,
+      timed: docAt(s.doc_at, s.created_at) != null, reading: s.read_status === 'waiting' || s.read_status === 'reading', n: s.n });
   }
 
   // Bank credits from a little before the shift to a day after it (late screenshots, late statement lines).
