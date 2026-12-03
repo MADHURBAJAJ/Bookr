@@ -468,3 +468,4 @@ export async function mapSection(db: DB, bid: string, section: string, ledgerId:
   for (const b of ids) await postBill(db, bid, b.id, bk);
   return ids.length;
 }
+export { write as writeVoucher };

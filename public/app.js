@@ -13618,7 +13618,7 @@ async function routeInner() {
 
 // ---------- the books (full accounts, 3 Dec 2026): Day book, Ledgers, Opening, Sales sections. Owner and Accountant.
 
-const VTYPE = { opening: 'Opening', sales: 'Sales', receipt: 'Receipt', payment: 'Payment', contra: 'Contra', journal: 'Journal' };
+const VTYPE = { opening: 'Opening', sales: 'Sales', purchase: 'Purchase', receipt: 'Receipt', payment: 'Payment', contra: 'Contra', journal: 'Journal' };
 const drcr = (p) => html`<td class="r">${p > 0 ? money(p) : ''}</td><td class="r">${p < 0 ? money(-p) : ''}</td>`;
 const balWord = (p) => (p ? `${money(Math.abs(p))} ${p > 0 ? 'Dr' : 'Cr'}` : '0.00');
 
@@ -13829,8 +13829,8 @@ async function openingView(biz) {
 /** Bank to book (3 Dec 2026): payments out of the bank from the books start, each with Bookr's ledger; a person books. */
 const BTB_STATE = { sure: ['Sure', 'ok', 'booked this way before, usual amount'], check: ['Check', 'w', 'a guess, or not the usual amount'],
   ask: ['Ask', 'bad', 'no clue from the bank line: you choose'], transfer: ['Transfer', 'ok', 'to your own account: a Contra, not an expense'] };
-const LEDGER_OPT_GROUPS = [['Purchases (direct)', ['direct_expenses']], ['Expenses', ['indirect_expenses']], ['Directors and capital', ['capital']],
-  ['Loans and advances', ['loans', 'current_liabilities', 'current_assets', 'deposits', 'sundry_creditors', 'sundry_debtors']], ['Bank and cash', ['bank', 'cash']],
+const LEDGER_OPT_GROUPS = [['Suppliers', ['sundry_creditors']], ['Purchases (direct)', ['direct_expenses']], ['Expenses', ['indirect_expenses']], ['Directors and capital', ['capital']],
+  ['Loans and advances', ['loans', 'current_liabilities', 'current_assets', 'deposits', 'sundry_debtors']], ['Bank and cash', ['bank', 'cash']],
   ['Other', ['fixed_assets', 'duties_taxes', 'suspense', 'sales', 'direct_income', 'indirect_income']]];
 async function bankToBookView(biz) {
   const r = await api('GET', `/businesses/${biz.id}/ledger/bank`);

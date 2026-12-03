@@ -17,6 +17,7 @@ import { recheckAdvance } from '../proof';
 import { loadShiftBills, type PosMode, type ProofBill } from '../posProof';
 import { appProofAnswer } from '../appProof';
 import { postBill, postReceipt } from '../ledger';
+import { postPurchase } from '../purchases';
 
 export const posRoutes = new Hono<AppEnv>();
 
@@ -301,6 +302,41 @@ async function fileCashEntry(db: DB, bid: string, id: string, body: Obj | null, 
   }
 }
 
+/** A supplier bill from the POS: { billId, status: approved | cancelled, vendor, invoiceNo?, billDate, totalPaise, lines?, approvedBy?, approvedAt? }. */
+async function filePurchase(db: DB, bid: string, id: string, body: Obj | null, t: number): Promise<{ ok: true; billId: string } | { ok: false; error: string }> {
+  const keep = (outcome: 'stored' | 'rejected', billId: string | null, note: string | null) => stmt(db,
+    'INSERT INTO pos_purchase_messages (id, business_id, bill_id, body, outcome, note, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    id, bid, billId, JSON.stringify(body ?? {}), outcome, note, t);
+  try {
+    if (!body) throw new Bad('body is missing.');
+    const billId = str(body, 'billId')!;
+    const status = str(body, 'status')!;
+    if (status !== 'approved' && status !== 'cancelled') throw new Bad('status must be approved or cancelled.');
+    const day = str(body, 'billDate')!;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Bad('billDate must be a date.');
+    const total = int(body, 'totalPaise')!;
+    if (total <= 0) throw new Bad('totalPaise must be above zero.');
+    const vendor = str(body, 'vendor')!;
+    if (!vendor.trim()) throw new Bad('vendor is missing.');
+    const lines = Array.isArray(body.lines) ? (body.lines as unknown[]).slice(0, 200) : [];
+    await db.batch([
+      keep('stored', billId, null),
+      stmt(db, `INSERT INTO pos_purchases (business_id, bill_id, status, vendor, invoice_no, bill_day, total_paise, lines, approved_by, approved_at, message_id, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (business_id, bill_id) DO UPDATE SET status = excluded.status, vendor = excluded.vendor, invoice_no = excluded.invoice_no, bill_day = excluded.bill_day,
+          total_paise = excluded.total_paise, lines = excluded.lines, approved_by = excluded.approved_by, approved_at = excluded.approved_at,
+          message_id = excluded.message_id, updated_at = excluded.updated_at`,
+        bid, billId, status, vendor.trim().slice(0, 120), str(body, 'invoiceNo', true)?.slice(0, 60) ?? null, day, total, JSON.stringify(lines),
+        str(body, 'approvedBy', true)?.slice(0, 80) ?? null, typeof body.approvedAt === 'number' ? body.approvedAt : null, id, t),
+    ]);
+    return { ok: true, billId };
+  } catch (e) {
+    if (!(e instanceof Bad)) throw e;
+    await keep('rejected', null, e.message).run();
+    return { ok: false, error: e.message };
+  }
+}
+
 /** Full accounts (3 Dec 2026): what a filed message changes in the books. Never stops the POS message being filed. */
 async function toBooks(db: DB, bid: string, kind: string, body: Obj) {
   try {
@@ -335,7 +371,7 @@ posRoutes.post('/pos/messages', async (c) => {
     const m = raw && typeof raw === 'object' ? (raw as Obj) : {};
     const id = typeof m.id === 'string' && isUuid(m.id) ? m.id : null;
     if (!id) { results.push({ id: String(m.id ?? ''), result: 'rejected', error: 'Message id must be a UUID.' }); continue; }
-    const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_event_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_advance_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_cash_messages WHERE id = ?', id, id, id, id);
+    const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_event_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_advance_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_cash_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_purchase_messages WHERE id = ?', id, id, id, id, id);
     if (have) { results.push({ id, result: have.business_id === bid ? 'duplicate' : 'rejected', ...(have.business_id === bid ? {} : { error: 'Message id already used.' }) }); continue; }
     const kind = typeof m.kind === 'string' ? m.kind : '';
     const body = m.body && typeof m.body === 'object' ? (m.body as Obj) : null;
@@ -349,6 +385,13 @@ posRoutes.post('/pos/messages', async (c) => {
     // A POS Cash book entry (2 Dec 2026): kept in pos_cash_messages and pos_cash_entries.
     if (kind === 'cash_entry') {
       const r = await fileCashEntry(db, bid, id, body, t);
+      results.push(r.ok ? { id, result: 'stored' } : { id, result: 'rejected', error: r.error });
+      continue;
+    }
+    // A supplier bill approved (or cancelled) by the admin in the POS (3 Dec 2026): kept in pos_purchases, booked as a Purchase.
+    if (kind === 'purchase_bill') {
+      const r = await filePurchase(db, bid, id, body, t);
+      if (r.ok) { try { await postPurchase(db, bid, r.billId); } catch (e) { console.error('purchase to books', e); } }
       results.push(r.ok ? { id, result: 'stored' } : { id, result: 'rejected', error: r.error });
       continue;
     }

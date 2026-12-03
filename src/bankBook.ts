@@ -12,7 +12,7 @@
  */
 import { all, newId, now, one, stmt, type DB } from './db';
 import { LEDGER_START, books, type Group } from './ledger';
-import { istToMs } from './time';
+import { addDays, istToMs } from './time';
 
 const PURCHASE = /grocery|vegetable|alchohal|alcohol|liquor|water bott|charcoal|^purchases?$|^food$/i;
 const WITHDRAW = /withdraw/i;
@@ -148,6 +148,7 @@ export async function toBook(db: DB, bid: string) {
   };
   const directors = await all<{ family: string; name: string }>(db, 'SELECT family, name FROM directors WHERE business_id = ?', bid);
   const upi = heads.byName.get('upi charges') ?? null;
+  const bills = await openBills(db, bid);
 
   const items: { rowIds: string[]; accountId: string; account: string; bankLedgerId: string | null; day: string; at: number; paise: number; lines: number;
     paidTo: string; vpa: string | null; kind: string; key: string | null; s: Suggest }[] = [];
@@ -173,7 +174,10 @@ export async function toBook(db: DB, bid: string) {
     const mixed = !!all_ && all_.ledgers.size > 1 && !byRemark;
     const text = `${r.remark ?? ''} ${r.description}`.toLowerCase();
     const dir = directors.find((d) => letters(text).includes(letters(d.name)) && letters(d.name).length >= 4);
-    if (key && rules.has(key)) s = { state: 'sure', ledgerId: rules.get(key)!, why: 'your rule' };
+    // A supplier bill booked and still open with this amount (from 7 days after to 60 days before the bill) is this payment.
+    const bill = bills.find((b) => b.paise === r.amount_paise && b.day <= addDays(r.day, 7) && b.day >= addDays(r.day, -60));
+    if (key && rules.has(key)) s = { state: 'sure', ledgerId: rules.get(key)!, why: bill?.ledger_id === rules.get(key) ? `your rule · bill ${bill!.ref ?? ''}`.trim() : 'your rule' };
+    else if (bill) s = { state: 'check', ledgerId: bill.ledger_id, why: `bill ${bill.ref ?? ''} same amount`.replace('  ', ' ') };
     else if (own) s = { state: 'transfer', ledgerId: bk.byAccount.get(own) ?? null, why: 'own account' };
     else if (p) {
       const [ledgerId, n] = [...p.ledgers.entries()].sort((a, b) => b[1] - a[1])[0];
@@ -192,6 +196,16 @@ export async function toBook(db: DB, bid: string) {
   }
   const ledgers = await all<{ id: string; name: string; grp: string; parentId: string | null }>(db, 'SELECT id, name, grp, parent_id AS parentId FROM ledgers WHERE business_id = ? ORDER BY name', bid);
   return { start: LEDGER_START, items, ledgers };
+}
+
+/** Supplier bills booked and still open, for Bank to book: a payment of the same amount is that bill. */
+export async function openBills(db: DB, bid: string) {
+  const bills = await all<{ ledger_id: string; supplier: string; ref: string | null; day: string; paise: number }>(db,
+    `SELECT l.ledger_id, g.name AS supplier, v.ref, v.day, l.cr_paise AS paise FROM vouchers v JOIN voucher_lines l ON l.voucher_id = v.id JOIN ledgers g ON g.id = l.ledger_id
+     WHERE v.business_id = ? AND v.type = 'purchase' AND l.cr_paise > 0 AND g.grp = 'sundry_creditors' ORDER BY v.day`, bid);
+  const bal = new Map((await all<{ ledger_id: string; b: number }>(db, `SELECT l.ledger_id, sum(l.cr_paise - l.dr_paise) AS b FROM voucher_lines l JOIN ledgers g ON g.id = l.ledger_id
+    WHERE l.business_id = ? AND g.grp = 'sundry_creditors' GROUP BY l.ledger_id`, bid)).map((r) => [r.ledger_id, r.b]));
+  return bills.filter((b) => (bal.get(b.ledger_id) ?? 0) >= b.paise);
 }
 
 export class BookError extends Error {}
