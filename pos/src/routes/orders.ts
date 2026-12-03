@@ -150,7 +150,7 @@ orderRoutes.post(`${B}/orders`, requireAction('orders.edit'), async (c) => {
   if (kind === 'table') {
     const layout = tableLayout(b);
     const at = placeOf(layout, place);
-    if (at?.section.kind === 'nc' && !isManager(c)) fail(403, 'NC tables are for managers and owners.');
+    // NC tables (owner, 3 Dec 2026): any cashier opens one and orders; closing it as NC is approved (see settle).
     // A private room, a dorm bed, or a whole dorm (a group) with a guest staying: the order is theirs, so its bill goes to their folio (21 Nov 2026).
     if (at && (at.section.kind === 'rooms' || at.section.kind === 'dorms')) {
       const key = roomKey(place);
@@ -227,7 +227,6 @@ orderRoutes.post(`${B}/orders/:id/move`, requireAction('orders.edit'), async (c)
   if (!place) fail(400, `${typed} is not a table or room in Settings.`);
   if (place.toLowerCase() === o.place.toLowerCase()) fail(400, `This order is already on ${place}.`);
   const at = placeOf(layout, place);
-  if (at?.section.kind === 'nc' && !isManager(c)) fail(403, 'NC tables are for managers and owners.');
   if (await one(db, "SELECT 1 FROM orders WHERE business_id = ? AND kind = 'table' AND lower(place) = lower(?) AND status IN ('open', 'tab', 'billed') AND id <> ?", bid, place, o.id)) {
     fail(409, `${place} already has an order. Bill or close it first, or move this one elsewhere.`);
   }
@@ -284,7 +283,6 @@ orderRoutes.post(`${B}/orders/:id/items`, requireAction('orders.edit'), async (c
       : Promise.resolve([]),
   ]);
   const t = now();
-  if (o.kind === 'table' && !isManager(c) && isNcPlace(tableLayout(bizOf(c)), o.place)) fail(403, 'NC tables are for managers and owners.');
   if (data.lineId === undefined && delta > 0) {
     if (!item) fail(400, 'Item not on the menu.');
     // Choices: one from each "choose one" group, any from an "add any" group, nothing from elsewhere.
@@ -579,7 +577,6 @@ orderRoutes.post(`${B}/orders/:id/cancel`, requireAction('orders.edit'), async (
     await stmt(db, "UPDATE orders SET status = 'cancelled' WHERE id = ?", o.id).run();
     return c.json({ ok: true, kots: [] });
   }
-  if (o.kind === 'table' && !isManager(c) && isNcPlace(tableLayout(bizOf(c)), o.place)) fail(403, 'NC tables are for managers and owners.');
   const reason = await reasonLabel(db, bid, 'kot_cancel', data.reasonId, 'A reason for cancelling an order already sent to the kitchen');
   const approver = await approval(c, data, 'Cancelling an order already sent to the kitchen', { key: 'kot_order' });
   const { shiftDay } = clock(bizOf(c));

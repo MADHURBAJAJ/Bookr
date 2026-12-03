@@ -960,7 +960,7 @@ function tableGrid() {
         : html`<p class="empty">No table, room or bed has an order right now. Choose Private rooms, Dorms, Out House or NC to start one.</p>`}`;
   }
   const body = (x) => (x.kind === 'dorms' ? html`<div class="dormcards">${(x.dorms ?? []).map(dormCard)}</div>`
-    : html`<div class="tgrid ${x.kind === 'rooms' ? 'roomgrid' : ''}">${x.tables.map((t) => cell(t, x.kind, x.kind === 'nc' && !isMgr() ? 'Managers only' : null))}</div>`);
+    : html`<div class="tgrid ${x.kind === 'rooms' ? 'roomgrid' : ''}">${x.tables.map((t) => cell(t, x.kind, null))}</div>`);
   return html`<div class="sect"><h2>Tables <span class="small quiet" style="font-weight:500">· ${free} free of ${total}</span></h2>
       <div class="legend" aria-hidden="true"><span><i class="free"></i>Free</span>${roomList.length || bedList.length ? html`<span><i class="stay"></i>Guest staying, no order</span>` : ''}<span><i class="new"></i>Not sent</span><span><i class="open"></i>With kitchen</span><span><i class="billed"></i>To pay</span><span><i class="tab"></i>Tab</span></div></div>
     ${ui.tablesFixed ? '' : html`<p class="small quiet" style="margin:-4px 0 10px">Showing tables used lately. Set your own tables, in sections, in Settings, Rooms and tables.</p>`}
@@ -1078,7 +1078,7 @@ function moveBox(o) {
 actions.mvAsk = async () => {
   const [{ orders, sections }] = await Promise.all([api('GET', B() + '/orders'), load('stays')]);
   const guestOf = (name) => (cache.stays ?? []).find((st) => roomKeyOf(roomShow(st.room)) === roomKeyOf(name))?.guestName ?? null;
-  ui.mvPlaces = (sections ?? []).filter((x) => x.kind !== 'nc' || isMgr()).flatMap((x) => (x.tables ?? []).map((t) => ({ name: t, guest: x.kind === 'rooms' || x.kind === 'dorms' ? guestOf(t) : null })));
+  ui.mvPlaces = (sections ?? []).flatMap((x) => (x.tables ?? []).map((t) => ({ name: t, guest: x.kind === 'rooms' || x.kind === 'dorms' ? guestOf(t) : null })));
   ui.mvBusy = (orders ?? []).filter((x) => x.kind === 'table' && x.id !== ui.order.id).map((x) => x.place);
   ui.mvOpen = true; ui.mvQ = ''; rerender();
 };
@@ -1660,7 +1660,7 @@ async function settleScreen(billId) {
       ${ui.folio && !ui.together.length && !ui.pays.length ? html`<div class="msg ok ncclose"><span><strong>${/^\d/.test(ui.folio.room) ? 'Room ' : ''}${ui.folio.room} · ${ui.folio.guestName}</strong> is staying: this bill goes on their folio, paid at check-out.</span>
         <button class="btn pri" type="button" data-act="folioPost">Post ${rs(ui.bill.totalPaise)} to their folio</button></div>` : ''}
       ${ui.ncPlace ? html`<div class="msg warn ncclose"><span><span class="ncbadge">NC</span> <strong>${ui.ncPlace}</strong> is an NC table: this bill closes as complimentary in that name, with no payment.</span>
-        ${isMgr() ? html`<button class="btn pri" type="button" data-act="ncClose">Close as NC · ${rs(ui.bill.totalPaise)}</button>` : html`<span class="small">A manager or owner closes NC bills.</span>`}</div>` : ''}
+        <button class="btn pri" type="button" data-act="ncClose">Close as NC · ${rs(ui.bill.totalPaise)}</button>${isMgr() ? '' : html`<span class="small">A manager approves with their PIN.</span>`}</div>` : ''}
       <div class="two">
       <section class="panel">
         <div class="preview">
@@ -4664,7 +4664,7 @@ function cashBookView() {
   const f = ui.cbF;
   const amt = (k, ph = 'Amount (₹)') => html`<label class="f">${ph}<input class="in" inputmode="decimal" data-model="${k}" value="${ui[k] ?? ''}"></label>`;
   const cd = ui.cbDiff;
-  const countBox = html`${amt('cbCounted', 'Cash counted (₹) · the total')}
+  const countBox = html`${amt('cbCounted', 'Cash counted (₹) · the total, 0 if none')}
     ${cd ? html`<div class="sums"><div><span>Should hold</span><span>${rs(cd.expected)}</span></div><div class="big" style="color:var(--bad)"><span>${cd.diff < 0 ? 'Short' : 'Over'}</span><span>${rs(Math.abs(cd.diff))}</span></div></div>
       <label class="f">Reason for the difference (required)<input class="in" data-model="cbReason" value="${ui.cbReason ?? ''}" autofocus></label>` : ''}`;
   const form = () => {
@@ -4780,7 +4780,9 @@ actions.cbNewHead = async () => {
   ui.cb.heads = [...ui.cb.heads, { id: r.id, name: r.name }]; ui.cbHead = r.id; rerender();
 };
 /** The drawer's count, total only (owner, 2 Dec 2026). The expected amount comes back only after counting, with the reason asked. */
-const cbCount = () => ({ loose: ui.cbCounted || '0' });
+const cbCount = () => ({ loose: (ui.cbCounted ?? '').trim() });
+/** A count left blank is not sent (owner, 3 Dec 2026): no cash is typed as 0. */
+const cbBlank = () => { if ((ui.cbCounted ?? '').trim() !== '') return false; ui.error = 'Type the cash counted. If there is no cash in the drawer, type 0.'; rerender(); return true; };
 const cbTry = async (fn) => {
   try { return await fn(); } catch (e) {
     if (e instanceof ApiError && e.code === 'count_differs') { ui.cbDiff = { expected: Number(e.data.expectedPaise), diff: Number(e.data.differencePaise) }; ui.error = null; rerender(); return null; }
@@ -4789,6 +4791,7 @@ const cbTry = async (fn) => {
   }
 };
 actions.cbDrawer = async (d) => {
+  if (cbBlank()) return;
   const away = d.f === 'handover' && ui.cbDz?.drawer?.heldBy !== me.staff.id;
   if (away && !ui.cbHere) { ui.error = `Say whether ${ui.cbDz.drawer.holder} is here.`; rerender(); return; }
   const path = d.f === 'takeover' || (away && ui.cbHere === 'no') ? 'takeover' : d.f === 'count' ? 'count' : 'handover';
@@ -4797,6 +4800,7 @@ actions.cbDrawer = async (d) => {
   flash = { kind: r.differencePaise ? 'warn' : 'ok', text: r.message }; ui.cbF = null; me = await api('GET', '/me'); route();
 };
 actions.cbClose = async () => {
+  if (cbBlank()) return;
   const r = await cbTry(() => api('POST', `${B()}/shifts/${ui.cb.today}/close`, { counted: cbCount(), reason: ui.cbReason, openingFloat: '0', djuboReason: ui.cbDjuboReason, deskReason: ui.cbDeskReason }));
   if (!r) return;
   flash = { kind: r.differencePaise ? 'warn' : 'ok', text: `${dayName(ui.cb.today)} closed. ${r.message}` }; ui.cbF = null; me = await api('GET', '/me'); route();
@@ -4832,7 +4836,7 @@ actions.reopenShift = async (d) => {
 };
 actions.closeShift = async () => {
   const counted = {}; for (const [k, v] of Object.entries(ui.counts)) counted[k] = Number(v) || 0;
-  counted.loose = ui.loose || '0';
+  counted.loose = (ui.loose ?? '').trim();
   try {
     const r = await api('POST', `${B()}/shifts/${ui.s.shiftDay}/close`, { openingFloat: ui.floatSet ? undefined : ui.float || '0', counted, reason: ui.reason, deskReason: ui.deskReason, djuboReason: ui.djuboReason });
     flash = { kind: r.differencePaise ? 'warn' : 'ok', text: r.noCount ? r.message : `Day closed. ${r.message}` }; me = await api('GET', '/me'); route();
@@ -8598,6 +8602,8 @@ function paintProof() {
   // The action bar sits just above the jobs bar, whatever its height.
   requestAnimationFrame(() => document.documentElement.style.setProperty('--stbar', `${staffBar.hidden ? 0 : staffBar.offsetHeight}px`));
 }
+/** A bill or receipt number to tap: it opens the bill (owner, 3 Dec 2026). */
+const pfNo = (no, label = no) => (no ? html`<button type="button" class="pf-link pf-no" data-act="pfBill" data-no="${no}">${label}</button>` : '');
 /** A list item's place (table or room) and guest, as Bookr sends them. */
 const pfPlace = (it) => it.place ?? it.label ?? '';
 const pfGuest = (it) => (it.guest && it.guest !== pfPlace(it) ? it.guest : '');
@@ -8635,7 +8641,8 @@ function proofDesk(sv, d) {
     const u = sv.open; const more = (u.diffPaise ?? 0) > 0; const card = u.mode === 'card' || (u.items ?? []).some((x) => x.mode === 'card');
     const wrong = card ? 'Wrong slip' : 'Wrong screenshot';
     // A read problem with no amount to compare (not a payment, the same UTR again): only "Wrong screenshot".
-    if (u.diffPaise == null) return html`<div class="sv-body pf-body"><div class="pf-toast warn">${u.note ?? 'Bookr could not use this screenshot.'}</div>
+    const bills = html`<div class="m">${(u.items ?? []).map((x, i) => html`${i ? ' + ' : ''}${pfNo(x.no)}`)}</div>`;
+    if (u.diffPaise == null) return html`<div class="sv-body pf-body">${bills}<div class="pf-toast warn">${u.note ?? 'Bookr could not use this screenshot.'}</div>
       ${u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">See the screenshot</button>` : ''}
       ${pfRemarkBox()}<div class="pf-opts"><button class="pf-opt" type="button" data-act="pfWhy" data-r="wrong">${wrong}</button></div>
       ${pfThreadButton('uploads', u)}<button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
@@ -8644,7 +8651,7 @@ function proofDesk(sv, d) {
       : card ? [['part_cash', `Rest in cash (${rs(Math.abs(u.diffPaise ?? 0))})`], ['discount', 'Discount'], ['wrong', wrong]]
       : [['discount', 'Discount'], ['part_cash', `${rs(Math.abs(u.diffPaise ?? 0))} paid in cash`], ['wrong', wrong]];
     const many = Array.isArray(u.shots) && u.shots.length > 1;
-    return html`<div class="sv-body pf-body"><div class="pf-toast warn">In Needs you: ${many ? pfShotText(u) || `${u.shots.length} screenshots` : `${card ? 'card slip' : 'screenshot'} ${rs(u.amountPaise ?? 0)}`}${many ? ` = ${rs(u.amountPaise ?? 0)}` : ''}, ticked ${rs(u.tickedPaise ?? 0)}</div>
+    return html`<div class="sv-body pf-body">${bills}<div class="pf-toast warn">In Needs you: ${many ? pfShotText(u) || `${u.shots.length} screenshots` : `${card ? 'card slip' : 'screenshot'} ${rs(u.amountPaise ?? 0)}`}${many ? ` = ${rs(u.amountPaise ?? 0)}` : ''}, ticked ${rs(u.tickedPaise ?? 0)}</div>
       ${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
       ${many ? pfShots(u) : u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">${card ? 'See the slip' : 'See the screenshot'}</button>` : ''}
       <div class="pf-ask">Why ${rs(Math.abs(u.diffPaise ?? 0))} ${more ? 'more' : 'less'}?</div>
@@ -8662,7 +8669,7 @@ function proofDesk(sv, d) {
   const selMode = pfSelMode(sv);
   const off = (it) => !!selMode && (pfCardRef(pfRef(it)) ? 'card' : 'upi') !== selMode;
   const row = (it) => html`<label class="pf-it${off(it) ? ' off' : ''}"><input type="checkbox" data-act-change="pfTick" data-ref="${pfRef(it)}" ${sv.sel.has(pfRef(it)) ? 'checked' : ''} ${off(it) ? 'disabled' : ''}>
-    <span class="grow"><span class="pl">${pfPlace(it) || it.no}</span>${pfGuest(it) ? html` · <span class="gu">${pfGuest(it)}</span>` : ''}${pfChip(it)}<br><span class="m">${it.kind === 'receipt' ? `Receipt ${it.no ?? ''}` : it.no} · ${it.shiftDay && it.shiftDay !== d.shiftDay ? `${pfDay(it.shiftDay)} shift · ` : ''}${it.at ? time(it.at) : ''}</span></span><span class="amt">${rs(it.amountPaise)}</span></label>`;
+    <span class="grow"><span class="pl">${pfPlace(it) || it.no}</span>${pfGuest(it) ? html` · <span class="gu">${pfGuest(it)}</span>` : ''}${pfChip(it)}<br><span class="m">${pfNo(it.no, it.kind === 'receipt' ? `Receipt ${it.no ?? ''}` : it.no)} · ${it.shiftDay && it.shiftDay !== d.shiftDay ? `${pfDay(it.shiftDay)} shift · ` : ''}${it.at ? time(it.at) : ''}</span>${it.wrongBy ? html`<br><span class="m warn">Screenshot marked wrong by ${it.wrongBy}${it.wrongAt ? ` · ${time(it.wrongAt)}` : ''}</span>` : ''}</span><span class="amt">${rs(it.amountPaise)}</span></label>`;
   // The same table or room together, with "Tick both"; the last 2 hours first, the rest of the shift folded.
   const grouped = (items) => {
     const keys = []; const by = new Map();
@@ -8687,7 +8694,7 @@ function proofDesk(sv, d) {
   const none = (empty) => html`<div class="pf-quiet">${q2.length >= 2 ? 'Nothing found.' : empty}</div>`;
   if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${(u.items ?? [])[0]?.label ?? ''}${pfShotText(u) ? html`<br><span class="m">${pfShotText(u)}</span>` : ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}<br><span class="m">${u.note ?? ''}</span>${pfThreads() && u.threadCount ? html`<br><span class="m">Thread (${u.threadCount})</span>` : ''}${pfThreadTag(u)}</span></button>`)
     : none('Nothing needs you.');
-  else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfShotText(u) ? ` · ${pfShotText(u)}` : ''}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
+  else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x, i) => html`${i ? ' + ' : ''}${pfNo(x.no)}`)}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfShotText(u) ? ` · ${pfShotText(u)}` : ''}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
       ${pfNoteLine(u)}
       ${u.id ? html`<br>${Array.isArray(u.shots) && u.shots.length > 1 ? u.shots.map((x, i) => html`${i ? ' · ' : ''}<button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}" data-n="${i + 1}">See ${u.mode === 'card' ? 'slip' : 'screenshot'} ${i + 1}</button>`)
         : html`<button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}">${u.mode === 'card' ? 'See the slip' : 'See the screenshot'}</button>`}
@@ -8769,6 +8776,23 @@ actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.dele
  * The screenshot inside the app (1 Dec 2026): a link opened a browser tab that does not carry the Staff app's sign-in, so
  * the photo is fetched here (with the sign-in) and shown over the screen.
  */
+// A bill or receipt, read only, over the screen (owner, 3 Dec 2026). Loaded only when tapped.
+actions.pfBill = async (d, el, ev) => {
+  ev?.preventDefault?.();
+  const x = await serveCall('GET', `/serve/proof/bill?no=${encodeURIComponent(d.no)}`);
+  const pays = (x.payments ?? []).map((p) => html`<div class="pf-bl"><span>${{ cash: 'Cash', upi: 'UPI', card: 'Card', room: 'To room', credit: 'Credit', comp: 'NC' }[p.mode] ?? p.mode}${p.account ? ` · ${p.account}` : ''}</span><span>${rs(p.amountPaise)}</span></div>`);
+  const box = document.createElement('div');
+  box.className = 'pf-view';
+  box.innerHTML = asHtml(html`<div class="pf-view-in pf-billv">${x.kind === 'bill'
+    ? html`<h3>${x.billNo}${x.status === 'void' ? ' · VOID' : ''}</h3><div class="m">${[x.place, x.guest, x.at ? time(x.at) : ''].filter(Boolean).join(' · ')}</div>
+      ${(x.items ?? []).map((i) => html`<div class="pf-bl"><span>${i.qty} × ${i.name}</span><span>${rs(i.amountPaise)}</span></div>`)}
+      ${x.discountPaise ? html`<div class="pf-bl"><span>Discount</span><span>−${rs(x.discountPaise)}</span></div>` : ''}
+      <div class="pf-bl big"><span>Total</span><span>${rs(x.totalPaise)}</span></div>${pays.length ? html`<div class="m" style="margin-top:8px">Paid</div>${pays}` : html`<div class="m">Not paid yet</div>`}`
+    : html`<h3>Receipt ${x.receiptNo}${x.cancelled ? ' · CANCELLED' : ''}</h3><div class="m">${[x.account, x.at ? time(x.at) : ''].filter(Boolean).join(' · ')}</div>${pays}
+      <div class="pf-bl big"><span>Total</span><span>${rs(x.totalPaise)}</span></div>`}</div><button type="button" class="pf-view-x">Close</button>`);
+  box.addEventListener('click', (e) => { if (e.target === box || e.target.closest('.pf-view-x')) box.remove(); });
+  document.body.appendChild(box);
+};
 actions.pfSeeShot = (d) => pfView(`/api/serve/proof/uploads/${encodeURIComponent(d.id)}/file${d.n ? `?n=${encodeURIComponent(d.n)}` : ''}`, 'Payment screenshot');
 async function pfView(path, alt) {
   const r = await fetch(path, { credentials: 'same-origin' });
@@ -8866,6 +8890,8 @@ actions.pfThreadPic = (d) => { const t = ui.sv.th; return pfView(`/api/serve/pro
 actions.pfOpen = (d) => { const u = (ui.sv.d.needs ?? []).find((x) => String(x.id) === d.id); if (!u) return; Object.assign(ui.sv, { screen: 'why', open: u }); paintProof(); };
 actions.pfWhy = async (d) => {
   const sv = ui.sv;
+  // Asked first (owner, 3 Dec 2026): marking it wrong removes the screenshot and puts the bills back in Waiting.
+  if (d.r === 'wrong' && !confirm('Mark this screenshot wrong?\n\nIt is removed, and the bills go back to Waiting to upload the right one.')) return;
   const remark = (ui.pfRemark ?? '').trim();
   await serveCall('POST', `/serve/proof/uploads/${sv.open.id}/reason`, { reason: d.r, ...(remark ? { remark } : {}) });
   ui.pfRemark = '';
@@ -8876,6 +8902,7 @@ actions.pfWhy = async (d) => {
 // A wrong screenshot on an advance (1 Dec 2026): back to Waiting, picked, to upload the right one.
 actions.pfAdvWrong = async (d) => {
   const sv = ui.sv;
+  if (!confirm('Mark this screenshot wrong?\n\nIt is removed, and the advance goes back to Waiting to upload the right one.')) return;
   await serveCall('POST', `/serve/proof/uploads/${d.id}/reason`, { reason: 'wrong' });
   const x = (sv.d?.advances ?? []).find((y) => y.id === d.a);
   Object.assign(sv, { tab: 'w', pick: d.a ?? null, msgOk: true, msg: `Marked wrong.${x ? ` ${x.guestName} is back in Waiting:` : ''} upload the right screenshot.` });

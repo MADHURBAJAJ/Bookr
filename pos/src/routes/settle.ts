@@ -166,9 +166,9 @@ settleRoutes.post(`${B}/settlements`, requireAction('bills.settle'), async (c) =
   for (const b of ordered) if (b.status !== 'printed') fail(409, `Bill ${b.bill_no} is ${b.status === 'void' ? 'void' : 'already paid'}.`);
   const due = ordered.reduce((s, b) => s + b.total_paise, 0);
 
-  // An NC table (non-chargeable, 21 Nov 2026): a manager or owner closes it as complimentary in the person's name.
+  // An NC table (non-chargeable, 21 Nov 2026): closed as complimentary in the person's name. A cashier may close it too
+  // (owner, 3 Dec 2026): the complimentary bill is approved below, by a manager or a cashier ticked for it.
   if (data.nc === true) {
-    if (!isManager(c)) fail(403, 'NC bills are closed by a manager or owner.');
     const places = await all<{ place: string; kind: string }>(db, 'SELECT place, kind FROM orders WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(ordered.map((b) => b.order_id)));
     const layout = tableLayout(bizOf(c));
     if (!places.length || places.some((p) => p.kind !== 'table' || !isNcPlace(layout, p.place))) fail(400, 'Only bills from NC tables close as NC.');

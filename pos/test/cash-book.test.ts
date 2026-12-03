@@ -163,6 +163,20 @@ describe('cash book', () => {
     expect(cb.drawer).toMatchObject({ holder: 'Meera', openingPaise: holds + 500, inPaise: 0, outPaise: 0, holdsPaise: holds + 500 });
   });
 
+  it('refuses a blank count and a reason that is only numbers; no cash is typed as 0 (3 Dec 2026)', async () => {
+    const s = await setupBusiness();
+    const { B, counter, owner, ok } = s;
+    const meeraId = (await ok(owner.post(`${B}/staff`, { name: 'Meera', role: 'cashier', pin: '1122' }))).id;
+    const a = (await billed(s, [['Masala Chai', 1]])).bill;
+    await ok(counter.post(`${B}/settlements`, { billIds: [a.id], payments: [{ mode: 'cash', amount: String(a.totalPaise / 100) }] }));
+    const ho = (x: Record<string, unknown>) => counter.post(`${B}/drawer/handover`, { toId: meeraId, toPin: '1122', ...x });
+    for (const counted of [{}, { loose: '' }, { loose: '  ' }]) expect((await ho({ counted })).json.error).toMatch(/Type the cash counted.*type 0/);
+    // 0 typed: a real count of nothing, short by the whole amount; the reason must be words.
+    expect((await ho({ counted: { loose: '0' } })).json.code).toBe('count_differs');
+    expect((await ho({ counted: { loose: '0' }, reason: '654' })).json.error).toMatch(/in words/);
+    expect(await ok(ho({ counted: { loose: '0' }, reason: 'Cash given to owner' }))).toMatchObject({ differencePaise: -a.totalPaise });
+  });
+
   it('lets a manager hold the drawer when no cashier does', async () => {
     const s = await setupBusiness();
     const { B, owner, ok } = s;
