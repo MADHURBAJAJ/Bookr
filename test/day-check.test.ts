@@ -185,5 +185,11 @@ describe('the day check', () => {
     expect(k.needs[0].reasonLabel).toMatch(/receipt/);
     expect(k.bankNoBill.map((b) => b.amountPaise)).toEqual([99900]);
     expect(k.left).toBe(3);
+
+    // In Days, what staff wrote and this login has not read shows as unread on the row.
+    await sql`INSERT INTO proof_messages (id, business_id, target_kind, target_id, from_side, by_name, at, text) VALUES ('pm-2', ${bid}, 'upload', ${u}, 'staff', 'Test Staff', ${at(23, 40)}, 'Will take the receipt')`;
+    const days = (await owner.get(`/businesses/${bid}/days/${DAY}`)).json.check;
+    expect(days.needs[0]).toMatchObject({ unread: 1, messages: [expect.objectContaining({ text: 'Old pos bills' }), expect.objectContaining({ from: 'staff', text: 'Will take the receipt' })] });
+    expect(days.upi.items[0]).toMatchObject({ unread: 0, messages: [] });
   });
 });

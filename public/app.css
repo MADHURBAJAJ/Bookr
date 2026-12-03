@@ -1029,3 +1029,17 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 .pf-m { padding: 6px 10px; border-radius: 8px; background: var(--line-soft); max-width: 85%; }
 .pf-m.me { justify-self: end; background: var(--ok-bg); }
 .pf-th textarea { width: 100%; box-sizing: border-box; font: inherit; }
+
+/* Day check ledger (3 Dec 2026): one row per item, accounting columns. */
+.dcl-wrap { overflow-x: auto; }
+.dcl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.dcl th { font-weight: 600; color: var(--muted, #6b7280); text-align: left; padding: 6px 5px; border-bottom: 1px solid var(--line, #d1d5db); white-space: nowrap; }
+.dcl td { padding: 7px 5px; border-bottom: 1px solid var(--line-soft, #e5e7eb); vertical-align: top; }
+.dcl .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dcl .s { color: var(--muted, #6b7280); font-size: 12px; }
+.dcl .bad { color: #B91C1C; } .dcl .ok { color: #15803d; } .dcl .w { color: #92400E; }
+.dcl .acts { white-space: nowrap; }
+.dcl .acts a, .dcl .acts button { background: none; border: 0; padding: 0 4px; color: var(--accent, #0f766e); font: inherit; cursor: pointer; text-decoration: underline; }
+.dcl .th-row td { background: var(--soft, #f3f4f6); }
+.dcl .th-msg { font-size: 12px; margin: 2px 0; }
+.dcl .th-row textarea { width: 100%; min-height: 48px; font: inherit; font-size: 13px; }

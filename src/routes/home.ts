@@ -14,6 +14,7 @@ import { cardReportsStatus } from '../cardDrive';
 import { daysWithoutReport } from '../reportDays';
 import { daysPicture } from '../days';
 import { dayCheck } from '../dayCheck';
+import { threadCounts, userReader } from '../proofThreads';
 
 export const homeRoutes = new Hono<AppEnv>();
 const isDay = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
@@ -216,5 +217,13 @@ homeRoutes.get('/businesses/:businessId/days/:day', requireRole('bank.link'), as
   if (!isDay(day)) return c.json({ error: 'A day is YYYY-MM-DD.' }, 400);
   const p = await daysPicture(c.env.DB, c.get('businessId'), istDay(Date.now()));
   // The new way (2 Dec 2026): POS days also carry their day check (UPI by UTR, card report, cash count).
-  return c.json({ ...p.detail(day), start: p.start, lastDay: p.lastDay, check: await dayCheck(c.env.DB, c.get('businessId'), day) });
+  const check = await dayCheck(c.env.DB, c.get('businessId'), day);
+  // What staff wrote that this login has not read yet, on each screenshot row (3 Dec 2026).
+  if (check) {
+    const ids = [...new Set([...check.needs.map((n) => n.uploadId), ...check.upi.items.map((i) => i.uploadId).filter((x): x is string => !!x)])];
+    const counts = await threadCounts(c.env.DB, c.get('businessId'), 'upload', ids, userReader(c.get('user').id));
+    for (const n of check.needs) n.unread = counts(n.uploadId).unread;
+    for (const i of check.upi.items) if (i.uploadId) i.unread = counts(i.uploadId).unread;
+  }
+  return c.json({ ...p.detail(day), start: p.start, lastDay: p.lastDay, check });
 });

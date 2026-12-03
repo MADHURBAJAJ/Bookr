@@ -13661,42 +13661,44 @@ async function daysView(biz, day) {
     // Bill or receipt numbers first, then the table or room and guest, and who added the screenshot (3 Dec 2026).
     const refsLine = (refs, fallback) => (refs?.length ? refs.map((r) => r.no).join(' + ') : fallback);
     const whoLine = (refs, by) => [...(refs ?? []).map((r) => r.who).filter(Boolean), by ? `added by ${by}` : ''].filter(Boolean).join(' · ');
-    const upiItem = (i) => {
-      const [cls, word] = UPI_WORD[i.state];
-      const who = whoLine(i.refs, i.by);
-      const what = html`${refsLine(i.refs, i.what.join(', ') || 'payment')}${i.n ? ` · screenshot ${i.n}` : ''}${who ? html` <span class="tiny note" style="font-family:inherit">${who}</span>` : ''}`;
-      const figs = i.state === 'noShot' ? html`POS ₹${rs(i.bankPaise)} · ${hm(i.at)} · screenshot ${no}`
-        : i.state === 'differs' ? html`screenshot ₹${rs(i.shotPaise)} · ${i.utr ? html`UTR ${i.utr} found ${yes}` : html`same time ${yes}`} · bank ₹${rs(i.bankPaise)} ${no}`
-        : html`screenshot ₹${i.shotPaise == null ? '?' : rs(i.shotPaise)} ${i.shotPaise == null ? no : yes} · ${i.utr ? `UTR ${i.utr} · ` : 'no UTR · '}bank ${i.state === 'notInBank' ? no : '…'} · ${hm(i.at)}`;
-      return sub(what, cls, word, figs, i.state === 'notInBank' || i.state === 'differs' || i.state === 'noShot' ? ['Ask staff', proofHref] : null);
-    };
-    // Needs you (3 Dec 2026): a screenshot whose amount is not what was ticked, with the reason staff gave and the messages.
+    // Ledger rows (owner, 3 Dec 2026): one line per item, accounting columns, short words; the thread opens under its row.
     const canClose = biz.actions.includes('proof.review');
     const pbase = `/businesses/${biz.id}/proof/uploads`;
-    const signed = (p) => (p == null ? '' : `${p > 0 ? '+' : '−'}₹${rs(Math.abs(p))}`);
-    const BANK_WORD = { found: () => html`bank ${yes}`, timeDiffers: (n) => html`bank ₹${rs(n.bankPaise)} at ${hm(n.bankAt)} ${yes} (screenshot read ${hm(n.shotAt)})`,
-      differs: (n) => html`bank ₹${rs(n.bankPaise)} ${no}`, notInBank: () => html`bank ${no}`, waiting: () => 'bank …', reading: () => 'being read' };
-    const needsCard = (n) => {
-      const chipW = n.status === 'needs' ? ['bad', 'No reason yet'] : n.reason === 'discount' ? ['wait', 'Discount'] : ['wait', 'Staff explained'];
-      return html`<div style="border-top:1px solid var(--line-soft, #e5e7eb);padding-top:8px;display:grid;gap:4px">
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><strong class="mono" style="font-family:ui-monospace,monospace">${refsLine(n.refs, 'Screenshot')}</strong>
-          <span class="tiny note">${n.refs.map((r) => r.who).filter(Boolean).join(' · ')}</span><span class="chip ${chipW[0]}" style="margin-left:auto">${chipW[1]}</span></div>
-        <div class="note">ticked ₹${rs(n.tickedPaise)} · screenshot ${n.shotPaise == null ? '?' : `₹${rs(n.shotPaise)}`} ${signed(n.diffPaise)} · ${n.utr ? `UTR ${n.utr} · ` : ''}${(BANK_WORD[n.bank] ?? BANK_WORD.waiting)(n)}${n.timeUnsure && n.bank !== 'timeDiffers' ? ' · time on screenshot unsure' : ''}</div>
-        <div class="tiny note">${n.by ? `Added by ${n.by}` : ''}${n.at ? ` · ${hm(n.at)}` : ''}</div>
-        ${n.reasonLabel ? html`<div class="note">${n.by ?? 'Staff'}: <em>${n.reasonLabel}</em>${n.remark ? ` · ${n.remark}` : ''}${n.note ? ` · ${n.note}` : ''}</div>` : ''}
-        ${n.reason === 'other_receipt' && n.diffPaise > 0 ? html`<div class="tiny" style="color:#92400E">₹${rs(n.diffPaise)} to be taken as a receipt in the POS</div>` : ''}
-        ${n.messages.length ? html`<div class="tiny note" style="border-left:2px solid var(--line, #d1d5db);padding-left:8px;display:grid;gap:2px">${n.messages.map((m) => html`<div>${m.by}${m.from === 'staff' ? ' (Staff app)' : ''} ${hm(m.at)} · ${m.text ?? ''}${m.photo ? ' [photo]' : ''}</div>`)}</div>` : ''}
-        <div style="display:flex;gap:8px;flex-wrap:wrap">${canClose ? html`<button type="button" class="btn plain" style="min-height:32px" data-dcclose="${n.uploadId}">Close</button>
-          <button type="button" class="btn plain" style="min-height:32px" data-dcreply="${n.uploadId}">${n.status === 'needs' ? `Ask ${n.by ?? 'staff'}` : 'Reply'}</button>
-          <a class="btn plain" style="min-height:32px" href="/api${pbase}/${n.uploadId}/file" target="_blank" rel="noopener">See screenshot</a>` : html`<a class="btn plain" style="min-height:32px" href="${proofHref}">Payment proof</a>`}</div></div>`;
+    const shortNo = (no) => String(no ?? '').replace(/^RCPT\/\d\d-\d\d\//, 'RCPT ');
+    const refsCell = (refs, by, fallback, extra) => html`<td><span title="${(refs ?? []).map((r) => r.no).join(' + ')}">${refs?.length ? refs.map((r) => shortNo(r.no)).join(' + ') : fallback}</span>
+      <div class="s">${[...(refs ?? []).map((r) => r.who).filter(Boolean), extra, by].filter(Boolean).join(' · ')}</div></td>`;
+    const signedR = (p) => (p == null ? '' : `${p > 0 ? '+' : '−'}${rs(Math.abs(p))}`);
+    const cut = (t, n = 32) => (t && t.length > n ? `${t.slice(0, n - 1)}…` : t ?? '');
+    const threadCell = (id, msgs, unread) => {
+      if (!id) return html`<td class="s">—</td>`;
+      const last = msgs?.[msgs.length - 1];
+      return html`<td><button type="button" class="linkish" style="background:none;border:0;padding:0;color:var(--accent, #0f766e);cursor:pointer;font:inherit" data-dcth="${id}">💬 ${msgs?.length ?? 0}</button>${unread ? html` <span class="chip bad">${unread} new</span>` : ''}
+        ${last ? html`<div class="s">${last.by.split(' ')[0]} ${hm(last.at)}: ${last.photo && !last.text ? 'photo' : cut(last.text)}</div>` : ''}</td>`;
     };
-    const needsMain = k.needs.filter((n) => !(n.status === 'explained' && n.reason === 'discount'));
-    const needsDisc = k.needs.filter((n) => n.status === 'explained' && n.reason === 'discount');
+    const threadRow = (id, msgs, cols, to) => (id ? html`<tr class="th-row" data-dcthrow="${id}" hidden><td colspan="${cols}">
+        ${(msgs ?? []).length ? msgs.map((m) => html`<div class="th-msg">${m.by}${m.from === 'staff' ? ' (Staff app)' : ''} ${hm(m.at)} · ${m.text ?? ''}${m.photo ? ' [photo]' : ''}</div>`) : html`<div class="th-msg s">No messages yet.</div>`}
+        <textarea maxlength="1000" placeholder="Write to ${to ?? 'staff'} (shows in the Staff app)" data-dcthtext="${id}"></textarea>
+        <div style="display:flex;justify-content:flex-end"><button type="button" class="btn plain" style="min-height:30px" data-dcthsend="${id}">Send</button></div></td></tr>` : '');
+    const acts = (id, closable) => html`<td class="acts">${id ? html`<a href="/api${pbase}/${id}/file" target="_blank" rel="noopener">Shot</a><button type="button" data-dcth="${id}">Ask</button>` : ''}${closable && canClose ? html`<button type="button" data-dcclose="${id}">Close</button>` : ''}</td>`;
+    const WHY = { tip: 'Tip', other_receipt: 'Other receipt due', discount: 'Discount', part_cash: 'Part cash', other_slip: 'Other slip', wrong: 'Wrong shot' };
+    const bankCell = (b, n) => ({ found: html`<td class="ok">✓</td>`, timeDiffers: html`<td class="ok" title="screenshot read ${hm(n.shotAt)}">✓ ${hm(n.bankAt)}</td>`,
+      differs: html`<td class="bad">✗ ${rs(n.bankPaise)}</td>`, notInBank: html`<td class="bad">✗${n.utr ? ' UTR' : ''}</td>`, reading: html`<td class="s">reading</td>` }[b] ?? html`<td class="s">…</td>`);
+    const needsRow = (n) => html`<tr>${refsCell(n.refs, n.by, 'Screenshot')}<td class="r">${rs(n.tickedPaise)}</td><td class="r">${n.shotPaise == null ? '?' : rs(n.shotPaise)}</td>
+        <td class="r ${n.status === 'needs' ? 'bad' : 'w'}">${signedR(n.diffPaise)}</td>${bankCell(n.bank, n)}
+        <td class="${n.status === 'needs' ? 'bad' : 'w'}">${n.status === 'needs' ? 'No reason' : WHY[n.reason] ?? n.reasonLabel ?? ''}${n.remark || n.note ? html`<div class="s">${cut(n.remark || n.note, 40)}</div>` : ''}</td>
+        ${threadCell(n.uploadId, n.messages, n.unread)}${acts(n.uploadId, true)}</tr>${threadRow(n.uploadId, n.messages, 8, n.by)}`;
     const needsBlock = k.needs.length ? html`<section class="card dy-tile" style="gap:6px">${head('✋', 'Needs you', '', chip(0, 'wait', String(k.needs.length)))}
-        <div class="tiny note">screenshot amount is not what was ticked</div>
-        ${needsMain.map(needsCard)}
-        ${needsDisc.length === 1 ? needsCard(needsDisc[0]) : needsDisc.length ? html`<details class="cmp-fold"><summary class="note">${needsDisc.length} discounts · ${needsDisc.map((n) => `${refsLine(n.refs, '')} ${signed(n.diffPaise)}`).join(' · ')}</summary>
-          ${needsDisc.map(needsCard)}${canClose ? html`<div style="display:flex"><button type="button" class="btn plain" style="margin-left:auto" data-dcclose="${needsDisc.map((n) => n.uploadId).join(',')}">Close all ${needsDisc.length}</button></div>` : ''}</details>` : ''}</section>` : '';
+        <div class="dcl-wrap"><table class="dcl"><thead><tr><th>Bill / receipt</th><th class="r">Ticked</th><th class="r">Paid</th><th class="r">Diff</th><th>Bank</th><th>Why</th><th>Thread</th><th></th></tr></thead>
+        <tbody>${k.needs.map(needsRow)}</tbody></table></div>
+        ${canClose && k.needs.filter((n) => n.status === 'explained' && n.reason === 'discount').length > 1 ? html`<div style="display:flex"><button type="button" class="btn plain" style="margin-left:auto;min-height:30px" data-dcclose="${k.needs.filter((n) => n.status === 'explained' && n.reason === 'discount').map((n) => n.uploadId).join(',')}">Close all ${k.needs.filter((n) => n.status === 'explained' && n.reason === 'discount').length} discounts</button></div>` : ''}</section>` : '';
+    const UPI_NOTE = (i) => (i.state === 'noShot' ? 'No screenshot' : i.state === 'differs' ? `Bank has ${rs(i.bankPaise)}`
+      : i.state === 'notInBank' ? (i.utr ? `UTR …${i.utr.slice(-6)} not in bank` : i.sameAmountAt?.length ? `${rs(i.shotPaise)} at ${i.sameAmountAt.map(hm).join(', ')} was another bill` : `No ${rs(i.shotPaise)} near ${hm(i.at)}`)
+      : i.state === 'reading' ? 'Being read' : 'Bank not synced yet');
+    const upiRow = (i) => html`<tr>${refsCell(i.refs, i.by, i.what.join(', ') || 'payment', i.n ? `screenshot ${i.n}` : '')}<td class="r">${hm(i.at)}</td>
+        <td class="r">${rs(i.state === 'noShot' ? i.bankPaise : i.shotPaise ?? 0)}</td>${i.state === 'noShot' ? html`<td class="s">–</td>` : bankCell(i.state, i)}
+        <td class="${i.state === 'notInBank' || i.state === 'noShot' ? 'bad' : 's'}">${UPI_NOTE(i)}</td>${threadCell(i.uploadId, i.messages, i.unread)}${acts(i.uploadId, false)}</tr>${threadRow(i.uploadId, i.messages, 7, i.by)}`;
+    const upiTable = (list) => html`<div class="dcl-wrap"><table class="dcl"><thead><tr><th>Bill / receipt</th><th class="r">Time</th><th class="r">Paid</th><th>Bank</th><th>Note</th><th>Thread</th><th></th></tr></thead>
+        <tbody>${list.map(upiRow)}</tbody></table></div>`;
     const upiOpen = k.upi.items.filter((i) => i.state !== 'reading' && i.state !== 'waiting');
     const upiWait = k.upi.items.filter((i) => i.state === 'reading' || i.state === 'waiting');
     const modeWords = { upi: 'UPI', card: 'card', cash: 'cash', bank: 'bank', room: 'room', credit: 'credit', comp: 'comp', advance: 'advance' };
@@ -13716,10 +13718,12 @@ async function daysView(biz, day) {
         <div class="note">${salesLine || 'no bills'}${k.sales.receiptsPaise || k.sales.advancesPaise ? ` · receipts ₹${rs(k.sales.receiptsPaise + k.sales.advancesPaise)}` : ''}</div></section>
       <section class="card dy-tile" style="gap:6px">${head('▦', 'UPI', `${k.upi.n} · ₹${rs(k.upi.paise)}`, upiChip)}
         <div class="note">${k.upi.found} found in the bank ${yes} · ₹${rs(k.upi.foundPaise)}</div>
-        ${upiOpen.map(upiItem)}
-        ${upiWait.length ? html`<details class="cmp-fold"><summary class="note">${upiWait.length} waiting for the bank or being read</summary>${upiWait.map(upiItem)}</details>` : ''}</section>
+        ${upiOpen.length ? upiTable(upiOpen) : ''}
+        ${upiWait.length ? html`<details class="cmp-fold"><summary class="note">${upiWait.length} waiting for the bank or being read</summary>${upiTable(upiWait)}</details>` : ''}</section>
       ${k.bankNoBill.length ? html`<section class="card dy-tile" style="gap:6px">${head('🏦', 'Bank credits with no bill', '', chip(0, 'wait', String(k.bankNoBill.length)))}
-        ${k.bankNoBill.map((b) => sub(b.description.split('/').slice(0, 2).join('/'), 'wait', 'No bill', html`bank ₹${rs(b.amountPaise)} · ${hm(b.at)} · screenshot ${no}`, ['Find bill', `#/b/${biz.id}/bank?tab=in&${range([d.day])}`]))}</section>` : ''}
+        <div class="dcl-wrap"><table class="dcl"><thead><tr><th>Bank line</th><th class="r">Time</th><th class="r">Amount</th><th>Note</th><th></th></tr></thead><tbody>
+        ${k.bankNoBill.map((b) => html`<tr><td>${b.description.split('/').slice(0, 2).join(' ')}</td><td class="r">${hm(b.at)}</td><td class="r">${rs(b.amountPaise)}</td><td class="bad">No bill</td>
+          <td class="acts"><a href="#/b/${biz.id}/bank?tab=in&${range([d.day])}">Find bill</a></td></tr>`)}</tbody></table></div></section>` : ''}
       ${k.card.state !== 'none' ? html`<section class="card dy-tile" style="gap:6px">${head('💳', 'Card', `${nOf(k.card.n, 'swipe')} · ₹${rs(k.card.paise)}`, chip(0, cardWord[0], cardWord[1]))}
         <div class="note">${k.card.state === 'noReport' ? html`card report ${no} not in Bookr yet` : html`card report ${k.card.found}/${k.card.n} ${k.card.missing.length ? no : yes}`}${k.card.payouts.length ? ` · payout ${k.card.payouts.map((x) => `${short(new Date(x.at + 19800000).toISOString().slice(0, 10))} ₹${rs(x.amountPaise)}`).join(', ')}` : ''}</div>
         ${k.card.missing.map((m) => sub(m.what, 'wait', 'Not in report', html`POS ₹${rs(m.amountPaise)}${m.approval ? ` · approval ${m.approval}` : ''}${m.last4 ? ` · card ${m.last4}` : ''} · report ${no}`, ['Card settlements', `#/b/${biz.id}/cards`]))}</section>` : ''}
@@ -13762,11 +13766,20 @@ async function daysView(biz, day) {
     try { for (const id of b.dataset.dcclose.split(',')) await api('POST', `/businesses/${biz.id}/proof/uploads/${id}/close`, note.trim() ? { note: note.trim() } : {}); await again(); }
     catch (e) { b.disabled = false; alert(e.message); }
   }));
-  document.querySelectorAll('[data-dcreply]').forEach((b) => b.addEventListener('click', async () => {
-    const text = (prompt('Message to staff (shows in the Staff app):', '') ?? '').trim();
+  // A row's thread opens under it; opening marks it read. Send writes to the Staff app.
+  document.querySelectorAll('[data-dcth]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.dcth;
+    const row = document.querySelector(`[data-dcthrow="${id}"]`);
+    if (!row) return;
+    row.hidden = !row.hidden;
+    if (!row.hidden) { row.querySelector('textarea')?.focus(); api('GET', `/businesses/${biz.id}/proof/uploads/${id}/thread`).catch(() => {}); }
+  }));
+  document.querySelectorAll('[data-dcthsend]').forEach((b) => b.addEventListener('click', async () => {
+    const id = b.dataset.dcthsend;
+    const text = (document.querySelector(`[data-dcthtext="${id}"]`)?.value ?? '').trim();
     if (!text) return;
     b.disabled = true;
-    try { await api('POST', `/businesses/${biz.id}/proof/uploads/${b.dataset.dcreply}/thread`, { text }); await again(); }
+    try { await api('POST', `/businesses/${biz.id}/proof/uploads/${id}/thread`, { text }); await again(); }
     catch (e) { b.disabled = false; alert(e.message); }
   }));
   if (day) document.querySelector('.dy-on')?.scrollIntoView({ block: 'nearest' });

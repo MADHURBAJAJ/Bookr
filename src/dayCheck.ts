@@ -37,13 +37,16 @@ type BankRow = { id: string; account_id: string; posted_at: number; amount_paise
 export type UpiState = 'found' | 'differs' | 'notInBank' | 'waiting' | 'reading';
 /** A bill, receipt or advance as staff and the owner know it (3 Dec 2026): its number, and the table or room and guest. */
 export interface Ref { no: string; who: string | null }
+export interface Msg { from: string; by: string; at: number; text: string | null; photo: boolean }
 export interface UpiItem { state: UpiState | 'noShot'; what: string[]; refs: Ref[]; by: string | null; shotPaise: number | null; bankPaise: number | null; utr: string | null;
-  at: number | null; n?: number; uploadId?: string }
+  at: number | null; n?: number; uploadId?: string; messages?: Msg[]; unread?: number;
+  /** Not in bank (3 Dec 2026): the same amount came in that day, but for another payment, at these times. */
+  sameAmountAt?: number[] }
 /** A screenshot of the day whose amount is not what staff ticked (3 Dec 2026, "Needs you"): the reason staff gave and the messages on it. */
 export interface NeedsItem { uploadId: string; refs: Ref[]; by: string | null; at: number; tickedPaise: number; shotPaise: number | null; diffPaise: number | null;
   status: 'needs' | 'explained'; reason: string | null; reasonLabel: string | null; remark: string | null; note: string | null; utr: string | null; timeUnsure: boolean;
   bank: UpiState | 'timeDiffers'; bankPaise: number | null; bankAt: number | null; shotAt: number | null;
-  messages: { from: string; by: string; at: number; text: string | null; photo: boolean }[] }
+  messages: Msg[]; unread?: number }
 export interface DayCheck {
   day: string;
   sales: { bills: number; billsPaise: number; byMode: Record<string, number>; receiptsPaise: number; advancesPaise: number };
@@ -176,7 +179,8 @@ export async function dayCheck(db: DB, bid: string, day: string): Promise<DayChe
     if (r) { items.push({ ...base, state: 'differs', bankPaise: r.amount_paise }); note('differs', r.amount_paise, r.posted_at); continue; }
     const state: UpiState = p.reading ? 'reading' : bankUpTo == null || bankUpTo < p.at + NEAR ? 'waiting' : 'notInBank';
     if (state === 'waiting' || state === 'reading') waiting += 1;
-    items.push({ ...base, state, bankPaise: null });
+    const same = state === 'notInBank' ? rows.filter((x) => x.kind === 'upi_in' && x.amount_paise === p.paise && x.posted_at >= w.from && x.posted_at < w.to).map((x) => x.posted_at) : [];
+    items.push({ ...base, state, bankPaise: null, ...(same.length ? { sameAmountAt: same } : {}) });
     note(state, null, null);
   }
   // Lines with no screenshot at all.
@@ -189,17 +193,19 @@ export async function dayCheck(db: DB, bid: string, day: string): Promise<DayChe
   // Needs you: this day's screenshots whose amount is not what was ticked, still open (staff to explain, or the owner to close).
   const open = mine.filter((u) => u.status === 'needs' || u.status === 'explained');
   const openIds = new Set(open.map((u) => u.id));
-  const msgs = open.length ? (await all<{ target_id: string; from_side: string; by_name: string; at: number; text: string | null; photo: number }>(db,
+  const msgs = mine.length ? (await all<{ target_id: string; from_side: string; by_name: string; at: number; text: string | null; photo: number }>(db,
     `SELECT m.target_id, m.from_side, m.by_name, m.at, m.text, m.file_key IS NOT NULL AS photo FROM proof_messages m JOIN proof_uploads u ON u.id = m.target_id
      WHERE m.business_id = ? AND m.target_kind = 'upload' AND u.business_id = ? AND u.shift_day BETWEEN ? AND ? ORDER BY m.at`, bid, bid, addDays(day, -1), addDays(day, 2)))
-    .filter((m) => openIds.has(m.target_id)) : [];
+    .filter((m) => mineIds.has(m.target_id)) : [];
+  const msgsOf = (id: string): Msg[] => msgs.filter((m) => m.target_id === id).map((m) => ({ from: m.from_side, by: m.by_name, at: m.at, text: m.text, photo: !!m.photo }));
+  for (const i of items) if (i.uploadId) i.messages = msgsOf(i.uploadId);
   const needs: NeedsItem[] = open.map((u) => {
     const b = bankOf.get(u.id);
     return { uploadId: u.id, refs: refsOf(keysOf.get(u.id) ?? []), by: u.staff_name, at: u.created_at, tickedPaise: u.ticked_paise, shotPaise: u.amount_paise,
       diffPaise: u.diff_paise ?? (u.amount_paise == null ? null : u.amount_paise - u.ticked_paise), status: u.status as NeedsItem['status'], reason: u.reason,
       reasonLabel: u.reason ? REASONS[u.reason as keyof typeof REASONS] ?? u.reason : null, remark: u.remark, note: u.close_note, utr: u.utr,
       timeUnsure: /\btime\b/i.test(u.read_note ?? ''), bank: b?.bank ?? 'waiting', bankPaise: b?.bankPaise ?? null, bankAt: b?.bankAt ?? null, shotAt: b?.shotAt ?? null,
-      messages: msgs.filter((m) => m.target_id === u.id).map((m) => ({ from: m.from_side, by: m.by_name, at: m.at, text: m.text, photo: !!m.photo })) };
+      messages: msgsOf(u.id) };
   }).sort((a, b) => (a.status === b.status ? a.at - b.at : a.status === 'needs' ? -1 : 1));
   // A screenshot in Needs you is not listed again under UPI.
   const listed = items.filter((i) => !i.uploadId || !openIds.has(i.uploadId));
