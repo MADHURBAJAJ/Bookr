@@ -107,7 +107,7 @@ async function load(...keys) {
   await Promise.all(keys.filter((k) => !(KEEP.includes(k) && cache[k])).map(async (k) => {
     const d = await api('GET', B() + paths[k]);
     cache[k] = k === 'menu' ? d.items : k === 'entities' ? d.entities : k === 'payAccounts' ? d.accounts : k === 'credit' ? d.accounts : d[k];
-    if (k === 'menu') { cache.menuCats = d.categories ?? []; cache.addonGroups = d.addonGroups ?? []; cache.stations = d.stations ?? []; }
+    if (k === 'menu') { cache.menuCats = d.categories ?? []; cache.addonGroups = d.addonGroups ?? []; cache.stations = d.stations ?? []; cache.stockStores = d.stockStores ?? []; }
   }));
 }
 const reasonsOf = (kind) => (cache.reasons ?? []).filter((r) => r.kind === kind);
@@ -5635,7 +5635,7 @@ async function stockScreen(tab = 'hand') {
     ui.mkCats ??= ui.mkSections.filter((x) => x.bar).map((x) => x.category);
     if (!st.recipes.length) ui.mkOpen = true;      // nothing yet: start with Make recipes
   }
-  if (tab === 'report' && ui.rStore) ui.report = await api('GET', `${B()}/stock/report?from=${ui.rFrom}&to=${ui.rTo}&storeId=${ui.rStore}`);
+  if (tab === 'report' && ui.rStore) await srLoad();
   if (tab === 'buy') { ui.byDays ??= '14'; ui.byCover ??= '7'; ui.buy = await api('GET', `${B()}/stock/shortages?days=${int(ui.byDays) || 14}&cover=${int(ui.byCover) || 7}`); ui.buyQty = {}; }
   if (tab === 'purchases') { ui.puFrom ??= stockPicks.puFrom ?? addDays(me.business.shiftDay, -29); ui.puTo ??= stockPicks.puTo; ui.puTo ??= me.business.shiftDay; ui.pur = await api('GET', `${B()}/stock/purchases?from=${ui.puFrom}&to=${ui.puTo}`); }
   if (tab === 'use') { ui.uFrom ??= stockPicks.uFrom ?? addDays(me.business.shiftDay, -6); ui.uTo ??= stockPicks.uTo ?? me.business.shiftDay; ui.uStore ??= stockPicks.uStore ?? ''; ui.use = await api('GET', `${B()}/stock/consumption?from=${ui.uFrom}&to=${ui.uTo}${ui.uStore ? `&storeId=${ui.uStore}` : ''}`); }
@@ -5723,11 +5723,20 @@ async function stockScreen(tab = 'hand') {
             <td>${k.billedBy.length ? k.billedBy.map((b) => html`<div>${b.name} · ${rs(b.paise)}</div>`) : html`<span class="quiet">no bar bills</span>`}</td></tr>`)}</tbody></table></div>`
           : html`<p class="quiet">No counts of this store in these dates.</p>`}</section>`;
     } else if (tab === 'report') {
-      const r = ui.report;
+      const r = ui.report; const dd = ui.rDays;
+      ui.rView ??= 'total';
+      const dayView = ui.rView === 'day';
       body = html`<section class="panel"><form class="row" style="align-items:end">${storeSel('rStore', 'Store')}<label class="f">From<input class="in" type="date" data-model="rFrom" value="${ui.rFrom}"></label>
           <label class="f">To<input class="in" type="date" data-model="rTo" value="${ui.rTo}"></label><button class="btn" type="submit" data-act="stReport" data-submit>Show</button></form>
-        ${r ? html`<h2>${r.store.name} · ${r.from === r.to ? r.from : `${r.from} to ${r.to}`}</h2>
-          ${r.cost ? html`<div class="sums">
+        ${r ? html`<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <div class="chips" role="group" aria-label="Show"><button type="button" class="chip" aria-pressed="${!dayView}" data-act="pick" data-k="rView" data-id="total">Total</button>
+              <button type="button" class="chip" aria-pressed="${dayView}" data-act="pick" data-k="rView" data-id="day">Day by day</button></div>
+            <details class="sr-share"><summary class="btn sm">Share PDF ▾</summary><div class="sr-menu">
+              <button type="button" class="btn sm" data-act="srWhole">Whole report</button><div class="small quiet">The report as on screen, one PDF.</div>
+              <button type="button" class="btn sm" data-act="srPickOpen">Item by item…</button><div class="small quiet">Pick items: one page each, with every count.</div></div></details></div>
+          ${ui.rPick ? srPicker(dd) : ''}
+          <h2>${r.store.name} · ${r.from === r.to ? dayName(r.from) : `${dayName(r.from)} to ${dayName(r.to)}`}</h2>
+          ${dayView ? srDayTable(dd) : html`${r.cost ? html`<div class="sums">
             <div><span>${r.store.kind === 'bar' ? 'Bar' : 'Kitchen'} sales (before discounts and GST)</span><span>${rs(r.cost.salesPaise)}</span></div>
             <div><span>Cost of what recipes used (expected)</span><span>${rs(r.cost.expectedCostPaise)} · ${pct(r.cost.expectedCostPaise, r.cost.salesPaise) || '–'}</span></div>
             <div><span>+ Breakage</span><span>${rs(r.cost.wastePaise)}</span></div>
@@ -5738,7 +5747,7 @@ async function stockScreen(tab = 'hand') {
           ${r.items.map((i) => html`<tr><td>${i.name} <span class="small quiet">${i.unit}</span></td><td class="num">${i.opening}</td><td class="num">${i.received}</td><td class="num">${i.transferIn}</td><td class="num">${i.transferOut}</td><td class="num">${i.sold}</td>
             <td class="num">${i.waste}${i.waste ? html`<div class="small quiet">${rs(i.wasteValuePaise)}</div>` : ''}</td><td class="num" style="${i.variance ? 'color:var(--bad)' : ''}">${i.variance}${i.variance ? html`<div class="small">${rs(i.varianceValuePaise)}</div>` : ''}</td>
             <td class="num"><strong>${i.closing}</strong><div class="small quiet">${rs(i.closingValuePaise)}</div></td></tr>`)}</tbody></table></div>
-          <p class="small quiet">Sold comes from bills by recipe. Variance is what counts found against the book: a minus means stock went missing.</p>` : ''}</section>`;
+          <p class="small quiet">Sold comes from bills by recipe. Variance is what counts found against the book: a minus means stock went missing.</p>`}` : ''}</section>`;
     }
     paint(shell('#/stock', html`${head}${body}`));
   };
@@ -6439,7 +6448,7 @@ const COUNT_SHEET_CSS = `@page { size: A4 portrait; margin: 12mm; } body { margi
   .countsheet tr.cat td { background: #eee; font-weight: 700; font-size: 9pt; text-transform: uppercase; letter-spacing: .5pt; }
   .countsheet tr { page-break-inside: avoid; }
   .countsheet .bl { display: inline-block; width: 26pt; border-bottom: 0.8pt solid #000; height: 11pt; margin: 0 2pt 0 4pt; }`;
-actions.stReport = async () => { ui.report = await api('GET', `${B()}/stock/report?from=${ui.rFrom}&to=${ui.rTo}&storeId=${ui.rStore}`); rerender(); };
+actions.stReport = async () => { await srLoad(); rerender(); };
 actions.stItem = async () => {
   const body = { name: ui.siName, unit: ui.siUnit || 'ml', packName: ui.siPack, packSize: int(ui.siSize), costPerPack: ui.siCost, reorderLevel: int(ui.siReorder || '0'), category: ui.siCat || null };
   if (ui.siEditId) await api('PUT', `${B()}/stock/items/${ui.siEditId}`, { ...body, active: true });
@@ -6448,6 +6457,275 @@ actions.stItem = async () => {
   route();
 };
 actions.stStore = async () => { await api('POST', `${B()}/stock/stores`, { name: ui.sStoreName, kind: ui.sStoreKind ?? 'bar' }); route(); };
+
+// ---------- Stock › Report: Total | Day by day, and PDFs to share (owner, 3 Dec 2026)
+// Day by day: each item's count difference per shift, from the same count moves as the Variance column. Share PDF: the
+// whole report as on screen, or picked items one page each with every count. The PDF is drawn here (pages as pictures),
+// so it needs no outside library: on a phone it goes to the share sheet (WhatsApp), on a PC it is saved to Downloads.
+async function srLoad() {
+  const q = `from=${ui.rFrom}&to=${ui.rTo}&storeId=${ui.rStore}`;
+  [ui.report, ui.rDays] = await Promise.all([api('GET', `${B()}/stock/report?${q}`), api('GET', `${B()}/stock/report/days?${q}`)]);
+  ui.rTicks = null; ui.rOpen = null;
+}
+/** Pieces stay pieces (24 cans, not 1 box); bottles show as bottles + ml, own units (packets) as boxes + packets. */
+const srAmt = (q, i) => (i.unit === 'pcs' ? `${q < 0 ? '−' : ''}${Math.abs(q).toLocaleString('en-IN')} pcs` : packText(q, i));
+const srQty = (q, i) => (q ? `${q > 0 ? '+' : ''}${srAmt(q, i)}` : '');
+const srRs = (p) => (p ? `${p > 0 ? '+' : ''}${rs(Math.round(p / 100) * 100)}` : '');
+const srDiffers = (i) => i.counts.some((c) => c.diff);
+/** ₹ short and more (counts with a price), ₹ per day, and items with a difference but no price. */
+function srSums(d) {
+  let short = 0; let more = 0; let noPrice = 0; const perDay = {};
+  for (const i of d.items) {
+    if (!i.costPerPackPaise) { if (srDiffers(i)) noPrice++; continue; }
+    for (const c of i.counts) { if (!c.diff) continue; if (c.valuePaise < 0) short -= c.valuePaise; else more += c.valuePaise; perDay[c.day] = (perDay[c.day] ?? 0) + c.valuePaise; }
+  }
+  return { short, more, noPrice, perDay };
+}
+const srCountLabel = (c) => `${dayName(c.day)} · ${time(c.at)}${c.by ? ` · ${c.by}` : ''}`;
+function srCountsTable(i) {
+  return html`<div class="scroll"><table class="t"><thead><tr><th>Count</th><th class="num">Last count</th><th class="num">Received</th><th class="num">Sold (POS)</th><th class="num">Breakage, sent out</th>
+    <th class="num">Should be</th><th class="num">Counted</th><th class="num">Difference</th><th class="num">₹</th></tr></thead><tbody>
+    ${i.counts.map((c) => html`<tr><td style="white-space:nowrap">${srCountLabel(c)}</td><td class="num">${c.last === null ? '—' : srAmt(c.last, i)}</td><td class="num">${c.received ? srAmt(c.received, i) : ''}</td>
+      <td class="num">${c.sold ? srAmt(c.sold, i) : html`<span class="quiet">0</span>`}</td><td class="num">${c.out ? srAmt(c.out, i) : ''}</td><td class="num">${srAmt(c.shouldBe, i)}</td>
+      <td class="num"><strong>${srAmt(c.counted, i)}</strong></td><td class="num" style="${c.diff ? `color:var(${c.diff < 0 ? '--bad' : '--go'});font-weight:700` : ''}">${c.diff ? srQty(c.diff, i) : 'agreed'}</td>
+      <td class="num">${i.costPerPackPaise ? srRs(c.valuePaise) : ''}</td></tr>`)}</tbody></table></div>`;
+}
+function srDayTable(d) {
+  if (!d) return html`<p class="quiet">Loading…</p>`;
+  if (!d.days.length) return html`<p class="quiet">No approved counts of this store in these dates.</p>`;
+  ui.rOnly ??= true;
+  const list = d.items.filter((i) => !ui.rOnly || srDiffers(i));
+  const sm = srSums(d);
+  const cats = [...new Set(list.map((i) => i.category))];
+  const n = d.days.length + 3;
+  const cell = (q, i) => (q ? html`<td class="num" style="color:var(${q < 0 ? '--bad' : '--go'});font-weight:600;white-space:nowrap">${srQty(q, i)}</td>` : html`<td></td>`);
+  return html`<div class="sums"><div><span>Short, at the last price paid</span><span style="color:var(--bad);font-weight:700">${rs(Math.round(sm.short / 100) * 100)}</span></div>
+      <div><span>More</span><span style="color:var(--go);font-weight:700">${rs(Math.round(sm.more / 100) * 100)}</span></div>
+      ${sm.noPrice ? html`<div><span>Items with a difference but no price yet (left out of ₹)</span><span>${sm.noPrice}</span></div>` : ''}</div>
+    <label class="tickline"><input type="checkbox" data-model="rOnly" data-live ${ui.rOnly ? 'checked' : ''}> Only items with a difference</label>
+    <div class="scroll"><table class="t"><thead><tr><th>Item</th>${d.days.map((x) => html`<th class="num">${dayName(x)}</th>`)}<th class="num">Total</th><th class="num">₹</th></tr></thead><tbody>
+    ${cats.map((c) => html`<tr><td colspan="${n}" class="small" style="font-weight:700;text-transform:uppercase;letter-spacing:.04em;background:var(--soft);color:var(--quiet)">${c}</td></tr>
+      ${list.filter((i) => i.category === c).map((i) => html`<tr><td><button type="button" class="linkbtn" data-act="srItem" data-id="${i.id}" aria-expanded="${ui.rOpen === i.id}">${i.name}</button></td>
+        ${d.days.map((x) => cell(i.byDay[x] ?? 0, i))}${cell(i.total, i)}<td class="num">${i.costPerPackPaise ? srRs(i.totalValuePaise) : srDiffers(i) ? html`<span class="small quiet">no price</span>` : ''}</td></tr>
+        ${ui.rOpen === i.id ? html`<tr><td colspan="${n}" style="background:var(--soft)">${srCountsTable(i)}</td></tr>` : ''}`)}`)}
+    </tbody><tfoot><tr><td><strong>₹ per day</strong></td>${d.days.map((x) => html`<td class="num"><strong>${srRs(sm.perDay[x] ?? 0)}</strong></td>`)}<td></td>
+      <td class="num"><strong>${srRs(sm.more - sm.short)}</strong></td></tr></tfoot></table></div>
+    <p class="small quiet">Red: less on the shelf than the POS expected. Green: more. Blank: it agreed, or it was not counted that day. ₹ at the last price paid. Tap an item to see each count.</p>`;
+}
+function srPicker(d) {
+  if (!d) return '';
+  ui.srF ??= 'diff'; ui.srQ ??= '';
+  ui.rTicks ??= new Set(d.items.filter(srDiffers).map((i) => i.id));
+  const words = ui.srQ.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = d.items.filter((i) => (ui.srF === 'all' || (ui.srF === 'short' ? i.total < 0 : srDiffers(i))) && words.every((w) => i.name.toLowerCase().includes(w)));
+  const n = d.items.filter((i) => ui.rTicks.has(i.id)).length;
+  return html`<section class="panel" style="border:2px solid var(--pri-line)"><h3 style="margin:0">Item by item PDF</h3>
+    <p class="small quiet" style="margin:0">One page for each item ticked: every count in these dates, with the last count, what came in, what the POS sold, what it should have been and what was counted.</p>
+    <div class="chips">${[['diff', 'With a difference'], ['short', 'Short only'], ['all', 'All counted']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.srF === k}" data-act="pick" data-k="srF" data-id="${k}">${t}</button>`)}</div>
+    <div class="row"><input class="in" type="search" data-model="srQ" data-live value="${ui.srQ}" placeholder="Search items" aria-label="Search items">
+      <button type="button" class="btn sm" data-act="srTickAll" data-on="1">Tick all shown</button><button type="button" class="btn sm" data-act="srTickAll" data-on="">Clear</button></div>
+    <div style="max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:0 10px">
+      ${shown.length ? shown.map((i) => html`<label class="tickline" style="justify-content:space-between"><span style="display:flex;gap:10px;align-items:center"><input type="checkbox" data-act-change="srTick" data-id="${i.id}" ${ui.rTicks.has(i.id) ? 'checked' : ''}> ${i.name}</span>
+        <span class="small" style="color:var(${i.total < 0 ? '--bad' : i.total > 0 ? '--go' : '--quiet'})">${i.total ? srQty(i.total, i) : 'agreed'}${i.costPerPackPaise && i.total ? ` · ${srRs(i.totalValuePaise)}` : ''}</span></label>`) : html`<p class="quiet">No items here.</p>`}</div>
+    <div class="row"><button type="button" class="btn pri" data-act="srMake" ${n ? '' : 'disabled'}>Make PDF (${plural(n, 'item')})</button><button type="button" class="btn" data-act="srPickClose">Cancel</button></div></section>`;
+}
+actions.srItem = (d) => { ui.rOpen = ui.rOpen === d.id ? null : d.id; rerender(); };
+actions.srPickOpen = () => { ui.rPick = true; rerender(); };
+actions.srPickClose = () => { ui.rPick = false; rerender(); };
+actions.srTick = (d, el) => { if (el.checked) ui.rTicks.add(d.id); else ui.rTicks.delete(d.id); rerender(); };
+actions.srTickAll = (d) => {
+  const words = (ui.srQ ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  for (const i of ui.rDays.items) {
+    if (!((ui.srF === 'all' || (ui.srF === 'short' ? i.total < 0 : srDiffers(i))) && words.every((w) => i.name.toLowerCase().includes(w)))) continue;
+    if (d.on) ui.rTicks.add(i.id); else ui.rTicks.delete(i.id);
+  }
+  rerender();
+};
+const srRange = (r) => (r.from === r.to ? dayName(r.from) : `${dayName(r.from)} to ${dayName(r.to)}`);
+actions.srWhole = async () => {
+  const r = ui.report; const d = ui.rDays;
+  const day = ui.rView === 'day';
+  if (day && d.days.length > 10) { flash = { kind: 'warn', text: 'The day-by-day PDF takes up to 10 days. Pick 10 days or fewer, or share the Total.' }; rerender(); return; }
+  const pdf = srPdfDoc(`${day ? 'Stock difference' : 'Stock report'} · ${r.store.name}`, srRange(r));
+  if (day) srPdfDays(pdf, d); else srPdfTotal(pdf, r);
+  await srSend(pdf, `${r.store.name} ${day ? 'difference by day' : 'stock report'} ${r.from}${r.to !== r.from ? ` to ${r.to}` : ''}.pdf`);
+};
+actions.srMake = async () => {
+  const d = ui.rDays; const r = ui.report;
+  const list = d.items.filter((i) => ui.rTicks.has(i.id));
+  const pdf = srPdfDoc(`Stock difference · ${r.store.name}`, srRange(r));
+  for (const i of list) srPdfItem(pdf, i);
+  ui.rPick = false;
+  await srSend(pdf, `${r.store.name} ${list.length === 1 ? list[0].name : `${list.length} items`} ${r.from}${r.to !== r.from ? ` to ${r.to}` : ''}.pdf`);
+};
+async function srSend(pdf, name) {
+  const blob = srPdfBlob(pdf.pages);
+  const file = new File([blob], name.replace(/[\\/:*?"<>|]/g, '-'), { type: 'application/pdf' });
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); flash = { kind: 'ok', text: `${file.name}: shared.` }; rerender(); return; } catch (e) { if (e?.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  flash = { kind: 'ok', text: `${file.name}: saved to Downloads (${plural(pdf.pages.length, 'page')}).` }; rerender();
+}
+
+// The PDF pages: A4 landscape drawn at 150 dots an inch.
+const SR_W = 1754; const SR_H = 1240; const SR_M = 72;
+function srPdfDoc(title, range) {
+  const pdf = { pages: [], g: null, y: 0, title, range, made: `Made by ${me.staff.name} on ${dateTime(Date.now())}` };
+  return pdf;
+}
+const srFont = (px, w = 400) => `${w} ${px}px Inter, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif`;
+function srText(g, t, x, y, { px = 20, w = 400, color = '#111', align = 'left', max = 0, min = 13 } = {}) {
+  let s = String(t ?? ''); let size = px;
+  g.font = srFont(size, w);
+  while (max && size > min && g.measureText(s).width > max) { size -= 1; g.font = srFont(size, w); }
+  while (max && s.length > 1 && g.measureText(s).width > max) s = `${s.slice(0, -2)}…`;
+  g.fillStyle = color; g.textAlign = align; g.fillText(s, x, y);
+}
+function srPage(pdf) {
+  const cv = document.createElement('canvas'); cv.width = SR_W; cv.height = SR_H;
+  const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, SR_W, SR_H);
+  pdf.pages.push(cv); pdf.g = g;
+  srText(g, `${me.business.name} · ${pdf.title}`, SR_M, SR_M, { px: 20, w: 600, color: '#0f4f4f' });
+  srText(g, pdf.range, SR_W - SR_M, SR_M, { px: 20, w: 600, color: '#0f4f4f', align: 'right' });
+  g.fillStyle = '#0f4f4f'; g.fillRect(SR_M, SR_M + 12, SR_W - 2 * SR_M, 3);
+  pdf.y = SR_M + 60;
+  return g;
+}
+/** A table that runs on over pages: cols [{t, w, align}], rows [{cells, kind: 'cat'|'foot'|'row', colors}]. */
+function srTable(pdf, cols, rows, { rowH = 36, px = 19 } = {}) {
+  const x0 = SR_M; const total = cols.reduce((t, c) => t + c.w, 0); const scale = (SR_W - 2 * SR_M) / total;
+  const xs = []; let x = x0; for (const c of cols) { xs.push(x); x += c.w * scale; }
+  const head = () => {
+    const g = pdf.g; g.fillStyle = '#e3f1f0'; g.fillRect(x0, pdf.y, SR_W - 2 * SR_M, rowH);
+    cols.forEach((c, k) => srText(g, c.t, c.align === 'left' ? xs[k] + 8 : xs[k] + c.w * scale - 8, pdf.y + rowH - 11, { px: px - 2, w: 700, color: '#333', align: c.align === 'left' ? 'left' : 'right', max: c.w * scale - 14 }));
+    pdf.y += rowH;
+  };
+  if (pdf.y > SR_H - SR_M - 3 * rowH) srPage(pdf);
+  head();
+  for (const r of rows) {
+    if (pdf.y + rowH > SR_H - SR_M - 30) { srPage(pdf); head(); }
+    const g = pdf.g;
+    if (r.kind === 'cat') { g.fillStyle = '#f2f4f2'; g.fillRect(x0, pdf.y, SR_W - 2 * SR_M, rowH); srText(g, r.cells[0].toUpperCase(), x0 + 8, pdf.y + rowH - 11, { px: px - 3, w: 700, color: '#555' }); }
+    else {
+      if (r.kind === 'foot') { g.fillStyle = '#e3f1f0'; g.fillRect(x0, pdf.y, SR_W - 2 * SR_M, rowH); }
+      cols.forEach((c, k) => { const v = r.cells[k]; if (v === '' || v == null) return;
+        srText(g, v, c.align === 'left' ? xs[k] + 8 : xs[k] + c.w * scale - 8, pdf.y + rowH - 11, { px, w: r.kind === 'foot' || r.bold?.[k] ? 700 : 400, color: r.colors?.[k] ?? '#111', align: c.align === 'left' ? 'left' : 'right', max: c.w * scale - 12 }); });
+    }
+    g.fillStyle = '#d8dcda'; g.fillRect(x0, pdf.y + rowH - 1, SR_W - 2 * SR_M, 1);
+    pdf.y += rowH;
+  }
+}
+const SR_RED = '#b42318'; const SR_GREEN = '#1f7a3f';
+const srCol = (q) => (q < 0 ? SR_RED : q > 0 ? SR_GREEN : '#111');
+function srBoxes(pdf, boxes) {
+  const g = pdf.g; const w = (SR_W - 2 * SR_M - 24 * (boxes.length - 1)) / boxes.length;
+  boxes.forEach((b, k) => {
+    const x = SR_M + k * (w + 24);
+    g.fillStyle = '#f6f7f5'; g.fillRect(x, pdf.y, w, 110); g.fillStyle = b.color ?? '#111'; g.fillRect(x, pdf.y, 6, 110);
+    srText(g, b.label, x + 22, pdf.y + 36, { px: 19, color: '#444', max: w - 30 });
+    srText(g, b.value, x + 22, pdf.y + 88, { px: 40, w: 800, color: b.color ?? '#111', max: w - 30 });
+  });
+  pdf.y += 140;
+}
+function srPdfDays(pdf, d) {
+  srPage(pdf);
+  const sm = srSums(d);
+  srBoxes(pdf, [{ label: 'Short, at the last price paid', value: rs(Math.round(sm.short / 100) * 100), color: SR_RED },
+    { label: 'More', value: rs(Math.round(sm.more / 100) * 100), color: SR_GREEN }, { label: 'Items with a difference but no price (left out of ₹)', value: String(sm.noPrice) }]);
+  const list = d.items.filter((i) => !ui.rOnly || srDiffers(i));
+  const cols = [{ t: 'Item', w: 380, align: 'left' }, ...d.days.map((x) => ({ t: dayName(x), w: 150 })), { t: 'Total', w: 160 }, { t: '₹', w: 120 }];
+  const rows = [];
+  for (const c of [...new Set(list.map((i) => i.category))]) {
+    rows.push({ kind: 'cat', cells: [c] });
+    for (const i of list.filter((y) => y.category === c)) {
+      const qs = d.days.map((x) => i.byDay[x] ?? 0);
+      rows.push({ cells: [i.name, ...qs.map((q) => srQty(q, i)), srQty(i.total, i), i.costPerPackPaise ? srRs(i.totalValuePaise) : srDiffers(i) ? 'no price' : ''],
+        colors: ['#111', ...qs.map(srCol), srCol(i.total), i.costPerPackPaise ? srCol(i.total) : '#777'], bold: [false, ...qs.map(() => false), true, true] });
+    }
+  }
+  const pd = d.days.map((x) => sm.perDay[x] ?? 0);
+  rows.push({ kind: 'foot', cells: ['₹ per day', ...pd.map(srRs), '', srRs(sm.more - sm.short)], colors: ['#111', ...pd.map(srCol), '#111', srCol(sm.more - sm.short)] });
+  srTable(pdf, cols, rows);
+  srFoot(pdf, 'Red: less on the shelf than the POS expected. Green: more. Blank: it agreed, or not counted that day. ₹ at the last price paid.');
+}
+function srPdfTotal(pdf, r) {
+  srPage(pdf);
+  if (r.cost) {
+    srBoxes(pdf, [{ label: `${r.store.kind === 'bar' ? 'Bar' : 'Kitchen'} sales (before discounts and GST)`, value: rs(r.cost.salesPaise) },
+      { label: 'Expected cost (recipes)', value: `${rs(r.cost.expectedCostPaise)} · ${pct(r.cost.expectedCostPaise, r.cost.salesPaise) || '–'}` },
+      { label: 'Breakage + missing at count', value: rs(r.cost.wastePaise + r.cost.missingPaise), color: r.cost.missingPaise > 0 ? SR_RED : '#111' },
+      { label: 'Actual cost · cost %', value: r.cost.actualCostPaise < 0 ? 'below zero' : `${rs(r.cost.actualCostPaise)} · ${pct(r.cost.actualCostPaise, r.cost.salesPaise) || '–'}` }]);
+  }
+  const q = (v, i) => (v ? srAmt(v, i) : '');
+  srTable(pdf, [{ t: 'Item', w: 360, align: 'left' }, { t: 'Opening', w: 150 }, { t: 'Received', w: 150 }, { t: 'In', w: 110 }, { t: 'Out', w: 110 }, { t: 'Sold', w: 150 },
+    { t: 'Breakage', w: 130 }, { t: 'Variance', w: 150 }, { t: 'Variance ₹', w: 130 }, { t: 'Closing', w: 160 }],
+  r.items.map((i) => ({ cells: [i.name, q(i.opening, i), q(i.received, i), q(i.transferIn, i), q(i.transferOut, i), q(i.sold, i), q(i.waste, i), srQty(i.variance, i), srRs(i.varianceValuePaise), q(i.closing, i)],
+    colors: ['#111', '#111', '#111', '#111', '#111', '#111', '#111', srCol(i.variance), srCol(i.variance), '#111'], bold: [false, false, false, false, false, false, false, true, false, true] })));
+  srFoot(pdf, 'Sold comes from bills by recipe. Variance is what counts found against the book: a minus means stock went missing. ₹ at the last price paid.');
+}
+function srPdfItem(pdf, i) {
+  const g = srPage(pdf);
+  srText(g, i.name, SR_M, pdf.y, { px: 38, w: 800 });
+  const price = i.costPerPackPaise ? `${rs(i.costPerPackPaise)} a ${i.packSize > 1 ? i.packName : unitsWord(i.unit, 1)}` : 'no price yet';
+  srText(g, `${i.category} · ${i.packSize > 1 ? `${i.packName} of ${i.packSize} ${unitsWord(i.unit, i.packSize)}` : unitsWord(i.unit, 2)} · ${price}`, SR_M, pdf.y + 40, { px: 20, color: '#555' });
+  pdf.y += 80;
+  const short = i.counts.filter((c) => c.diff < 0).length; const more = i.counts.filter((c) => c.diff > 0).length;
+  const sold = i.counts.reduce((t, c) => t + c.sold, 0);
+  srBoxes(pdf, [{ label: 'Difference over these days', value: i.total ? srQty(i.total, i) : 'none', color: srCol(i.total) },
+    { label: 'At the last price paid', value: i.costPerPackPaise ? (srRs(i.totalValuePaise) || '₹0') : 'no price', color: i.costPerPackPaise ? srCol(i.total) : '#777' },
+    { label: 'Counts', value: `${i.counts.length} · ${short} short, ${more} more` }, { label: 'Sold by the POS', value: srAmt(sold, i) }]);
+  srTable(pdf, [{ t: 'Count', w: 380, align: 'left' }, { t: 'Last count', w: 160 }, { t: 'Received', w: 140 }, { t: 'Sold (POS)', w: 150 }, { t: 'Breakage, out', w: 140 },
+    { t: 'Should be', w: 160 }, { t: 'Counted', w: 160 }, { t: 'Difference', w: 160 }, { t: '₹', w: 110 }],
+  i.counts.map((c) => ({ cells: [srCountLabel(c), c.last === null ? '—' : srAmt(c.last, i), c.received ? srAmt(c.received, i) : '', srAmt(c.sold, i), c.out ? srAmt(c.out, i) : '',
+    srAmt(c.shouldBe, i), srAmt(c.counted, i), c.diff ? srQty(c.diff, i) : 'agreed', i.costPerPackPaise ? srRs(c.valuePaise) : ''],
+  colors: ['#111', '#111', '#111', c.sold ? '#111' : '#777', '#111', '#111', '#111', srCol(c.diff), srCol(c.diff)], bold: [false, false, false, false, false, false, true, true, false] })), { rowH: 40, px: 20 });
+  const notes = [];
+  if (!sold && i.total < 0) notes.push('The POS sold none of this in these days, so all that was used shows as short. Check it is in a recipe or linked to a menu item.');
+  if (short && more) notes.push('Short at one count and more at another: check it was counted in every place (bar counter and store) and the open bottles.');
+  if (short && !more && !(!sold && i.total < 0)) notes.push(`Short at ${short} of ${plural(i.counts.length, 'count')}.`);
+  if (!i.costPerPackPaise) notes.push('No price yet: enter a bill for it so the difference shows in ₹.');
+  if (notes.length) {
+    const h = 30 + notes.length * 32; if (pdf.y + h + 30 > SR_H - SR_M - 30) srPage(pdf);
+    const g2 = pdf.g; pdf.y += 24; g2.fillStyle = '#fbefdd'; g2.fillRect(SR_M, pdf.y, SR_W - 2 * SR_M, h); g2.fillStyle = '#8a4b00'; g2.fillRect(SR_M, pdf.y, 6, h);
+    notes.forEach((t, k) => srText(g2, t, SR_M + 22, pdf.y + 40 + k * 32, { px: 20, color: '#4a2a00', max: SR_W - 2 * SR_M - 40 }));
+    pdf.y += h;
+  }
+  srFoot(pdf, 'Should be: the last count, plus what came in, less what the POS sold and what was broken or sent out. ₹ at the last price paid.');
+}
+function srFoot(pdf, note) {
+  srText(pdf.g, note, SR_M, Math.min(pdf.y + 40, SR_H - SR_M - 10), { px: 17, color: '#555', max: SR_W - 2 * SR_M });
+  pdf.pages.forEach((cv, k) => {
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, SR_H - SR_M + 8, SR_W, SR_M - 8);
+    srText(g, pdf.made, SR_M, SR_H - SR_M / 2, { px: 16, color: '#666' });
+    srText(g, `Page ${k + 1} of ${pdf.pages.length}`, SR_W - SR_M, SR_H - SR_M / 2, { px: 16, color: '#666', align: 'right' });
+  });
+}
+/** Pages (canvases) → a PDF file: each page a JPEG picture filling an A4 landscape page. */
+function srPdfBlob(pages) {
+  const enc = new TextEncoder(); const parts = []; const offs = []; let len = 0;
+  const push = (x) => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  const obj = (id, ...body) => { offs[id] = len; push(`${id} 0 obj\n`); body.forEach(push); push('\nendobj\n'); };
+  const PW = 842; const PH = 595;
+  push('%PDF-1.4\n');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Kids [${pages.map((_, k) => `${3 + k * 3} 0 R`).join(' ')}] /Count ${pages.length} >>`);
+  pages.forEach((cv, k) => {
+    const p = 3 + k * 3;
+    const bin = atob(cv.toDataURL('image/jpeg', 0.88).split(',')[1]); const jpg = new Uint8Array(bin.length);
+    for (let n = 0; n < bin.length; n++) jpg[n] = bin.charCodeAt(n);
+    obj(p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 ${p + 2} 0 R >> >> /Contents ${p + 1} 0 R >>`);
+    const cs = `q ${PW} 0 0 ${PH} 0 0 cm /Im0 Do Q`;
+    obj(p + 1, `<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`);
+    obj(p + 2, `<< /Type /XObject /Subtype /Image /Width ${cv.width} /Height ${cv.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`, jpg, '\nendstream');
+  });
+  const size = 3 + pages.length * 3; const xref = len;
+  push(`xref\n0 ${size}\n0000000000 65535 f \n${offs.slice(1).map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`);
+  push(`trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
 
 // ---------- exceptions
 
@@ -6855,12 +7133,14 @@ async function settingsScreen(tab = 'menu') {
     if (tab === 'categories') body = html`<section class="panel"><h2>Categories and GST</h2>
       <p class="quiet small">Each item takes its GST from its own setting if it has one, else from its category here, else from the billing name on the bill. A billing name not registered for GST charges none. Check rates with your CA.</p>${errorBox()}
       <p class="quiet small">KOT works the same way: each item follows its category unless the item says otherwise. "No KOT" items go on the order and the bill but never to a station (cigarettes, room charges).</p>
+      <p class="quiet small">Take stock from: the store an item's recipe comes out of when it is sent (or added, for No KOT items), whatever station its KOT prints at. Empty: the store of its station. An item can have its own. Only items with a recipe take stock.</p>
       <p class="quiet small">Serve in: the minutes from the KOT to the table, for every item of the category (an item can have its own). Empty: not on the Serve app. Servers mark food served on their phones; late items show on the tables screen and the Daily check.</p>
-      <div class="scroll"><table class="t cards"><thead><tr><th>Category</th><th class="num">Items</th><th>GST</th><th>KOT</th><th>Station</th><th>Serve in (min)</th></tr></thead><tbody>
+      <div class="scroll"><table class="t cards"><thead><tr><th>Category</th><th class="num">Items</th><th>GST</th><th>KOT</th><th>Station</th><th>Take stock from</th><th>Serve in (min)</th></tr></thead><tbody>
         ${cache.menuCats.map((c) => html`<tr><td data-label="Category"><strong>${c.name}</strong></td><td data-label="Items" class="num">${cache.menu.filter((m) => m.active && m.category.toLowerCase() === c.name.toLowerCase()).length}</td>
           <td data-label="GST"><select class="in" data-act-change="catTax" data-id="${c.id}" aria-label="GST for ${c.name}">${taxChoices(false).map(([v, t]) => html`<option value="${v}" ${taxValue(c) === v ? 'selected' : ''}>${t}</option>`)}</select></td>
           <td data-label="KOT"><select class="in" data-act-change="catKot" data-id="${c.id}" aria-label="KOT for ${c.name}"><option value="yes">Print KOT</option><option value="no" ${c.kot === 0 ? 'selected' : ''}>No KOT</option></select></td>
           <td data-label="Station">${c.kot === 0 ? html`<span class="quiet small">Not sent anywhere</span>` : html`<select class="in" data-act-change="catStation" data-id="${c.id}" aria-label="Station for ${c.name}">${activeStations().map((x) => html`<option value="${x.id}" ${c.stationId === x.id ? 'selected' : ''}>${x.name}</option>`)}</select>`}</td>
+          <td data-label="Take stock from">${stockFromSelect(c)}</td>
           <td data-label="Serve in (min)">${c.kot === 0 ? html`<span class="quiet small">No KOT</span>` : html`<input class="in" style="width:90px" inputmode="numeric" maxlength="3" data-act-change="catServe" data-id="${c.id}" value="${c.serveMins ?? ''}" placeholder="Not on Serve app" aria-label="Serve in minutes for ${c.name}">`}</td></tr>`)}</tbody></table></div></section>`;
     if (tab === 'addons') body = addonsTab();
     if (tab === 'stations') body = stationsTab();
@@ -7438,7 +7718,7 @@ const gdOf = (g) => {
     legacy: g.kind === 'one' && g.options.some((o) => o.addPaise), options: g.options.map((o) => ({ name: o.name, price: o.addPaise ? rupeesShort(o.addPaise) : '' })) };
 };
 const newGd = (kind = 'one') => ({ id: null, kind, name: '', price: '', several: false, legacy: false, options: [{ name: '', price: '' }, { name: '', price: '' }] });
-async function reloadMenu() { const d = await api('GET', `${B()}/menu`); cache.menu = d.items; cache.menuCats = d.categories ?? []; cache.addonGroups = d.addonGroups ?? []; cache.stations = d.stations ?? []; }
+async function reloadMenu() { const d = await api('GET', `${B()}/menu`); cache.menu = d.items; cache.menuCats = d.categories ?? []; cache.addonGroups = d.addonGroups ?? []; cache.stations = d.stations ?? []; cache.stockStores = d.stockStores ?? []; }
 
 function itemAddons() {
   const on = ui.iGroups ?? [];
@@ -7592,8 +7872,24 @@ function itemKotFields() {
       <option value="yes" ${kot === 'yes' ? 'selected' : ''}>Print KOT</option><option value="no" ${kot === 'no' ? 'selected' : ''}>No KOT (bill only)</option></select></label>
     ${sends ? html`<label class="f">Station<select class="in" data-model="iStationId"><option value="">From its category${c?.stationId ? ` (${stationName(c.stationId)})` : ''}</option>
       ${activeStations().map((x) => html`<option value="${x.id}" ${ui.iStationId === x.id ? 'selected' : ''}>${x.name}</option>`)}</select></label>`
-      : html`<div class="f small quiet" style="align-self:end;padding-bottom:12px">No KOT: on the order and bill, never sent to a station.</div>`}`;
+      : html`<div class="f small quiet" style="align-self:end;padding-bottom:12px">No KOT: on the order and bill, never sent to a station.</div>`}
+    ${(cache.stockStores ?? []).length ? html`<label class="f">Take stock from<select class="in" data-model="iStockFrom"><option value="">From its category (${c?.stockStoreId ? stockStoreName(c.stockStoreId) : 'its station\'s store'})</option>
+      ${cache.stockStores.map((x) => html`<option value="${x.id}" ${ui.iStockFrom === x.id ? 'selected' : ''}>${x.name}</option>`)}</select><span class="small quiet" style="font-weight:400">Only matters if the item has a recipe.</span></label>` : ''}`;
 }
+/** Take stock from (3 Dec 2026): a category's store, apart from its station. */
+const stockStoreName = (id) => (cache.stockStores ?? []).find((x) => x.id === id)?.name ?? '';
+/** The store of a station, as the POS picks it when nothing is chosen: the store of the same kind, else the main store. */
+const stationStoreName = (stationId) => { const st = (cache.stations ?? []).find((x) => x.id === stationId); const kind = st?.isBar ? 'bar' : 'kitchen';
+  const ss = cache.stockStores ?? []; return (ss.find((x) => x.kind === kind) ?? ss.find((x) => x.kind === 'main'))?.name ?? 'none'; };
+function stockFromSelect(c) {
+  const ss = cache.stockStores ?? [];
+  if (!ss.length) return html`<span class="quiet small">No stock stores</span>`;
+  const def = c.kot === 0 ? 'Choose a store' : `Same as station (${stationStoreName(c.stationId)})`;
+  return html`<select class="in" data-act-change="catStockFrom" data-id="${c.id}" aria-label="Take stock from for ${c.name}"><option value="">${def}</option>
+    ${ss.map((x) => html`<option value="${x.id}" ${c.stockStoreId === x.id ? 'selected' : ''}>${x.name}</option>`)}</select>`;
+}
+actions.catStockFrom = async (d, el) => { await api('PUT', `${B()}/menu-categories/${d.id}`, { stockStoreId: el.value }); await reloadMenu();
+  flash = { kind: 'ok', text: el.value ? `${catName(d.id)} now takes stock from ${stockStoreName(el.value)}.` : `${catName(d.id)} takes stock from its station's store.` }; rerender(); };
 actions.catKot = async (d, el) => { await api('PUT', `${B()}/menu-categories/${d.id}`, { kot: el.value === 'yes' }); await reloadMenu(); flash = { kind: 'ok', text: 'Saved.' }; rerender(); };
 actions.catStation = async (d, el) => { await api('PUT', `${B()}/menu-categories/${d.id}`, { stationId: el.value }); await reloadMenu(); flash = { kind: 'ok', text: `KOTs for ${catName(d.id)} now go to ${stationName(el.value)}.` }; rerender(); };
 const catName = (id) => (cache.menuCats ?? []).find((c) => c.id === id)?.name ?? '';
@@ -7714,7 +8010,7 @@ const taxName = (x) => taxChoices(true).find(([v]) => v === taxValue(x))?.[1] ??
 const catOf = (m) => (cache.menuCats ?? []).find((c) => c.name.toLowerCase() === m.category.toLowerCase());
 /** The API form of a tax choice. */
 const taxBody = (v) => (v?.startsWith('rate:') ? { taxMode: 'rate', gstRate: Number(v.slice(5)) } : { taxMode: v ?? 'category' });
-const itemBody = (m) => ({ name: m.name, category: m.category, price: rupees(m.pricePaise), sac: m.sac, stationId: m.stationId ?? '', kot: m.kot == null ? 'category' : m.kot ? 'yes' : 'no', ...taxBody(taxValue(m)),
+const itemBody = (m) => ({ name: m.name, category: m.category, price: rupees(m.pricePaise), sac: m.sac, stationId: m.stationId ?? '', stockStoreId: m.stockStoreId ?? '', kot: m.kot == null ? 'category' : m.kot ? 'yes' : 'no', ...taxBody(taxValue(m)),
   openPrice: !!m.openPrice, minPrice: m.minPricePaise != null ? rupees(m.minPricePaise) : '', active: !!m.active,
   addonGroups: (m.addonGroups ?? []).map((id) => ({ id, prices: m.addonPrices?.[id] ? Object.fromEntries(Object.entries(m.addonPrices[id]).map(([k, v]) => [k, rupees(v)])) : null })) });
 actions.itemToggle = async (d) => { const m = cache.menu.find((x) => x.id === d.id); await menuBulk([m.id], m.active ? 'off' : 'on'); };
@@ -7824,7 +8120,7 @@ actions.catFlag = async (d, el) => {
 };
 actions.addItem = async () => {
   const open = ui.iOpen === 'yes';
-  const body = { name: ui.iName, category: ui.iCat, price: open ? '' : ui.iPrice ?? '', stationId: ui.iStationId ?? '', kot: ui.iKot ?? 'category', ...taxBody(ui.iTax ?? 'category'),
+  const body = { name: ui.iName, category: ui.iCat, price: open ? '' : ui.iPrice ?? '', stationId: ui.iStationId ?? '', stockStoreId: ui.iStockFrom ?? '', kot: ui.iKot ?? 'category', ...taxBody(ui.iTax ?? 'category'),
     serviceCharge: ui.iSc ?? 'category', priceIncl: ui.iIncl ?? 'category', serveMins: String(ui.iServe ?? '').trim(),
     openPrice: open, minPrice: open ? ui.iMin ?? '' : '', addonGroups: (ui.iGroups ?? []).map((id) => ({ id, prices: itemPricesOut(id) })) };
   const fromChoice = !open && choicePrice();
@@ -7848,8 +8144,8 @@ function menuFilter() {
   return cache.menu.filter((m) => (!ui.mCat || m.category === ui.mCat) && words.every((w) => m.name.toLowerCase().includes(w) || m.category.toLowerCase().includes(w)));
 }
 const toItemForm = () => setTimeout(() => root.querySelector('form.grid3')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 0);
-actions.mNew = () => { Object.assign(ui, { editItem: null, iServe: '', iName: '', iCat: ui.mCat ?? '', iPrice: '', iStationId: '', iKot: 'category', iTax: 'category', iSc: 'category', iIncl: 'category', iOpen: 'no', iMin: '', iGroups: [], iPrices: {} }); rerender(); toItemForm(); root.querySelector('[data-model="iName"]')?.focus({ preventScroll: true }); };
-actions.itemEdit = (d) => { const m = cache.menu.find((x) => x.id === d.id); Object.assign(ui, { editItem: m.id, iServe: m.serveMins == null ? '' : String(m.serveMins), iName: m.name, iCat: m.category, iPrice: rupees(m.pricePaise), iStationId: m.stationId ?? '', iKot: m.kot == null ? 'category' : m.kot ? 'yes' : 'no', iTax: taxValue(m),
+actions.mNew = () => { Object.assign(ui, { editItem: null, iServe: '', iName: '', iCat: ui.mCat ?? '', iPrice: '', iStationId: '', iStockFrom: '', iKot: 'category', iTax: 'category', iSc: 'category', iIncl: 'category', iOpen: 'no', iMin: '', iGroups: [], iPrices: {} }); rerender(); toItemForm(); root.querySelector('[data-model="iName"]')?.focus({ preventScroll: true }); };
+actions.itemEdit = (d) => { const m = cache.menu.find((x) => x.id === d.id); Object.assign(ui, { editItem: m.id, iServe: m.serveMins == null ? '' : String(m.serveMins), iName: m.name, iCat: m.category, iPrice: rupees(m.pricePaise), iStationId: m.stationId ?? '', iStockFrom: m.stockStoreId ?? '', iKot: m.kot == null ? 'category' : m.kot ? 'yes' : 'no', iTax: taxValue(m),
   iSc: m.serviceCharge == null ? 'category' : m.serviceCharge ? 'yes' : 'no', iIncl: m.priceIncl == null ? 'category' : m.priceIncl ? 'yes' : 'no',
   iOpen: m.openPrice ? 'yes' : 'no', iMin: m.minPricePaise != null ? rupees(m.minPricePaise) : '', iGroups: [...(m.addonGroups ?? [])],
   iPrices: Object.fromEntries(Object.entries(m.addonPrices ?? {}).map(([g, ps]) => [g, Object.fromEntries(Object.entries(ps).map(([k, v]) => [k, rupeesShort(v)]))])) }); rerender(); };

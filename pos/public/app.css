@@ -1620,3 +1620,10 @@ button.pf-row { cursor: pointer; }
 .sv .pu-sheet { position: fixed; left: 0; right: 0; bottom: 0; border-radius: 18px 18px 0 0; z-index: 20; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
 .pu-sheet h3 { margin: 0; font-size: 18px; text-wrap: balance; }
 .pu-facts { border: 1px solid var(--warn-line); background: var(--warn-tint); border-radius: 10px; padding: 8px 10px; display: grid; gap: 2px; font-size: 13px; }
+
+/* Stock › Report: the Share PDF menu (3 Dec 2026) */
+.sr-share { position: relative; }
+.sr-share > summary { list-style: none; cursor: pointer; }
+.sr-share > summary::-webkit-details-marker { display: none; }
+.sr-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: min(300px, 86vw); display: grid; gap: 4px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px var(--shadow); }
+.sr-menu .small { margin: 0 0 8px; }
