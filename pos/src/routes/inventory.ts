@@ -166,8 +166,8 @@ inventoryRoutes.get(`${B}/stock/purchases`, requireAction('stock.edit'), async (
     SELECT m.id, m.at, m.shift_day, m.vendor, m.ref, m.bill_id, s.name AS store, i.name AS item, i.unit, i.pack_name, i.pack_size, m.qty, m.cost_per_pack_paise AS cost,
       (SELECT p.cost_per_pack_paise FROM stock_moves p WHERE p.item_id = m.item_id AND p.kind = 'purchase' AND p.cost_per_pack_paise IS NOT NULL
          AND (p.at < m.at OR (p.at = m.at AND p.rowid < m.rowid)) ORDER BY p.at DESC, p.rowid DESC LIMIT 1) AS prev,
-      st.name AS by_name, (SELECT pb.photo_key IS NOT NULL FROM purchase_bills pb WHERE pb.id = m.bill_id) AS photo
-    FROM stock_moves m JOIN stock_items i ON i.id = m.item_id JOIN stock_stores s ON s.id = m.store_id LEFT JOIN staff st ON st.id = m.by_staff
+      coalesce(st.name, sv.name || ' (phone)') AS by_name, (SELECT pb.photo_key IS NOT NULL FROM purchase_bills pb WHERE pb.id = m.bill_id) AS photo
+    FROM stock_moves m JOIN stock_items i ON i.id = m.item_id JOIN stock_stores s ON s.id = m.store_id LEFT JOIN staff st ON st.id = m.by_staff LEFT JOIN servers sv ON sv.id = m.by_server
     WHERE m.business_id = ? AND m.kind = 'purchase' AND m.shift_day BETWEEN ? AND ? ORDER BY m.at DESC, i.name`, bid, from, to);
   const receipts = new Map<string, { key: string; at: number; day: string; vendor: string; invoice: string | null; billId: string | null; photo: boolean; store: string; by: string | null;
     opening: boolean; lines: unknown[]; amountPaise: number; priceRises: number }>();
@@ -194,8 +194,8 @@ inventoryRoutes.get(`${B}/stock/purchases`, requireAction('stock.edit'), async (
 // Supplier bills photographed (and read) but not received yet: to finish later, or discard.
 inventoryRoutes.get(`${B}/stock/bills`, requireAction('stock.edit'), async (c) => {
   const rows = await all<{ id: string; created_at: number; vendor: string | null; invoice_no: string | null; read_json: string | null; read_error: string | null; by_name: string | null; photo: number }>(c.env.DB,
-    `SELECT pb.id, pb.created_at, pb.vendor, pb.invoice_no, pb.read_json, pb.read_error, st.name AS by_name, pb.photo_key IS NOT NULL AS photo FROM purchase_bills pb
-     LEFT JOIN staff st ON st.id = pb.by_staff WHERE pb.business_id = ? AND pb.status = 'draft' ORDER BY pb.created_at DESC LIMIT 50`, c.get('businessId'));
+    `SELECT pb.id, pb.created_at, pb.vendor, pb.invoice_no, pb.read_json, pb.read_error, coalesce(st.name, sv.name || ' (phone)') AS by_name, pb.photo_key IS NOT NULL AS photo FROM purchase_bills pb
+     LEFT JOIN staff st ON st.id = pb.by_staff LEFT JOIN servers sv ON sv.id = pb.by_server WHERE pb.business_id = ? AND pb.status = 'draft' ORDER BY pb.created_at DESC LIMIT 50`, c.get('businessId'));
   return c.json({ bills: rows.map((r) => ({ id: r.id, createdAt: r.created_at, vendor: r.vendor, invoiceNo: r.invoice_no, read: r.read_json ? JSON.parse(r.read_json) : null,
     error: r.read_error, by: r.by_name, photo: !!r.photo })) });
 });

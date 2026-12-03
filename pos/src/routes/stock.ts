@@ -355,9 +355,15 @@ stockRoutes.post(`${B}/stock/recipes/apply`, requireAction('stock.edit'), async 
 // Goods received into a store, with the vendor's invoice: quantities in packs, price per pack (it becomes the item's last price).
 stockRoutes.post(`${B}/stock/purchases`, requireAction('stock.edit'), async (c) => {
   const bid = c.get('businessId');
-  const db = c.env.DB;
   const data = await body(c);
-  const s = await store(db, bid, data.storeId);
+  const s = await store(c.env.DB, bid, data.storeId);
+  await receivePurchase(c.env.DB, bid, s.id, data, clock(bizOf(c)), { staffId: c.get('staff').id, serverId: null });
+  return c.json({ ok: true }, 201);
+});
+
+/** Goods received into a store against a supplier bill: the PC's Receive and the Staff app's bar Purchase (3 Dec 2026). */
+export async function receivePurchase(db: DB, bid: string, storeId: string, data: Record<string, unknown>, now: { t: number; shiftDay: string },
+  by: { staffId: string | null; serverId: string | null }) {
   // Opening stock (22 Nov 2026): what is on the shelf when stock-keeping starts, at its price; not a purchase, so it is
   // left out of spend and of count variances.
   const opening = data.opening === true;
@@ -366,7 +372,7 @@ stockRoutes.post(`${B}/stock/purchases`, requireAction('stock.edit'), async (c) 
   if (!opening && vendor.toLowerCase() === 'opening stock') fail(400, 'Use the Opening stock tick for opening stock.');
   const invoice = opening ? null : text(data, 'invoiceNo', 'Invoice number', { optional: true, max: 40 });
   if (!Array.isArray(data.lines) || !data.lines.length || data.lines.length > 50) fail(400, 'Add what was received.');
-  const { t, shiftDay } = clock(bizOf(c));
+  const { t, shiftDay } = now;
   const statements = [];
   // A bill photo read earlier: the goods are received against it, once.
   let billId: string | null = null;
@@ -386,13 +392,13 @@ stockRoutes.post(`${B}/stock/purchases`, requireAction('stock.edit'), async (c) 
     const qty = packs * i.pack_size + loose;
     if (qty <= 0) fail(400, `Type how many of ${i.name} came.`);
     const cost = optionalPaise(r, 'costPerPack', `Price per pack of ${i.name}`);
-    statements.push(stmt(db, `INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, cost_per_pack_paise, ref, vendor, by_staff, shift_day, at, bill_id)
-      VALUES (?, ?, ?, ?, 'purchase', ?, ?, ?, ?, ?, ?, ?, ?)`, newId(), bid, i.id, s.id, qty, cost, invoice, vendor, c.get('staff').id, shiftDay, t, billId));
+    statements.push(stmt(db, `INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, cost_per_pack_paise, ref, vendor, by_staff, by_server, shift_day, at, bill_id)
+      VALUES (?, ?, ?, ?, 'purchase', ?, ?, ?, ?, ?, ?, ?, ?, ?)`, newId(), bid, i.id, storeId, qty, cost, invoice, vendor, by.staffId, by.serverId, shiftDay, t, billId));
     if (cost !== null) statements.push(stmt(db, 'UPDATE stock_items SET cost_per_pack_paise = ? WHERE id = ?', cost, i.id));
   }
   await db.batch(statements);
-  return c.json({ ok: true }, 201);
-});
+  return { billId, vendor, invoice, lines: data.lines.length };
+}
 
 // ---------- supplier bill photos, read by Claude
 
@@ -433,21 +439,25 @@ ${items.map((i) => `${i.id} | ${i.name} | ${i.unit} | ${i.pack_name} of ${i.pack
 // A photo of a supplier's bill (JPEG or PNG, sent as the request body): kept, then read by Claude into a draft to check.
 // When Claude is not set up or cannot read it, the photo is still kept and the person types the lines in.
 stockRoutes.post(`${B}/stock/bills`, requireAction('stock.edit'), async (c) => {
-  const bid = c.get('businessId');
-  const db = c.env.DB;
-  if (!c.env.BILLS) fail(503, 'Bill photos are not set up on the server yet (no BILLS storage). Type the bill in below.');
   const type = (c.req.header('Content-Type') ?? '').split(';')[0].trim();
-  if (type !== 'image/jpeg' && type !== 'image/png') fail(400, 'Send the bill as a JPEG or PNG photo.');
   const bytes = new Uint8Array(await c.req.arrayBuffer());
+  return c.json(await readBillPhoto(c.env, c.get('businessId'), type, bytes, { staffId: c.get('staff').id, serverId: null }), 201);
+});
+
+/** A supplier bill photo kept and read into a draft (the PC's Receive and the Staff app's bar Purchase, 3 Dec 2026). */
+export async function readBillPhoto(env: AppEnv['Bindings'], bid: string, type: string, bytes: Uint8Array, by: { staffId: string | null; serverId: string | null }) {
+  const db = env.DB;
+  if (!env.BILLS) fail(503, 'Bill photos are not set up on the server yet (no BILLS storage). Type the bill in below.');
+  if (type !== 'image/jpeg' && type !== 'image/png') fail(400, 'Send the bill as a JPEG or PNG photo.');
   if (!bytes.length) fail(400, 'The photo is empty.');
   if (bytes.length > MAX_PHOTO) fail(400, 'The photo is larger than 5 MB. Take it again at a lower resolution.');
   const id = newId();
   const t = Date.now();
   const key = `pos/${bid}/bills/${id}.${type === 'image/png' ? 'png' : 'jpg'}`;
-  await c.env.BILLS.put(key, bytes, { httpMetadata: { contentType: type } });
+  await env.BILLS!.put(key, bytes, { httpMetadata: { contentType: type } });
 
   // Cost guard: at most N readings per business per day (default 30).
-  const limit = Number(c.env.BILL_READS_PER_DAY) || 30;
+  const limit = Number(env.BILL_READS_PER_DAY) || 30;
   const today = await one<{ n: number }>(db, 'SELECT count(*) AS n FROM purchase_bills WHERE business_id = ? AND read_model IS NOT NULL AND created_at > ?', bid, t - 86_400_000);
   let read: z.infer<typeof BillReading> | null = null;
   let model: string | null = null;
@@ -457,7 +467,7 @@ stockRoutes.post(`${B}/stock/bills`, requireAction('stock.edit'), async (c) => {
     const items = await all<{ id: string; name: string; unit: string; pack_name: string; pack_size: number }>(db,
       'SELECT id, name, unit, pack_name, pack_size FROM stock_items WHERE business_id = ? AND active = 1 ORDER BY name', bid);
     try {
-      const r = await readWithClaude(c.env, { bytes, mediaType: type }, billInstructions(items), BillReading);
+      const r = await readWithClaude(env, { bytes, mediaType: type }, billInstructions(items), BillReading);
       read = r.data;
       model = r.model;
       // Keep only matches to this business's own items.
@@ -468,10 +478,10 @@ stockRoutes.post(`${B}/stock/bills`, requireAction('stock.edit'), async (c) => {
       error = e.message;
     }
   }
-  await stmt(db, `INSERT INTO purchase_bills (id, business_id, photo_key, read_json, read_model, read_error, vendor, invoice_no, by_staff, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, bid, key, read ? JSON.stringify(read) : null, model, error, read?.vendor ?? null, read?.invoiceNo ?? null, c.get('staff').id, t).run();
-  return c.json({ billId: id, read, error }, 201);
-});
+  await stmt(db, `INSERT INTO purchase_bills (id, business_id, photo_key, read_json, read_model, read_error, vendor, invoice_no, by_staff, by_server, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, bid, key, read ? JSON.stringify(read) : null, model, error, read?.vendor ?? null, read?.invoiceNo ?? null, by.staffId, by.serverId, t).run();
+  return { billId: id, read, error };
+}
 
 // The photo itself, for checking against what was read (only to people who handle stock).
 stockRoutes.get(`${B}/stock/bills/:id/photo`, requireAction('stock.edit'), async (c) => {
