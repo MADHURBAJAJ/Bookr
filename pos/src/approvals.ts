@@ -23,7 +23,8 @@ export const APPROVALS = [
   { key: 'rent_off', group: 'Rooms', label: 'Take rent off a room bill', cap: true },
   { key: 'no_rent_checkout', group: 'Rooms', label: 'Check out with no room rent on the bill', cap: false },
   { key: 'room_cn', group: 'Rooms', label: 'A room credit note', cap: true },
-  { key: 'new_credit', group: 'Credit and drawer', label: 'Open a new credit account', cap: false },
+  // Give credit (owner, 3 Dec 2026): put a bill on a credit account, or open a new one. Owners and managers always may.
+  { key: 'new_credit', group: 'Credit and drawer', label: 'Give credit (put a bill on credit, open a new credit account)', cap: true },
   { key: 'drawer_takeover', group: 'Credit and drawer', label: 'Take over the drawer from someone who left', cap: false },
   // A manager's own screens and actions (owner, 1 Dec 2026): ticked for every manager unless the owner unticks them.
   { key: 'reports_view', group: 'Manager screens', label: 'See reports and the Daily check', cap: false, managerOnly: true },

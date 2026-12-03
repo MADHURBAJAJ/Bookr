@@ -48,6 +48,8 @@ roomDeskRoutes.post(`${B}/stays/:id/transfer`, requireAction('stays.edit'), asyn
     if (!other || other.account_id === s.account_id) fail(400, 'Choose another room that is checked in.');
     target = { id: other.account_id, name: `Room ${other.room} · ${other.guest_name}` };
   } else if (data.to === 'credit') {
+    // Give credit (owner, 3 Dec 2026): a cashier needs the tick (within its amount) or a manager's PIN; managers always may.
+    if (!isManager(c)) { const ap = await approval(c, data, `Putting ${rupeesText(amount)} on credit`, { key: 'new_credit', paise: amount }); approvedBy = ` · Approved by ${ap.name}`; }
     if (data.newCredit && typeof data.newCredit === 'object') {
       const nc = data.newCredit as Record<string, unknown>;
       const phone = phoneKey(nc.phone);
@@ -56,8 +58,6 @@ roomDeskRoutes.post(`${B}/stays/:id/transfer`, requireAction('stays.edit'), asyn
       const same = await one<{ id: string; name: string }>(db, "SELECT id, name FROM debtor_accounts WHERE business_id = ? AND kind = 'credit' AND phone = ?", bid, phone);
       if (same) target = same;
       else {
-        const ap = await approval(c, data, 'A new credit account', { key: 'new_credit' });
-        if (!isManager(c)) approvedBy = ` · Approved by ${ap.name}`;
         const id = newId();
         pre.push(stmt(db, "INSERT INTO debtor_accounts (id, business_id, kind, name, phone, created_by, created_at) VALUES (?, ?, 'credit', ?, ?, ?, ?)", id, bid, name, phone, staff.id, t));
         target = { id, name };

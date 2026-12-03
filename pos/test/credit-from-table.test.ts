@@ -30,7 +30,9 @@ describe('credit from the table', () => {
     const b2 = await billFor('T2', { guestPhone: '9800012121' });
     cm = await ok(counter.get(`${B}/bills/${b2.id}/credit-match`));
     expect(cm.matches).toMatchObject([{ name: 'Sample Guest', balancePaise: b1.totalPaise }]);
-    await ok(counter.post(`${B}/settlements`, { billIds: [b2.id], payments: [{ mode: 'credit', amount: amt(b2), newCredit: { name: 'S. Guest', phone: '', useGuestPhone: true } }] }));
+    // Give credit (3 Dec 2026): a cashier not ticked needs a manager's PIN even for an account that exists.
+    expect((await counter.post(`${B}/settlements`, { billIds: [b2.id], payments: [{ mode: 'credit', amount: amt(b2), newCredit: { name: 'S. Guest', phone: '', useGuestPhone: true } }] })).json.code).toBe('approval');
+    await ok(counter.post(`${B}/settlements`, { billIds: [b2.id], ...mgr, payments: [{ mode: 'credit', amount: amt(b2), newCredit: { name: 'S. Guest', phone: '', useGuestPhone: true } }] }));
     expect(await q("SELECT count(*) AS n FROM debtor_accounts WHERE business_id = ? AND kind = 'credit'", s.businessId)).toEqual([{ n: 1 }]);
 
     // Name only on the table: the phone is typed, and kept on the bill and its order.

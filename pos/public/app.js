@@ -6788,11 +6788,11 @@ actions.tablesSave = async () => {
 actions.tablesClear = async () => { if (!confirm('Clear all rooms and tables? The counter then shows the tables used lately.')) return; await api('PUT', B() + '/tables', { sections: [] }); flash = { kind: 'ok', text: 'Cleared.' }; route(); };
 async function settingsScreen(tab = 'menu') {
   const tabs = [['menu', 'Menu', 'menu.edit'], ['categories', 'Categories', 'menu.edit'], ['addons', 'Add-ons', 'menu.edit'], ['stations', 'Stations', 'menu.edit'], ['tables', 'Rooms and tables', 'menu.edit'], ['reasons', 'Reasons', 'menu.edit'], ['entities', 'Billing names', 'entities.edit'], ['accounts', 'UPI accounts', 'entities.edit'],
-    ['bookings', 'Rooms and bookings', 'menu.edit'], ['whatsapp', 'WhatsApp', 'whatsapp.edit'], ['staff', 'Staff and PINs', 'staff.manage'], ['device', 'This device', 'staff.manage']].filter((t) => can(t[2]));
+    ['bookings', 'Rooms and bookings', 'menu.edit'], ['whatsapp', 'WhatsApp', 'whatsapp.edit'], ['staff', 'Staff and PINs', 'staff.manage'], ['cash', 'Cash and day close', 'drawer.float'], ['device', 'This device', 'staff.manage']].filter((t) => can(t[2]));
   if (!tabs.some((t) => t[0] === tab)) tab = tabs[0][0];
   for (const k of KEEP) delete cache[k];
   await load('menu', 'reasons', 'entities', 'payAccounts');
-  if (tab === 'staff') { const st0 = await api('GET', B() + '/staff'); ui.staff = st0.staff; ui.apList = st0.approvals ?? []; ui.apNight = st0.nightFromHour ?? 22; ui.servers = (await api('GET', B() + '/servers')).servers; if (!me.support) ui.supportInfo = await api('GET', B() + '/support'); }
+  if (tab === 'staff') { await load('credit').catch(() => null); const st0 = await api('GET', B() + '/staff'); ui.staff = st0.staff; ui.apList = st0.approvals ?? []; ui.apNight = st0.nightFromHour ?? 22; ui.servers = (await api('GET', B() + '/servers')).servers; if (!me.support) ui.supportInfo = await api('GET', B() + '/support'); }
   if (tab === 'device') ui.devices = (await api('GET', B() + '/devices')).devices;
   if (tab === 'whatsapp') { ui.wa = await api('GET', B() + '/whatsapp'); ui.waAdding = null; }
   // Rooms and bookings (25 Nov 2026): mail approval, reception's Djubo users and room rates, moved here from Rooms.
@@ -6886,35 +6886,14 @@ async function settingsScreen(tab = 'menu') {
         <label class="f">Bookr account id (optional)<input class="in" data-model="aBookr" value="${ui.aBookr ?? ''}"></label>
         ${ui.editAcct ? html`<label class="f">Status<select class="in" data-model="aActive"><option value="yes">In use</option><option value="no" ${ui.aActive === 'no' ? 'selected' : ''}>Not used</option></select></label>` : ''}
         <div class="row"><button class="btn pri" type="submit" data-act="addAccount" data-submit>${ui.editAcct ? 'Save account' : 'Add account'}</button>${ui.editAcct ? html`<button class="btn" type="button" data-act="editCancel">Cancel</button>` : ''}</div></form></section>`;
-    if (tab === 'staff') body = html`<section class="panel" style="margin-bottom:16px"><h2>What a cashier may do alone</h2>
-      <form class="row" style="align-items:end"><label class="f">Discount a cashier may give alone (%)<input class="in" inputmode="numeric" data-model="discLimit" value="${ui.discLimit ?? (me.business.disc_limit_bp ?? 1000) / 100}" style="width:120px"></label>
-        <button class="btn" type="submit" data-act="discLimitSave" data-submit>Save</button></form>
-      <p class="small quiet">Above this, a manager's or owner's PIN is needed. A PIN is always needed to make an item free, give a complimentary bill, open a credit account, give money back, or change how a bill was paid.</p></section>
-      <section class="panel" style="margin-bottom:16px"><h2>Count the drawer at Day close</h2>
+    if (tab === 'staff') body = staffPage();
+    if (tab === 'cash') body = html`<div class="stack" style="max-width:900px">${errorBox()}<section class="panel" style="margin-bottom:16px"><h2>Count the drawer at Day close</h2>
       <div class="row"><button type="button" class="chip" aria-pressed="${(me.business.drawer_count ?? 1) === 1}" data-act="drawerCountSet" data-on="1">On: count the cash at closing</button>
         <button type="button" class="chip" aria-pressed="${(me.business.drawer_count ?? 1) === 0}" data-act="drawerCountSet" data-on="0">Off: takings and pending only</button></div>
-      <p class="small quiet">Off: Day close shows the takings and what is pending, and closes the day without counting the drawer (no paid-out form). Turn it on again any time.</p></section>
-      <section class="panel" style="margin-bottom:16px"><h2>Cash drawer float</h2>
+      <p class="small quiet">Off: Day close shows the takings and what is pending, and closes the day without counting the drawer (no paid-out form). Turn it on again any time.</p></section><section class="panel" style="margin-bottom:16px"><h2>Cash drawer float</h2>
       <form class="row" style="align-items:end"><label class="f">Float kept in the drawer (₹)<input class="in" inputmode="decimal" data-model="floatAmt" value="${ui.floatAmt ?? (me.business.float_paise ?? 0) / 100}" style="width:140px"></label>
         <button class="btn" type="submit" data-act="floatSave" data-submit>Save</button></form>
-      <p class="small quiet">The day close keeps this much in the drawer for change; the rest goes to the safe. The first cash of a new drawer starts from it. 0 means the float is typed at each day close.</p></section>
-      <section class="panel"><h2>Staff and PINs</h2>${errorBox()}
-      <div class="scroll"><table class="t"><thead><tr><th>Name</th><th>Role</th><th>Sign-in</th><th>Approve counts</th><th>May approve</th></tr></thead><tbody>
-        ${ui.staff.filter((s) => !s.support).map((s) => html`<tr><td>${s.name}${s.active ? '' : ' (inactive)'}</td><td>${s.role}</td><td>${s.email ?? ''}${s.hasPin ? ' · PIN set' : ''}</td>
-          <td><label class="tickline"><input type="checkbox" data-act-change="staffCountApprove" data-id="${s.id}" ${s.countApprove ? 'checked' : ''} ${s.role === 'owner' ? 'disabled' : ''} aria-label="${s.name} may approve counts"> ${s.role === 'owner' ? 'always' : ''}</label></td>
-          <td>${s.role === 'owner' ? html`<span class="small quiet">everything</span>` : html`${apSummary(s)} <button class="btn sm" type="button" data-act="apEdit" data-id="${s.id}">${ui.apFor === s.id ? 'Editing' : 'Set'}</button>`}</td>
-          <td class="act">${iconBtn('staffEdit', s.id, 'edit', `Edit ${s.name}`)}</td></tr>`)}</tbody></table></div>
-      <p class="small quiet">Approve counts: may approve a stock count (Stock › Count) or send rows back to be counted again. The Owner always may; a new manager starts ticked.
-        May approve: steps that need a manager's PIN which this cashier or captain may approve with their own PIN. Each one shows on the Daily check.</p>
-      ${ui.apFor ? apEditor() : ''}
-      ${ui.supportInfo ? supportPanel() : ''}
-      <form class="grid3"><h2 style="grid-column:1/-1">${ui.editStaff ? 'Edit person (leave PIN and password empty to keep them)' : 'Add person'}</h2><label class="f">Name<input class="in" data-model="sName" value="${ui.sName ?? ''}" ${ui.editStaff ? 'autofocus' : ''}></label>
-        <label class="f">Role<select class="in" data-model="sRole">${['cashier', 'captain', 'manager', 'owner'].map((r) => html`<option value="${r}" ${ui.sRole === r ? 'selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`)}</select></label>
-        <label class="f">PIN (4–6 digits)<input class="in" inputmode="numeric" data-model="sPin" maxlength="6" autocomplete="off"></label>
-        ${['manager', 'owner'].includes(ui.sRole) ? html`<label class="f">Email<input class="in" type="email" data-model="sEmail" value="${ui.sEmail ?? ''}"></label><label class="f">Password (12+ characters)<input class="in" type="password" data-model="sPassword" autocomplete="new-password"></label>` : ''}
-        ${ui.editStaff ? html`<label class="f">Status<select class="in" data-model="sActive"><option value="yes">Active</option><option value="no" ${ui.sActive === 'no' ? 'selected' : ''}>Inactive (cannot sign in)</option></select></label>` : ''}
-        <div class="row"><button class="btn pri" type="submit" data-act="addStaff" data-submit>${ui.editStaff ? 'Save person' : 'Add person'}</button>${ui.editStaff ? html`<button class="btn" type="button" data-act="editCancel">Cancel</button>` : ''}</div></form></section>
-      ${serversPanel()}`;
+      <p class="small quiet">A new drawer starts with this when there is no count to start from. 0 means it is typed each time.</p></section></div>`;
     if (tab === 'bookings') body = html`<div class="stack" style="max-width:900px">${errorBox()}${bookingsPanel(ui.bk, 'settings')}${ratesForm(true)}</div>`;
     if (tab === 'whatsapp') body = whatsappSettings();
     if (tab === 'device') body = html`${speedSection()}${window.bookrDesktop ? html`<section class="panel" style="margin-bottom:16px"><h2>Printers on this PC</h2>
@@ -9644,29 +9623,113 @@ root.addEventListener('input', (ev) => {
 // Tick boxes per person (28 Nov 2026): which phone apps they may use, and whether they approve counts on the phone.
 const PHONE_ACCESS = [['admin', 'Admin'], ['serve', 'Serve'], ['bar_count', 'Bar count'], ['kitchen_count', 'Kitchen count'], ['approve_counts', 'Approve counts'],
   ['payment_proof', 'Payment proof (desk)'], ['booking_advances', 'Booking advances (booking team only)'], ['reports', 'Reports']];
+// ----- Settings › Staff and PINs, redone (owner, 3 Dec 2026): a summary, counter staff by role with a Give credit switch,
+// people on phones with job chips. Switches and chips save at once; the server checks the role on every request.
+const initials = (n) => (/^\d+$/.test(n.trim()) ? '#' : n.replace(/\([^)]*\)/g, '').trim().split(/\s+/).filter((w) => /\p{L}/u.test(w)).slice(0, 2).map((w) => w.match(/\p{L}/u)[0]).join('').toUpperCase() || '?');
+const stGivesCredit = (st) => st.role === 'owner' || st.role === 'manager' || !!st.approves?.keys?.new_credit;
+const stMatch = (...xs) => { const q = String(ui.stQ ?? '').trim().toLowerCase(); return !q || xs.filter(Boolean).join(' ').toLowerCase().includes(q); };
+const sw = (on, act, id, label, lock = false) => html`<button type="button" class="sw${on ? ' on' : ''}${lock ? ' lock' : ''}" ${lock ? 'disabled' : ''} data-act="${act}" data-id="${id}" role="switch" aria-checked="${on}" aria-label="${label}"></button>`;
+function staffPage() {
+  const people = ui.staff.filter((x) => !x.support);
+  const phoneNames = new Set((ui.servers ?? []).filter((x) => x.active).map((x) => x.name.trim().toLowerCase()));
+  const accts = cache.credit ?? [];
+  const givers = people.filter((x) => x.active && stGivesCredit(x));
+  const row = (st) => {
+    const boss = st.role === 'owner' || st.role === 'manager';
+    const cap = st.approves?.keys?.new_credit?.capPaise;
+    const numName = /^\d{6,}$/.test(st.name.trim());
+    return html`<div class="strow"><div class="stwho"><span class="stav">${initials(st.name)}</span><div class="stnm"><b>${st.name}${st.active ? '' : ' (inactive)'}${ui.stSaved === st.id ? html` <span class="stsaved">Saved ✓</span>` : ''}</b>
+        <small><span class="stpill">${st.role}</span>${st.hasPin ? html`<span class="stpill ok">PIN</span>` : html`<span class="stpill warn">No PIN</span>`}${st.email ? html`<span class="stpill ok">email</span>` : ''}${phoneNames.has(st.name.trim().toLowerCase()) ? html`<span class="stpill">Staff app</span>` : ''}${numName ? html`<span class="stpill warn">Name is a phone number: Edit to add a name</span>` : ''}</small></div></div>
+      <div class="stcell">${boss ? html`${sw(true, 'stCredit', st.id, `${st.name} gives credit`, true)}<span class="quiet small">always</span>`
+        : st.role === 'captain' ? html`${sw(false, 'stCredit', st.id, `${st.name} gives credit`, true)}<span class="quiet small">no payments</span>`
+        : html`${sw(stGivesCredit(st), 'stCredit', st.id, `${st.name} gives credit`, !st.active)}${stGivesCredit(st) ? html`<label class="stcap">up to ₹<input class="in" inputmode="decimal" data-model="stCap_${st.id}" data-act-change="stCapSave" data-id="${st.id}" value="${ui[`stCap_${st.id}`] ?? (cap ? String(cap / 100) : '')}" placeholder="no limit" aria-label="${st.name}: credit up to"> a bill</label>` : html`<span class="quiet small">manager's PIN needed</span>`}`}</div>
+      <div class="stcell">${sw(!!st.countApprove, 'stCount', st.id, `${st.name} approves counts`, st.role === 'owner' || !st.active)}${st.role === 'owner' ? html`<span class="quiet small">always</span>` : ''}</div>
+      <div class="stcell small">${st.role === 'owner' ? html`<span class="quiet">everything</span>` : html`${apSummary(st)} <button class="linkbtn" type="button" data-act="apEdit" data-id="${st.id}">${ui.apFor === st.id ? 'Editing' : 'Edit'}</button>`}</div>
+      <div class="stacts"><button class="btn sm" type="button" data-act="staffEdit" data-id="${st.id}">Edit</button></div></div>`;
+  };
+  const head = html`<div class="strow sthead"><span>Person</span><span class="stnew">Give credit</span><span>Approve counts</span><span>May approve</span><span></span></div>`;
+  const group = (title, xs) => (xs.length ? html`<div class="stgrp">${title}</div><div class="stlist">${head}${xs.map(row)}</div>` : '');
+  const shown = people.filter((x) => stMatch(x.name, x.role, x.email));
+  const by = (roles) => shown.filter((x) => roles.includes(x.role)).sort((a, z) => (z.active - a.active) || a.name.localeCompare(z.name));
+  return html`${errorBox()}
+    <div class="sttop"><h2>Staff and PINs</h2><span class="grow"></span><input class="in" type="search" data-model="stQ" data-live value="${ui.stQ ?? ''}" placeholder="Search a name, role or job" aria-label="Search people" style="max-width:260px">
+      <button class="btn pri" type="button" data-act="stAdd">+ Add person</button></div>
+    <div class="ststats">
+      <div><small>Counter staff</small><b>${people.filter((x) => x.active).length}</b><small>sign in with a PIN at the PC</small></div>
+      <div><small>People on phones</small><b>${(ui.servers ?? []).filter((x) => x.active).length}</b><small>${plural((ui.servers ?? []).filter((x) => !x.active).length, 'removed', 'removed')}</small></div>
+      <div><small>Give credit</small><b>${givers.length}</b><small>${givers.map((x) => x.name).join(', ')}</small></div>
+      <div><small>Credit accounts</small><b>${accts.length}</b></div>
+      <div class="${accts.length && !accts.some((a) => a.creditLimitPaise) ? 'warn' : ''}"><small>With a credit limit</small><b>${accts.filter((a) => a.creditLimitPaise).length} of ${accts.length}</b><small><a href="#/credit">set limits in Credit</a></small></div></div>
+    ${ui.stAdd || ui.editStaff ? html`<section class="panel" style="border-color:var(--pri-line)"><form class="grid3"><h2 style="grid-column:1/-1">${ui.editStaff ? 'Edit person (leave PIN and password empty to keep them)' : 'Add person'}</h2><label class="f">Name<input class="in" data-model="sName" value="${ui.sName ?? ''}" ${ui.editStaff ? 'autofocus' : ''}></label>
+        <label class="f">Role<select class="in" data-model="sRole">${['cashier', 'captain', 'manager', 'owner'].map((r) => html`<option value="${r}" ${ui.sRole === r ? 'selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`)}</select></label>
+        <label class="f">PIN (4–6 digits)<input class="in" inputmode="numeric" data-model="sPin" maxlength="6" autocomplete="off"></label>
+        ${['manager', 'owner'].includes(ui.sRole) ? html`<label class="f">Email<input class="in" type="email" data-model="sEmail" value="${ui.sEmail ?? ''}"></label><label class="f">Password (12+ characters)<input class="in" type="password" data-model="sPassword" autocomplete="new-password"></label>` : ''}
+        ${ui.editStaff ? html`<label class="f">Status<select class="in" data-model="sActive"><option value="yes">Active</option><option value="no" ${ui.sActive === 'no' ? 'selected' : ''}>Inactive (cannot sign in)</option></select></label>` : ''}
+        <div class="row"><button class="btn pri" type="submit" data-act="addStaff" data-submit>${ui.editStaff ? 'Save person' : 'Add person'}</button><button class="btn" type="button" data-act="editCancel">Cancel</button></div></form></section>` : ''}
+    <section class="stsec"><div class="stsh"><h3>Counter staff</h3><span class="small quiet">PIN at the billing PC · switches save at once</span></div>
+      ${group('Owner and managers', by(['owner', 'manager']))}${group('Cashiers and captains', by(['cashier', 'captain']))}
+      ${shown.length ? '' : html`<p class="quiet">Nobody matches.</p>`}
+      <p class="small quiet">Give credit: puts a bill on a credit account, or opens a new one, with their own PIN, up to the amount if set (empty = no limit). Others need a manager's PIN. Owners and managers always may. The account's own credit limit applies to everyone. Approve counts: may approve a stock count, or send rows back. May approve: other steps they may approve with their own PIN; each shows on the Daily check.</p>
+      ${ui.apFor ? apEditor() : ''}
+      <div class="stcard"><h4>Discount a cashier may give alone</h4><form class="row" style="align-items:end"><label class="f">Discount a cashier may give alone (%)<input class="in" inputmode="numeric" data-model="discLimit" value="${ui.discLimit ?? (me.business.disc_limit_bp ?? 1000) / 100}" style="width:120px"></label>
+        <button class="btn" type="submit" data-act="discLimitSave" data-submit>Save</button></form><p class="small quiet">Above this, a manager's PIN is needed (or the cashier's own, if ticked in May approve).</p></div>
+      ${ui.supportInfo ? supportPanel() : ''}</section>
+    ${serversPanel()}`;
+}
+actions.stAdd = () => { Object.assign(ui, { stAdd: true, editStaff: null, sName: '', sRole: 'cashier', sEmail: '', sPin: '', sPassword: '' }); rerender(); };
+/** Give credit on or off for a cashier: the new_credit tick in their May approve, other ticks kept. */
+async function stSaveCredit(st, on, capText) {
+  const keys = Object.fromEntries(Object.entries(st.approves?.keys ?? {}).filter(([k]) => k !== 'new_credit').map(([k, v]) => [k, { cap: v.capPaise ? String(v.capPaise / 100) : null }]));
+  if (on) keys.new_credit = { cap: (capText ?? '').trim() || null };
+  const r = await api('PUT', `${B()}/staff/${st.id}/approves`, { keys, nightOnly: !!st.approves?.nightOnly });
+  st.approves = r.approves; ui.stSaved = st.id; rerender();
+}
+actions.stCredit = async (d) => { const st = ui.staff.find((x) => x.id === d.id); if (!st || st.role !== 'cashier') return; delete ui[`stCap_${st.id}`]; await stSaveCredit(st, !stGivesCredit(st), null); };
+actions.stCapSave = async (d, el) => { const st = ui.staff.find((x) => x.id === d.id); if (st && stGivesCredit(st)) await stSaveCredit(st, true, el.value); };
+actions.stCount = async (d) => {
+  const s = ui.staff.find((x) => x.id === d.id);
+  await api('PUT', `${B()}/staff/${s.id}/count-approve`, { on: !s.countApprove }); s.countApprove = s.countApprove ? 0 : 1; ui.stSaved = s.id; rerender();
+};
 function serversPanel() {
   const link = staffLink();
   const quiet14 = (s) => s.active && Date.now() - (s.lastSeenAt ?? s.createdAt) > 14 * 86_400_000;
   const newTicks = ui.svAccess ?? ['serve'];
-  return html`<section class="panel" style="margin-top:16px"><h2>People on phones</h2>
-    <p class="quiet small">Servers, bar staff and others who use the ${staffAppName()} app on their phones. Each signs in on their own phone with their mobile number and a 6-digit PIN, and sees only the jobs you tick: one job opens straight into it; two or more show a start screen. Serve: mark food served. Bar count and Kitchen count: count stock. Approve counts: approve a count, or send rows back, on the phone. Reports: the day's rooms, bookings, sales, money, arrivals and Daily check, read only. Admin: everything, with an Admin / Staff switch on the phone, signed in for 7 days. Taking a tick away works at once, even on an open phone. Remove a person and their PIN stops at once. Staff sign-ins end at day close.</p>
-    <div class="row"><span class="small">${staffAppName()} app:</span><code class="tag-any">${link}</code><button class="btn" type="button" data-act="svCopyLink" data-l="${link}">Copy</button></div>
-    ${ui.servers.length ? html`<p class="small" style="margin:8px 0 0"><b>Tap a tick to change it: it saves at once</b> (no Save button). "Saved" shows next to the name.</p>
-    <div class="scroll"><table class="t"><thead><tr><th>Name</th>${PHONE_ACCESS.map(([, l]) => html`<th>${l}</th>`)}<th>Last signed in</th><th></th></tr></thead><tbody>
-      ${ui.servers.map((s) => html`<tr><td>${s.name}${s.active ? '' : ' (removed)'}${ui.svSavedId === s.id ? html` <span class="status ok">Saved ✓</span>` : ''}<div class="small quiet">${s.phone ? `${s.phone.slice(0, 5)} ${s.phone.slice(5)}` : html`<span style="color:var(--warn)">No mobile yet: add one (Edit) so they can sign in</span>`}</div></td>
-        ${PHONE_ACCESS.map(([a, l]) => { const inAdmin = a !== 'admin' && s.access.includes('admin');
-          return html`<td><input type="checkbox" data-act-change="svAccess" data-id="${s.id}" data-a="${a}" ${s.access.includes(a) || inAdmin ? 'checked' : ''} ${s.active && !inAdmin ? '' : 'disabled'} aria-label="${s.name}: ${l}"${inAdmin ? ' title="Included in Admin"' : ''}></td>`; })}
-        <td>${s.lastSeenAt ? dateTime(s.lastSeenAt) : 'Not yet'}${quiet14(s) ? html` <span class="badge new">Not seen 14+ days</span>` : ''}</td>
-        <td class="act"><div class="row">${s.active ? html`<a class="btn" href="${waTo(s.phone, staffInvite(s.name))}" target="_blank" rel="noopener">Staff invite on WhatsApp</a><button class="btn" type="button" data-act="svCopyMsg" data-id="${s.id}">Copy message</button><button class="btn" type="button" data-act="svNewPin" data-id="${s.id}">Edit</button><button class="btn danger" type="button" data-act="svRemove" data-id="${s.id}">Remove</button>`
-          : html`<button class="btn" type="button" data-act="svNewPin" data-id="${s.id}">Bring back</button>`}</div></td></tr>`)}</tbody></table></div>` : html`<p class="quiet">Nobody yet.</p>`}
-    <form class="grid3"><h3 style="grid-column:1/-1;margin:0">${ui.svEdit ? `Edit ${ui.servers.find((s) => s.id === ui.svEdit)?.name}` : 'Add a person'}</h3>
-      ${ui.svEdit ? '' : html`<label class="f">Name<input class="in" data-model="svName" value="${ui.svName ?? ''}"></label>`}
+  const all = (ui.servers ?? []).filter((s) => stMatch(s.name, ...s.access.map((a) => PHONE_ACCESS.find(([k]) => k === a)?.[1])));
+  const active = all.filter((s) => s.active).sort((a, z) => (z.access.includes('admin') - a.access.includes('admin')) || a.name.localeCompare(z.name));
+  const removed = all.filter((s) => !s.active);
+  const prow = (s) => html`<div class="strow ph"><div class="stwho"><span class="stav${s.active ? '' : ' dim'}">${initials(s.name)}</span><div class="stnm"><b>${s.name}${ui.svSavedId === s.id ? html` <span class="stsaved">Saved ✓</span>` : ''}</b>
+      <small>${s.phone ? `••••${s.phone.slice(-4)}` : html`<span style="color:var(--warn)">No mobile yet: Edit to add one</span>`}</small></div></div>
+    <div class="stjobs">${PHONE_ACCESS.map(([a, l]) => { const inAdmin = a !== 'admin' && s.access.includes('admin'); const on = s.access.includes(a);
+      return html`<button type="button" class="stjob${on ? ' on' : ''}${a === 'admin' ? ' admin' : ''}${inAdmin ? ' inc' : ''}" data-act="svJob" data-id="${s.id}" data-a="${a}" ${s.active && !inAdmin ? '' : 'disabled'} aria-pressed="${on || inAdmin}" title="${inAdmin ? 'Included in Admin' : ''}">${l.replace(' (booking team only)', '').replace(' (desk)', '')}</button>`; })}</div>
+    <div class="small">${s.lastSeenAt ? dateTime(s.lastSeenAt) : 'Not yet'}${quiet14(s) ? html`<br><span class="badge new">Not seen 14+ days</span>` : ''}</div>
+    <div class="stacts">${s.active ? html`<a class="btn sm" href="${waTo(s.phone, staffInvite(s.name))}" target="_blank" rel="noopener">Invite</a><button class="btn sm" type="button" data-act="svNewPin" data-id="${s.id}">Edit</button>`
+      : html`<button class="btn sm" type="button" data-act="svNewPin" data-id="${s.id}">Bring back</button>`}</div></div>`;
+  const editing = ui.svEdit ? ui.servers.find((s) => s.id === ui.svEdit) : null;
+  return html`<section class="stsec"><div class="stsh"><h3>People on phones</h3><span class="small quiet">the ${staffAppName()} app · tap a job to give or take it, it saves at once</span><span class="grow"></span>
+      <button class="btn" type="button" data-act="svAddOpen">+ Add a phone</button></div>
+    <div class="stlink"><b>${staffAppName()} app</b><code>${link}</code><button class="btn sm" type="button" data-act="svCopyLink" data-l="${link}">Copy link</button><span class="small quiet">Each person signs in on their own phone with their mobile number and a 6-digit PIN, and sees only their jobs. Admin gives every job.</span></div>
+    ${ui.svAdding || editing ? html`<form class="grid3 panel" style="border-color:var(--pri-line)"><h3 style="grid-column:1/-1;margin:0">${editing ? `Edit ${editing.name}` : 'Add a person on a phone'}</h3>
+      ${editing ? '' : html`<label class="f">Name<input class="in" data-model="svName" value="${ui.svName ?? ''}"></label>`}
       <label class="f">Mobile number<input class="in" type="tel" inputmode="numeric" maxlength="14" autocomplete="off" data-model="svPhone" value="${ui.svPhone ?? ''}" placeholder="98xxxxxxxx"></label>
-      <label class="f">${ui.svEdit ? 'New PIN (6 digits, empty: keep)' : 'PIN (6 digits)'}<input class="in" inputmode="numeric" maxlength="6" autocomplete="off" data-model="svPin" value="${ui.svPin ?? ''}"></label>
-      ${ui.svEdit ? '' : html`<div class="row" style="grid-column:1/-1">${PHONE_ACCESS.map(([a, l]) => { const inAdmin = a !== 'admin' && newTicks.includes('admin');
+      <label class="f">${editing ? 'New PIN (6 digits, empty: keep)' : 'PIN (6 digits)'}<input class="in" inputmode="numeric" maxlength="6" autocomplete="off" data-model="svPin" value="${ui.svPin ?? ''}"></label>
+      ${editing ? '' : html`<div class="row" style="grid-column:1/-1">${PHONE_ACCESS.map(([a, l]) => { const inAdmin = a !== 'admin' && newTicks.includes('admin');
         return html`<label class="tickline"><input type="checkbox" data-act-change="svNewTick" data-a="${a}" ${newTicks.includes(a) || inAdmin ? 'checked' : ''} ${inAdmin ? 'disabled' : ''}> ${l}</label>`; })}</div>`}
-      <div class="row"><button class="btn pri" type="submit" data-act="svSave" data-submit>${ui.svEdit ? 'Save mobile and PIN' : 'Add person'}</button>${ui.svEdit ? html`<button class="btn" type="button" data-act="svEditNo">Cancel</button>` : ''}</div></form></section>`;
+      <div class="row" style="grid-column:1/-1"><button class="btn pri" type="submit" data-act="svSave" data-submit>${editing ? 'Save mobile and PIN' : 'Add person'}</button><button class="btn" type="button" data-act="svEditNo">Cancel</button>
+        ${editing && editing.active ? html`<span class="grow"></span><button class="btn danger" type="button" data-act="svRemove" data-id="${editing.id}">Remove ${editing.name}</button>` : ''}</div></form>` : ''}
+    ${active.length ? html`<div class="stlist"><div class="strow ph sthead"><span>Person</span><span>Jobs on the phone</span><span>Last signed in</span><span></span></div>${active.map(prow)}</div>` : html`<p class="quiet">${ui.stQ ? 'Nobody matches.' : 'Nobody yet.'}</p>`}
+    ${removed.length ? (ui.svShowRemoved ? html`<div class="stgrp">Removed</div><div class="stlist">${removed.map(prow)}</div>`
+      : html`<button type="button" class="stfold" data-act="svShowRemoved">Removed · ${removed.length} ▸ ${removed.map((x) => x.name).join(', ')}</button>`) : ''}
+    <p class="small quiet">Serve: mark food served. Bar count and Kitchen count: count stock. Approve counts: approve a count, or send rows back. Payment proof: payment screenshots for bills. Booking advances: proof for Djubo advances. Reports: the day's reports, read only. A sign-in lasts 30 days on the phone; taking a job away works at once, and removing a person stops their PIN at once.</p></section>`;
 }
+actions.svShowRemoved = () => { ui.svShowRemoved = true; rerender(); };
+actions.svAddOpen = () => { Object.assign(ui, { svAdding: true, svEdit: null, svName: '', svPhone: '', svPin: '', svAccess: ['serve'] }); rerender(); };
+actions.svJob = async (d) => {
+  const s = ui.servers.find((x) => x.id === d.id);
+  const on = !s.access.includes(d.a);
+  const access = PHONE_ACCESS.map(([a]) => a).filter((a) => (a === d.a ? on : s.access.includes(a)));
+  await api('PUT', `${B()}/servers/${s.id}`, { access });
+  s.access = access; ui.svSavedId = s.id; rerender();
+};
 actions.svAccess = async (d, el) => {
   const s = ui.servers.find((x) => x.id === d.id);
   const access = PHONE_ACCESS.map(([a]) => a).filter((a) => (a === d.a ? el.checked : s.access.includes(a)));
@@ -9752,7 +9815,7 @@ actions.svCopyMsg = async (d) => {
 };
 actions.svCopyLink = async (d) => { await navigator.clipboard?.writeText(d.l).catch(() => {}); flash = { kind: 'ok', text: 'Staff app address copied.' }; rerender(); };
 actions.svNewPin = (d) => { ui.svEdit = d.id; ui.svPin = ''; ui.svPhone = ui.servers.find((x) => x.id === d.id)?.phone ?? ''; rerender(); };
-actions.svEditNo = () => { ui.svEdit = null; ui.svPin = ''; ui.svPhone = ''; rerender(); };
+actions.svEditNo = () => { ui.svEdit = null; ui.svAdding = false; ui.svPin = ''; ui.svPhone = ''; rerender(); };
 actions.svSave = async () => {
   if (ui.svEdit) { const s = ui.servers.find((x) => x.id === ui.svEdit); await api('PUT', `${B()}/servers/${s.id}`, { pin: ui.svPin ?? '', phone: ui.svPhone ?? '', active: true }); flash = { kind: 'ok', text: `${s.name} saved.${ui.svPin ? ' Their old sign-in has ended.' : ''}` }; }
   else { await api('POST', `${B()}/servers`, { name: ui.svName ?? '', phone: ui.svPhone ?? '', pin: ui.svPin ?? '', access: ui.svAccess ?? ['serve'] }); ui.svAccess = null; flash = { kind: 'ok', text: `${ui.svName} added. Press the invite on WhatsApp next to their name, and tell them the PIN yourself.` }; }

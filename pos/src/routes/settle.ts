@@ -209,9 +209,11 @@ settleRoutes.post(`${B}/settlements`, requireAction('bills.settle'), async (c) =
   // Steps a cashier may not take alone (21 Nov 2026): a complimentary bill (NC tables are closed by a manager already),
   // a new credit account, or taking less than the bill by more than the discount limit.
   const b0 = bizOf(c);
+  const credit = pays.filter((p) => p.mode === 'credit').reduce((t, p) => t + p.amountPaise, 0);
   const steps = [
     pays.some((p) => p.mode === 'comp') ? { what: 'A complimentary bill', key: 'comp_bill' as const, paise: due } : null,
-    pays.some((p) => p.newCredit) ? { what: 'A new credit account', key: 'new_credit' as const } : null,
+    // Give credit (owner, 3 Dec 2026): any bill on credit, new account or not; owners and managers always may.
+    credit > 0 && !isManager(c) ? { what: `Putting ${rs(credit)} on credit${pays.some((p) => p.newCredit) ? ' (a new credit account)' : ''}`, key: 'new_credit' as const, paise: credit } : null,
     // ₹50 or less is worked out by itself, with no reason and no PIN (owner, 30 Nov 2026).
     paid < due && due - paid > DISCOUNT_FREE_PAISE && (due - paid) * 10000 > due * b0.disc_limit_bp ? { what: `Taking ${rs(due - paid)} less than the bill`, key: 'short_pay' as const, paise: due - paid } : null,
   ].filter((x) => !!x);
