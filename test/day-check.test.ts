@@ -162,4 +162,28 @@ describe('the day check', () => {
     expect(r!.upi.found).toBe(1);
     expect(r!.bankNoBill).toEqual([]);
   });
+
+  it('names each item; a misread time is paired as one; Needs you has the reason and the messages', async () => {
+    const b1 = await line({ no: 'N1', mode: 'upi', rupees: 284, paidAt: at(23, 29) });
+    await sql`UPDATE pos_bills SET place = 'OH 10' WHERE id = ${b1.billId}`;
+    await shot({ target: b1.billId!, rupees: 284, docAt: at(23, 29), addedAt: at(23, 33) });
+    // A receipt: ticked ₹1,871, the screenshot is ₹7,758 read at 21:07; the bank has ₹7,758 at 18:07 and nothing else of that amount.
+    const r = await line({ kind: 'receipt', mode: 'upi', rupees: 1871, paidAt: at(22, 30), pay: 'pay-rcpt' });
+    await sql`UPDATE pos_payment_lines SET debtor_name = 'Test Guest (test)' WHERE payment_id = 'pay-rcpt'`;
+    await sql`UPDATE pos_messages SET body = ${JSON.stringify({ receiptNo: 'RCPT/26-27/0901' })} WHERE id = ${msg}`;
+    const u = await shot({ target: r.pay, kind: 'receipt', rupees: 7758, docAt: at(21, 7), addedAt: at(22, 30) });
+    await sql`UPDATE proof_uploads SET status = 'explained', reason = 'other_receipt', staff_name = 'Test Staff', ticked_paise = 187100, diff_paise = 588700 WHERE id = ${u}`;
+    await sql`INSERT INTO proof_messages (id, business_id, target_kind, target_id, from_side, by_name, at, text) VALUES ('pm-1', ${bid}, 'upload', ${u}, 'bookr', 'Test Owner', ${at(23, 18)}, 'Old pos bills')`;
+    await credit({ rupees: 7758, at: at(18, 7), desc: 'UPI/320400000001/test' });
+    await credit({ rupees: 999, at: at(23, 59), desc: 'UPI/320400000002/test' });
+
+    const k = (await dayCheck(env.DB, bid, DAY))!;
+    expect(k.upi.items.map((i) => [i.refs[0].no, i.refs[0].who, i.state])).toEqual([['N1', 'OH 10', 'notInBank']]);
+    expect(k.needs).toEqual([expect.objectContaining({ uploadId: u, refs: [{ no: 'RCPT/26-27/0901', who: 'Test Guest (test)' }], by: 'Test Staff', tickedPaise: 187100,
+      shotPaise: 775800, diffPaise: 588700, status: 'explained', reason: 'other_receipt', bank: 'timeDiffers', bankPaise: 775800, bankAt: at(18, 7), shotAt: at(21, 7),
+      messages: [{ from: 'bookr', by: 'Test Owner', at: at(23, 18), text: 'Old pos bills', photo: false }] })]);
+    expect(k.needs[0].reasonLabel).toMatch(/receipt/);
+    expect(k.bankNoBill.map((b) => b.amountPaise)).toEqual([99900]);
+    expect(k.left).toBe(3);
+  });
 });

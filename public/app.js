@@ -13658,14 +13658,45 @@ async function daysView(biz, day) {
       <div class="note">${figures}</div>${btn ? html`<div style="display:flex;gap:8px"><a class="btn plain" style="min-height:32px" href="${btn[1]}">${btn[0]}</a></div>` : ''}</div>`;
     const CASH_KIND = { money_added: 'Money added', other_income: 'Other income', staff_back: 'Staff paid back', deposit: 'Guest deposit', expense: 'Expense', staff_advance: 'Staff advance', deposit_back: 'Deposit returned', deposit_used: 'Deposit used', taken_out: 'Cash handed over' };
     const UPI_WORD = { notInBank: ['bad', 'Not in bank'], differs: ['wait', 'Amount differs'], noShot: ['wait', 'No screenshot'], reading: ['mute', 'Being read'], waiting: ['mute', 'Bank not synced yet'] };
+    // Bill or receipt numbers first, then the table or room and guest, and who added the screenshot (3 Dec 2026).
+    const refsLine = (refs, fallback) => (refs?.length ? refs.map((r) => r.no).join(' + ') : fallback);
+    const whoLine = (refs, by) => [...(refs ?? []).map((r) => r.who).filter(Boolean), by ? `added by ${by}` : ''].filter(Boolean).join(' · ');
     const upiItem = (i) => {
       const [cls, word] = UPI_WORD[i.state];
-      const what = `${i.what.join(', ') || 'payment'}${i.n ? ` · screenshot ${i.n}` : ''}`;
+      const who = whoLine(i.refs, i.by);
+      const what = html`${refsLine(i.refs, i.what.join(', ') || 'payment')}${i.n ? ` · screenshot ${i.n}` : ''}${who ? html` <span class="tiny note" style="font-family:inherit">${who}</span>` : ''}`;
       const figs = i.state === 'noShot' ? html`POS ₹${rs(i.bankPaise)} · ${hm(i.at)} · screenshot ${no}`
         : i.state === 'differs' ? html`screenshot ₹${rs(i.shotPaise)} · ${i.utr ? html`UTR ${i.utr} found ${yes}` : html`same time ${yes}`} · bank ₹${rs(i.bankPaise)} ${no}`
         : html`screenshot ₹${i.shotPaise == null ? '?' : rs(i.shotPaise)} ${i.shotPaise == null ? no : yes} · ${i.utr ? `UTR ${i.utr} · ` : 'no UTR · '}bank ${i.state === 'notInBank' ? no : '…'} · ${hm(i.at)}`;
       return sub(what, cls, word, figs, i.state === 'notInBank' || i.state === 'differs' || i.state === 'noShot' ? ['Ask staff', proofHref] : null);
     };
+    // Needs you (3 Dec 2026): a screenshot whose amount is not what was ticked, with the reason staff gave and the messages.
+    const canClose = biz.actions.includes('proof.review');
+    const pbase = `/businesses/${biz.id}/proof/uploads`;
+    const signed = (p) => (p == null ? '' : `${p > 0 ? '+' : '−'}₹${rs(Math.abs(p))}`);
+    const BANK_WORD = { found: () => html`bank ${yes}`, timeDiffers: (n) => html`bank ₹${rs(n.bankPaise)} at ${hm(n.bankAt)} ${yes} (screenshot read ${hm(n.shotAt)})`,
+      differs: (n) => html`bank ₹${rs(n.bankPaise)} ${no}`, notInBank: () => html`bank ${no}`, waiting: () => 'bank …', reading: () => 'being read' };
+    const needsCard = (n) => {
+      const chipW = n.status === 'needs' ? ['bad', 'No reason yet'] : n.reason === 'discount' ? ['wait', 'Discount'] : ['wait', 'Staff explained'];
+      return html`<div style="border-top:1px solid var(--line-soft, #e5e7eb);padding-top:8px;display:grid;gap:4px">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><strong class="mono" style="font-family:ui-monospace,monospace">${refsLine(n.refs, 'Screenshot')}</strong>
+          <span class="tiny note">${n.refs.map((r) => r.who).filter(Boolean).join(' · ')}</span><span class="chip ${chipW[0]}" style="margin-left:auto">${chipW[1]}</span></div>
+        <div class="note">ticked ₹${rs(n.tickedPaise)} · screenshot ${n.shotPaise == null ? '?' : `₹${rs(n.shotPaise)}`} ${signed(n.diffPaise)} · ${n.utr ? `UTR ${n.utr} · ` : ''}${(BANK_WORD[n.bank] ?? BANK_WORD.waiting)(n)}${n.timeUnsure && n.bank !== 'timeDiffers' ? ' · time on screenshot unsure' : ''}</div>
+        <div class="tiny note">${n.by ? `Added by ${n.by}` : ''}${n.at ? ` · ${hm(n.at)}` : ''}</div>
+        ${n.reasonLabel ? html`<div class="note">${n.by ?? 'Staff'}: <em>${n.reasonLabel}</em>${n.remark ? ` · ${n.remark}` : ''}${n.note ? ` · ${n.note}` : ''}</div>` : ''}
+        ${n.reason === 'other_receipt' && n.diffPaise > 0 ? html`<div class="tiny" style="color:#92400E">₹${rs(n.diffPaise)} to be taken as a receipt in the POS</div>` : ''}
+        ${n.messages.length ? html`<div class="tiny note" style="border-left:2px solid var(--line, #d1d5db);padding-left:8px;display:grid;gap:2px">${n.messages.map((m) => html`<div>${m.by}${m.from === 'staff' ? ' (Staff app)' : ''} ${hm(m.at)} · ${m.text ?? ''}${m.photo ? ' [photo]' : ''}</div>`)}</div>` : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${canClose ? html`<button type="button" class="btn plain" style="min-height:32px" data-dcclose="${n.uploadId}">Close</button>
+          <button type="button" class="btn plain" style="min-height:32px" data-dcreply="${n.uploadId}">${n.status === 'needs' ? `Ask ${n.by ?? 'staff'}` : 'Reply'}</button>
+          <a class="btn plain" style="min-height:32px" href="/api${pbase}/${n.uploadId}/file" target="_blank" rel="noopener">See screenshot</a>` : html`<a class="btn plain" style="min-height:32px" href="${proofHref}">Payment proof</a>`}</div></div>`;
+    };
+    const needsMain = k.needs.filter((n) => !(n.status === 'explained' && n.reason === 'discount'));
+    const needsDisc = k.needs.filter((n) => n.status === 'explained' && n.reason === 'discount');
+    const needsBlock = k.needs.length ? html`<section class="card dy-tile" style="gap:6px">${head('✋', 'Needs you', '', chip(0, 'wait', String(k.needs.length)))}
+        <div class="tiny note">screenshot amount is not what was ticked</div>
+        ${needsMain.map(needsCard)}
+        ${needsDisc.length === 1 ? needsCard(needsDisc[0]) : needsDisc.length ? html`<details class="cmp-fold"><summary class="note">${needsDisc.length} discounts · ${needsDisc.map((n) => `${refsLine(n.refs, '')} ${signed(n.diffPaise)}`).join(' · ')}</summary>
+          ${needsDisc.map(needsCard)}${canClose ? html`<div style="display:flex"><button type="button" class="btn plain" style="margin-left:auto" data-dcclose="${needsDisc.map((n) => n.uploadId).join(',')}">Close all ${needsDisc.length}</button></div>` : ''}</details>` : ''}</section>` : '';
     const upiOpen = k.upi.items.filter((i) => i.state !== 'reading' && i.state !== 'waiting');
     const upiWait = k.upi.items.filter((i) => i.state === 'reading' || i.state === 'waiting');
     const modeWords = { upi: 'UPI', card: 'card', cash: 'cash', bank: 'bank', room: 'room', credit: 'credit', comp: 'comp', advance: 'advance' };
@@ -13673,13 +13704,14 @@ async function daysView(biz, day) {
     const cashWord = { done: ['ok', 'Done'], notClosed: ['wait', 'Day not closed'], notCounted: ['wait', 'Not counted'], short: ['bad', `Short ₹${rs(Math.abs(k.cash.diffPaise ?? 0))}`], extra: ['wait', `Extra ₹${rs(Math.abs(k.cash.diffPaise ?? 0))}`], none: ['mute', 'No cash'] }[k.cash.state];
     const cardWord = { done: ['ok', 'Done'], noReport: ['mute', 'No card report yet'], sort: ['wait', `${k.card.missing.length} to sort`], none: ['mute', 'No card'] }[k.card.state];
     const upiChip = upiOpen.length ? chip(0, 'wait', `${upiOpen.length} to sort`) : upiWait.length ? chip(0, 'mute', `${upiWait.length} waiting`) : chip(0, 'ok', 'Done');
-    const leftParts = [upiOpen.length ? `UPI ${upiOpen.length}` : null, k.bankNoBill.length ? `bank ${k.bankNoBill.length}` : null,
+    const leftParts = [k.needs?.length ? `needs you ${k.needs.length}` : null, upiOpen.length ? `UPI ${upiOpen.length}` : null, k.bankNoBill.length ? `bank ${k.bankNoBill.length}` : null,
       k.card.state === 'sort' ? `card ${k.card.missing.length}` : k.card.state === 'none' ? null : k.card.state === 'done' ? 'card ✓' : 'card …',
       k.cash.state === 'done' ? 'cash ✓' : k.cash.state === 'none' ? null : 'cash 1'].filter(Boolean);
     return html`<section class="card dy-tile" style="gap:6px">
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><h2 style="margin:0">${dayLabel(d.day)} · day check</h2>
           ${k.status === 'done' ? chip(0, 'ok', 'All agree ✓') : k.status === 'waiting' ? chip(0, 'mute', 'Waiting for the bank') : chip(0, 'wait', `${k.left} to sort`)}
           <span class="tiny note" style="margin-left:auto">bank up to ${k.upi.bankUpTo ? `${short(new Date(k.upi.bankUpTo + 19800000).toISOString().slice(0, 10))} ${hm(k.upi.bankUpTo)}` : '–'}</span></div></section>
+      ${needsBlock}
       <section class="card dy-tile">${head('🧾', 'Sales', `${nOf(k.sales.bills, 'bill')} · ₹${rs(k.sales.billsPaise)}`)}
         <div class="note">${salesLine || 'no bills'}${k.sales.receiptsPaise || k.sales.advancesPaise ? ` · receipts ₹${rs(k.sales.receiptsPaise + k.sales.advancesPaise)}` : ''}</div></section>
       <section class="card dy-tile" style="gap:6px">${head('▦', 'UPI', `${k.upi.n} · ₹${rs(k.upi.paise)}`, upiChip)}
@@ -13721,6 +13753,22 @@ async function daysView(biz, day) {
     ${checkCards ? html`<details class="cmp-fold"><summary class="note">Bank money in, line by line (the old way)</summary>${dayCard}</details>` : dayCard}
     ${p.groups.length || p.billGroups.length ? html`<h2 style="margin:8px 0 0">What is left · biggest first</h2>${p.groups.map(groupTile)}${p.billGroups.map(billTile)}` : ''}`));
   wireShell();
+  // Needs you: close a screenshot, or write to staff, from the day itself.
+  const again = () => daysView(biz, day);
+  document.querySelectorAll('[data-dcclose]').forEach((b) => b.addEventListener('click', async () => {
+    const note = prompt('Close with a note (optional):', '');
+    if (note === null) return;
+    b.disabled = true;
+    try { for (const id of b.dataset.dcclose.split(',')) await api('POST', `/businesses/${biz.id}/proof/uploads/${id}/close`, note.trim() ? { note: note.trim() } : {}); await again(); }
+    catch (e) { b.disabled = false; alert(e.message); }
+  }));
+  document.querySelectorAll('[data-dcreply]').forEach((b) => b.addEventListener('click', async () => {
+    const text = (prompt('Message to staff (shows in the Staff app):', '') ?? '').trim();
+    if (!text) return;
+    b.disabled = true;
+    try { await api('POST', `/businesses/${biz.id}/proof/uploads/${b.dataset.dcreply}/thread`, { text }); await again(); }
+    catch (e) { b.disabled = false; alert(e.message); }
+  }));
   if (day) document.querySelector('.dy-on')?.scrollIntoView({ block: 'nearest' });
 }
 

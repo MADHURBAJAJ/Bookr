@@ -15,28 +15,40 @@
  */
 import { all, one, type DB } from './db';
 import { addDays, shiftWindow } from './time';
+import { REASONS } from './proof';
 
 const MIN = 60_000;
 const NEAR = 20 * MIN;
 const OWN_COMPANY = /EXOSPARK/i;
 
 type Line = { kind: 'bill' | 'receipt' | 'advance'; mode: string; amount_paise: number; bill_id: string | null; payment_id: string; advance_id: string | null;
-  card_approval: string | null; card_last4: string | null; paid_at: number; bill_no: string | null };
+  card_approval: string | null; card_last4: string | null; paid_at: number; bill_no: string | null;
+  place: string | null; guest: string | null; debtor: string | null; receipt_no: string | null; booking_no: string | null; adv_guest: string | null };
 /** The time read off a screenshot, if it can be right: not after it was added, nor days before (a misread year or
  *  date, 3 Dec 2026). Otherwise null, and the screenshot is matched by when it was added, as one with no time. */
 const docAt = (doc: number | null, added: number) => (doc != null && doc <= added + 5 * 60_000 && doc >= added - 3 * 86_400_000 ? doc : null);
 
 type Upload = { id: string; mode: string; amount_paise: number | null; first_paise: number | null; utr: string | null; doc_at: number | null; created_at: number;
-  read_status: string; status: string; shots: number };
+  read_status: string; status: string; shots: number; staff_name: string | null; ticked_paise: number; diff_paise: number | null; reason: string | null;
+  remark: string | null; close_note: string | null; read_note: string | null };
 type Shot = { upload_id: string; n: number; amount_paise: number | null; utr: string | null; doc_at: number | null; created_at: number; read_status: string };
 type BankRow = { id: string; account_id: string; posted_at: number; amount_paise: number; upi_ref: string | null; description: string; kind: string; status: string };
 
 export type UpiState = 'found' | 'differs' | 'notInBank' | 'waiting' | 'reading';
-export interface UpiItem { state: UpiState | 'noShot'; what: string[]; shotPaise: number | null; bankPaise: number | null; utr: string | null; at: number | null; n?: number; uploadId?: string }
+/** A bill, receipt or advance as staff and the owner know it (3 Dec 2026): its number, and the table or room and guest. */
+export interface Ref { no: string; who: string | null }
+export interface UpiItem { state: UpiState | 'noShot'; what: string[]; refs: Ref[]; by: string | null; shotPaise: number | null; bankPaise: number | null; utr: string | null;
+  at: number | null; n?: number; uploadId?: string }
+/** A screenshot of the day whose amount is not what staff ticked (3 Dec 2026, "Needs you"): the reason staff gave and the messages on it. */
+export interface NeedsItem { uploadId: string; refs: Ref[]; by: string | null; at: number; tickedPaise: number; shotPaise: number | null; diffPaise: number | null;
+  status: 'needs' | 'explained'; reason: string | null; reasonLabel: string | null; remark: string | null; note: string | null; utr: string | null; timeUnsure: boolean;
+  bank: UpiState | 'timeDiffers'; bankPaise: number | null; bankAt: number | null; shotAt: number | null;
+  messages: { from: string; by: string; at: number; text: string | null; photo: boolean }[] }
 export interface DayCheck {
   day: string;
   sales: { bills: number; billsPaise: number; byMode: Record<string, number>; receiptsPaise: number; advancesPaise: number };
   upi: { n: number; paise: number; found: number; foundPaise: number; waiting: number; items: UpiItem[]; bankUpTo: number | null };
+  needs: NeedsItem[];
   bankNoBill: { id: string; at: number; amountPaise: number; description: string }[];
   card: { n: number; paise: number; state: 'done' | 'noReport' | 'sort' | 'none'; found: number; missing: { what: string; amountPaise: number; approval: string | null; last4: string | null }[];
     payouts: { at: number; amountPaise: number; description: string }[] };
@@ -50,8 +62,11 @@ const placeholders = (xs: unknown[]) => xs.map(() => '?').join(',');
 /** The day check for one POS shift day, or null when the POS sent nothing for it. */
 export async function dayCheck(db: DB, bid: string, day: string): Promise<DayCheck | null> {
   const w = shiftWindow(day);
-  const lines = await all<Line>(db, `SELECT p.kind, p.mode, p.amount_paise, p.bill_id, p.payment_id, p.advance_id, p.card_approval, p.card_last4, p.paid_at, b.bill_no
-    FROM pos_payment_lines p LEFT JOIN pos_bills b ON b.id = p.bill_id WHERE p.business_id = ? AND p.shift_day = ? ORDER BY p.paid_at`, bid, day);
+  const lines = await all<Line>(db, `SELECT p.kind, p.mode, p.amount_paise, p.bill_id, p.payment_id, p.advance_id, p.card_approval, p.card_last4, p.paid_at, b.bill_no,
+      b.place, b.guest_name AS guest, p.debtor_name AS debtor, json_extract(m.body, '$.receiptNo') AS receipt_no, a.booking_no, a.guest_name AS adv_guest
+    FROM pos_payment_lines p LEFT JOIN pos_bills b ON b.id = p.bill_id LEFT JOIN pos_messages m ON m.id = p.message_id
+      LEFT JOIN pos_booking_advances a ON a.business_id = p.business_id AND a.advance_id = p.advance_id
+    WHERE p.business_id = ? AND p.shift_day = ? ORDER BY p.paid_at`, bid, day);
   if (!lines.length) return null;
   const bills = await one<{ n: number; paise: number | null }>(db, 'SELECT count(*) AS n, sum(total_paise) AS paise FROM pos_bills WHERE business_id = ? AND shift_day = ?', bid, day);
 
@@ -66,10 +81,19 @@ export async function dayCheck(db: DB, bid: string, day: string): Promise<DayChe
   const upiLines = lines.filter((l) => l.mode === 'upi' || l.mode === 'bank');
   const nameOf = (l: Line) => (l.kind === 'bill' ? l.bill_no ?? 'bill' : l.kind === 'receipt' ? 'receipt' : 'advance');
   const keyName = new Map<string, string>();
-  for (const l of upiLines) for (const k of [l.bill_id, l.payment_id, l.advance_id]) if (k) keyName.set(k, nameOf(l));
+  const keyRef = new Map<string, Ref>();
+  const refOf = (l: Line): Ref => {
+    const no = l.bill_no ?? l.receipt_no ?? (l.booking_no ? `Advance ${l.booking_no}` : nameOf(l));
+    const guest = l.guest ?? l.debtor ?? l.adv_guest;
+    const who = [...new Set([l.place, guest].filter((x): x is string => !!x))].filter((x, _i, xs) => !xs.some((y) => y !== x && y.includes(x))).join(' · ');
+    return { no, who: who || null };
+  };
+  for (const l of upiLines) for (const k of [l.bill_id, l.payment_id, l.advance_id]) if (k) { keyName.set(k, nameOf(l)); keyRef.set(k, refOf(l)); }
+  const refsOf = (keys: string[]) => [...new Map(keys.map((k) => keyRef.get(k)).filter((r): r is Ref => !!r).map((r) => [r.no, r])).values()];
 
   // Screenshots ticked against this day's lines (added in this shift or the next).
   const uploads = await all<Upload>(db, `SELECT u.id, u.mode, u.amount_paise, u.first_paise, u.utr, u.doc_at, u.created_at, u.read_status, u.status,
+      u.staff_name, u.ticked_paise, u.diff_paise, u.reason, u.remark, u.close_note, u.read_note,
       (SELECT count(*) FROM proof_shots s WHERE s.upload_id = u.id) AS shots
     FROM proof_uploads u WHERE u.business_id = ? AND u.shift_day BETWEEN ? AND ? AND u.status <> 'removed'`, bid, addDays(day, -1), addDays(day, 2));
   // Joined, not an id list: a busy day has more screenshots than D1 takes bound values (100).
@@ -86,13 +110,14 @@ export async function dayCheck(db: DB, bid: string, day: string): Promise<DayChe
     .filter((x) => mineIds.has(x.upload_id)) : [];
 
   // One payment per screenshot.
-  type Pay = { uploadId: string; what: string[]; paise: number | null; utr: string | null; at: number; timed: boolean; reading: boolean; n: number };
+  type Pay = { uploadId: string; what: string[]; refs: Ref[]; paise: number | null; utr: string | null; at: number; timed: boolean; reading: boolean; n: number };
   const pays: Pay[] = [];
   for (const u of mine) {
     const what = [...new Set((keysOf.get(u.id) ?? []).map((k) => keyName.get(k)).filter((x): x is string => !!x))];
-    pays.push({ uploadId: u.id, what, paise: u.shots ? u.first_paise : u.amount_paise, utr: u.utr, at: docAt(u.doc_at, u.created_at) ?? u.created_at, timed: docAt(u.doc_at, u.created_at) != null,
+    const refs = refsOf(keysOf.get(u.id) ?? []);
+    pays.push({ uploadId: u.id, what, refs, paise: u.shots ? u.first_paise : u.amount_paise, utr: u.utr, at: docAt(u.doc_at, u.created_at) ?? u.created_at, timed: docAt(u.doc_at, u.created_at) != null,
       reading: u.read_status === 'waiting' || u.read_status === 'reading', n: 1 });
-    for (const s of shots.filter((x) => x.upload_id === u.id)) pays.push({ uploadId: u.id, what, paise: s.amount_paise, utr: s.utr, at: docAt(s.doc_at, s.created_at) ?? s.created_at,
+    for (const s of shots.filter((x) => x.upload_id === u.id)) pays.push({ uploadId: u.id, what, refs, paise: s.amount_paise, utr: s.utr, at: docAt(s.doc_at, s.created_at) ?? s.created_at,
       timed: docAt(s.doc_at, s.created_at) != null, reading: s.read_status === 'waiting' || s.read_status === 'reading', n: s.n });
   }
 
@@ -114,6 +139,17 @@ export async function dayCheck(db: DB, bid: string, day: string): Promise<DayChe
     const r = near.sort((a, b) => Math.abs(a.posted_at - p.at) - Math.abs(b.posted_at - p.at))[0];
     if (r) { used.set(`${p.uploadId}#${p.n}`, r); taken.add(r.id); }
   }
+  // Same amount, but the time on the screenshot is far off (3 Dec 2026: a time misread, 18:07 as 21:07): paired when it is
+  // the only such screenshot and the only such bank credit of the shift, and shown as one item, not two.
+  const qr0 = new Set([...used.values()].map((r) => r.account_id));
+  const timeOff = new Set<string>();
+  const loose = pays.filter((x) => !used.has(`${x.uploadId}#${x.n}`) && x.paise != null && !x.reading && !x.utr);   // a UTR not in the bank stays not found
+  for (const p of loose) {
+    const cands = rows.filter((x) => !taken.has(x.id) && x.kind === 'upi_in' && x.amount_paise === p.paise && x.posted_at >= w.from && x.posted_at < w.to
+      && (!qr0.size || qr0.has(x.account_id)));
+    if (cands.length !== 1 || loose.filter((q) => q.paise === p.paise).length !== 1) continue;
+    used.set(`${p.uploadId}#${p.n}`, cands[0]); taken.add(cands[0].id); timeOff.add(`${p.uploadId}#${p.n}`);
+  }
   // The account the screenshots are paid into: the one their payments were found in (all bank accounts if none yet).
   const qr = new Set([...used.values()].map((r) => r.account_id));
   const qrAccounts = qr.size ? [...qr] : [...new Set(rows.map((r) => r.account_id))];
@@ -123,21 +159,52 @@ export async function dayCheck(db: DB, bid: string, day: string): Promise<DayChe
 
   const items: UpiItem[] = [];
   let found = 0, foundPaise = 0, waiting = 0;
+  // How the bank stands for each screenshot (its first payment that is not found, else found), for Needs you.
+  const bankOf = new Map<string, { bank: NeedsItem['bank']; bankPaise: number | null; bankAt: number | null; shotAt: number }>();
+  const byOf = new Map(mine.map((u) => [u.id, u.staff_name]));
   for (const p of pays) {
     const r = used.get(`${p.uploadId}#${p.n}`);
-    const base = { what: p.what, shotPaise: p.paise, utr: p.utr, at: p.at, uploadId: p.uploadId, ...(p.n > 1 ? { n: p.n } : {}) };
-    if (r && r.amount_paise === p.paise) { found += 1; foundPaise += r.amount_paise; continue; }
-    if (r) { items.push({ ...base, state: 'differs', bankPaise: r.amount_paise }); continue; }
+    const base = { what: p.what, refs: p.refs, by: byOf.get(p.uploadId) ?? null, shotPaise: p.paise, utr: p.utr, at: p.at, uploadId: p.uploadId, ...(p.n > 1 ? { n: p.n } : {}) };
+    const note = (bank: NeedsItem['bank'], paise: number | null, at: number | null) => {
+      if (!bankOf.has(p.uploadId) || bankOf.get(p.uploadId)!.bank === 'found') bankOf.set(p.uploadId, { bank, bankPaise: paise, bankAt: at, shotAt: p.at });
+    };
+    if (r && r.amount_paise === p.paise) {
+      found += 1; foundPaise += r.amount_paise;
+      note(timeOff.has(`${p.uploadId}#${p.n}`) ? 'timeDiffers' : 'found', r.amount_paise, r.posted_at);
+      continue;
+    }
+    if (r) { items.push({ ...base, state: 'differs', bankPaise: r.amount_paise }); note('differs', r.amount_paise, r.posted_at); continue; }
     const state: UpiState = p.reading ? 'reading' : bankUpTo == null || bankUpTo < p.at + NEAR ? 'waiting' : 'notInBank';
     if (state === 'waiting' || state === 'reading') waiting += 1;
     items.push({ ...base, state, bankPaise: null });
+    note(state, null, null);
   }
   // Lines with no screenshot at all.
   const ticked = new Set(links.map((k) => k.target_key));
   for (const l of upiLines) {
     if ([l.bill_id, l.payment_id, l.advance_id].some((k) => k && ticked.has(k))) continue;
-    items.push({ state: 'noShot', what: [nameOf(l)], shotPaise: null, bankPaise: l.amount_paise, utr: null, at: l.paid_at });
+    items.push({ state: 'noShot', what: [nameOf(l)], refs: [refOf(l)], by: null, shotPaise: null, bankPaise: l.amount_paise, utr: null, at: l.paid_at });
   }
+
+  // Needs you: this day's screenshots whose amount is not what was ticked, still open (staff to explain, or the owner to close).
+  const open = mine.filter((u) => u.status === 'needs' || u.status === 'explained');
+  const openIds = new Set(open.map((u) => u.id));
+  const msgs = open.length ? (await all<{ target_id: string; from_side: string; by_name: string; at: number; text: string | null; photo: number }>(db,
+    `SELECT m.target_id, m.from_side, m.by_name, m.at, m.text, m.file_key IS NOT NULL AS photo FROM proof_messages m JOIN proof_uploads u ON u.id = m.target_id
+     WHERE m.business_id = ? AND m.target_kind = 'upload' AND u.business_id = ? AND u.shift_day BETWEEN ? AND ? ORDER BY m.at`, bid, bid, addDays(day, -1), addDays(day, 2)))
+    .filter((m) => openIds.has(m.target_id)) : [];
+  const needs: NeedsItem[] = open.map((u) => {
+    const b = bankOf.get(u.id);
+    return { uploadId: u.id, refs: refsOf(keysOf.get(u.id) ?? []), by: u.staff_name, at: u.created_at, tickedPaise: u.ticked_paise, shotPaise: u.amount_paise,
+      diffPaise: u.diff_paise ?? (u.amount_paise == null ? null : u.amount_paise - u.ticked_paise), status: u.status as NeedsItem['status'], reason: u.reason,
+      reasonLabel: u.reason ? REASONS[u.reason as keyof typeof REASONS] ?? u.reason : null, remark: u.remark, note: u.close_note, utr: u.utr,
+      timeUnsure: /\btime\b/i.test(u.read_note ?? ''), bank: b?.bank ?? 'waiting', bankPaise: b?.bankPaise ?? null, bankAt: b?.bankAt ?? null, shotAt: b?.shotAt ?? null,
+      messages: msgs.filter((m) => m.target_id === u.id).map((m) => ({ from: m.from_side, by: m.by_name, at: m.at, text: m.text, photo: !!m.photo })) };
+  }).sort((a, b) => (a.status === b.status ? a.at - b.at : a.status === 'needs' ? -1 : 1));
+  // A screenshot in Needs you is not listed again under UPI.
+  const listed = items.filter((i) => !i.uploadId || !openIds.has(i.uploadId));
+  items.length = 0;
+  items.push(...listed);
   const order: Record<UpiItem['state'], number> = { notInBank: 0, differs: 1, noShot: 2, reading: 3, waiting: 4, found: 5 };
   items.sort((a, b) => order[a.state] - order[b.state] || (a.at ?? 0) - (b.at ?? 0));
 
@@ -189,11 +256,11 @@ export async function dayCheck(db: DB, bid: string, day: string): Promise<DayChe
     state: !cashPaise && !close && !book.length ? 'none' : !close ? 'notClosed' : !close.drawer_counted ? 'notCounted' : diff ? (diff < 0 ? 'short' : 'extra') : 'done' };
 
   const upiLeft = items.filter((i) => i.state === 'notInBank' || i.state === 'differs' || i.state === 'noShot').length;
-  const left = upiLeft + bankNoBill.length + card.missing.length + (cash.state === 'done' || cash.state === 'none' ? 0 : 1);
+  const left = upiLeft + needs.length + bankNoBill.length + card.missing.length + (cash.state === 'done' || cash.state === 'none' ? 0 : 1);
   const wait = waiting + (card.state === 'noReport' ? 1 : 0);
   return {
     day, sales,
     upi: { n: pays.length, paise: pays.reduce((t, p) => t + (p.paise ?? 0), 0), found, foundPaise, waiting, items, bankUpTo },
-    bankNoBill, card, cash, left, waiting: wait, status: left ? 'sort' : wait ? 'waiting' : 'done',
+    needs, bankNoBill, card, cash, left, waiting: wait, status: left ? 'sort' : wait ? 'waiting' : 'done',
   };
 }
