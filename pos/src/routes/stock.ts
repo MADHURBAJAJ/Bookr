@@ -390,7 +390,10 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
   // after the typed "Goods came on", the person is asked once: "Were these counted?" Yes: the goods go in just before
   // that count (or at "Goods came on" if earlier). No: just after it (or at "Goods came on" if later). Otherwise as typed.
   if (!opening) {
-    const billDate = data.billId ? await one<{ d: string | null }>(db, "SELECT json_extract(read_json, '$.billDate') AS d FROM purchase_bills WHERE id = ? AND business_id = ?", data.billId, bid) : null;
+    // The bill's date as typed (when it could not be read, the screens ask for it; owner, 3 Dec 2026), else as read.
+    const typedDate = typeof data.billDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.billDate) ? data.billDate : null;
+    if (typedDate && Date.parse(`${typedDate}T00:00:00+05:30`) > now.t) fail(400, 'The bill date cannot be in the future.');
+    const billDate = typedDate ? { d: typedDate } : data.billId ? await one<{ d: string | null }>(db, "SELECT json_extract(read_json, '$.billDate') AS d FROM purchase_bills WHERE id = ? AND business_id = ?", data.billId, bid) : null;
     const dayStart = billDate?.d && /^\d{4}-\d{2}-\d{2}$/.test(billDate.d) ? Date.parse(`${billDate.d}T00:00:00+05:30`) : null;
     const from = dayStart ?? cameAt;
     const ids = [...new Set((data.lines as unknown[]).map((x) => (x as Record<string, unknown>)?.itemId).filter((x): x is string => typeof x === 'string'))];

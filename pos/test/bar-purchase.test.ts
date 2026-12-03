@@ -88,6 +88,24 @@ describe('bar purchase on the phone', () => {
   });
 });
 
+describe('a bill date typed by hand', () => {
+  it('asks the same question when the date could not be read but was typed, and refuses a future date', async () => {
+    const s = await setupBusiness();
+    const { B, owner, ok, businessId } = s;
+    const bar = (await ok(owner.post(`${B}/stock/stores`, { name: 'Bar', kind: 'bar' }))).id;
+    const beer = (await ok(owner.post(`${B}/stock/items`, { name: 'Sample Lager', unit: 'pcs', packName: 'box', packSize: 24 }))).id;
+    const t = Date.now(); const countAt = t - 11 * 3_600_000;
+    const yday = new Date(t - 24 * 3_600_000 + 19_800_000).toISOString().slice(0, 10);
+    const tomorrow = new Date(t + 48 * 3_600_000 + 19_800_000).toISOString().slice(0, 10);
+    await q("INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, counted_qty, shift_day, at) VALUES (?, ?, ?, ?, 'count', 48, 48, ?, ?)", crypto.randomUUID(), businessId, beer, bar, yday, countAt);
+    const body = { storeId: bar, vendor: 'Sample Wines', lines: [{ itemId: beer, packs: 2 }] };
+    expect((await owner.post(`${B}/stock/purchases`, { ...body, billDate: tomorrow })).status).toBe(400);
+    expect((await owner.post(`${B}/stock/purchases`, { ...body, billDate: yday })).json).toMatchObject({ code: 'counted_since', billDate: yday });
+    await ok(owner.post(`${B}/stock/purchases`, { ...body, billDate: yday, counted: 'yes' }));
+    expect((await q('SELECT sum(qty) AS n FROM stock_moves WHERE business_id = ? AND item_id = ?', businessId, beer))[0].n).toBe(48);
+  });
+});
+
 describe('counts approved oldest first, and the earlier count shown', () => {
   it('refuses a newer count while an older one waits, and tells each item what the older count found', async () => {
     const s = await setupBusiness();
