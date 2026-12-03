@@ -735,9 +735,9 @@ stockRoutes.get(`${B}/stock/report`, requireAction('stock.edit'), async (c) => {
   const from = date({ d: c.req.query('from') ?? '' }, 'd', 'From');
   const to = date({ d: c.req.query('to') ?? '' }, 'd', 'To');
   const s = await store(db, bid, c.req.query('storeId'));
-  const rows = await all<{ id: string; name: string; unit: string; pack_size: number; cost_per_pack_paise: number; opening: number; purchase: number; transfer_in: number;
+  const rows = await all<{ id: string; name: string; unit: string; pack_name: string; pack_size: number; cost_per_pack_paise: number; opening: number; purchase: number; transfer_in: number;
     transfer_out: number; sale: number; waste: number; count: number }>(db, `
-    SELECT i.id, i.name, coalesce(i.unit_name, i.unit) AS unit, i.pack_size, i.cost_per_pack_paise,
+    SELECT i.id, i.name, coalesce(i.unit_name, i.unit) AS unit, i.pack_name, i.pack_size, i.cost_per_pack_paise,
       coalesce(sum(CASE WHEN m.shift_day < ? THEN m.qty END), 0) AS opening,
       coalesce(sum(CASE WHEN m.shift_day BETWEEN ? AND ? AND m.kind = 'purchase' THEN m.qty END), 0) AS purchase,
       coalesce(sum(CASE WHEN m.shift_day BETWEEN ? AND ? AND m.kind = 'transfer_in' THEN m.qty END), 0) AS transfer_in,
@@ -750,7 +750,7 @@ stockRoutes.get(`${B}/stock/report`, requireAction('stock.edit'), async (c) => {
   const items = rows.map((r) => {
     const closing = r.opening + r.purchase + r.transfer_in + r.transfer_out + r.sale + r.waste + r.count;
     const v = (q: number) => Math.round((q * r.cost_per_pack_paise) / r.pack_size);
-    return { id: r.id, name: r.name, unit: r.unit, opening: r.opening, received: r.purchase, transferIn: r.transfer_in, transferOut: -r.transfer_out, sold: -r.sale,
+    return { id: r.id, name: r.name, unit: r.unit, packName: r.pack_name, packSize: r.pack_size, opening: r.opening, received: r.purchase, transferIn: r.transfer_in, transferOut: -r.transfer_out, sold: -r.sale,
       waste: -r.waste, variance: r.count, closing, closingValuePaise: v(Math.max(0, closing)), varianceValuePaise: v(r.count), wasteValuePaise: v(-r.waste),
       soldValuePaise: v(-r.sale) };
   }).filter((x) => x.opening || x.received || x.transferIn || x.transferOut || x.sold || x.waste || x.variance || x.closing);
@@ -767,4 +767,73 @@ stockRoutes.get(`${B}/stock/report`, requireAction('stock.edit'), async (c) => {
     cost = { salesPaise: sales!.p, expectedCostPaise: expected, wastePaise: sum('wasteValuePaise'), missingPaise: -sum('varianceValuePaise'), actualCostPaise: actual };
   }
   return c.json({ from, to, store: s, items, cost });
+});
+
+/**
+ * Stock › Report, day by day (owner, 3 Dec 2026): for shifts from..to and one store, each item's count difference per shift
+ * (the same count moves as the Variance column, split by day), and every count of it with what led up to it: the last count,
+ * what came in and was sold since, what the book said, what was counted. Feeds the screen and the item-by-item PDF.
+ */
+stockRoutes.get(`${B}/stock/report/days`, requireAction('stock.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const db = c.env.DB;
+  const from = date({ d: c.req.query('from') ?? '' }, 'd', 'From');
+  const to = date({ d: c.req.query('to') ?? '' }, 'd', 'To');
+  if (from > to) fail(400, 'From must be on or before To.');
+  const s = await store(db, bid, c.req.query('storeId'));
+  const b = await loadBusiness(db, bid);
+  const items = await all<{ id: string; name: string; unit: string; pack_name: string; pack_size: number; category: string | null; cost_per_pack_paise: number }>(db,
+    `SELECT id, name, coalesce(unit_name, unit) AS unit, pack_name, pack_size, category, cost_per_pack_paise FROM stock_items WHERE business_id = ?`, bid);
+  const moves = await all<{ item_id: string; kind: string; qty: number; counted_qty: number | null; at: number; shift_day: string; by_name: string | null }>(db,
+    `SELECT m.item_id, m.kind, m.qty, m.counted_qty, m.at, m.shift_day, coalesce(st.name, sv.name) AS by_name FROM stock_moves m
+     LEFT JOIN staff st ON st.id = m.by_staff LEFT JOIN servers sv ON sv.id = m.by_server
+     WHERE m.business_id = ? AND m.store_id = ? AND m.shift_day <= ? ORDER BY m.at`, bid, s.id, to);
+  // Approved counts, so a count that agreed (no move) still shows as a count.
+  const lines = await all<{ item_id: string; counted: number; at: number; by_name: string | null }>(db,
+    `SELECT l.item_id, l.place1 + l.place2 AS counted, CASE WHEN k.mode = 'after_shift' THEN coalesce(k.counted_at, l.at) ELSE l.at END AS at,
+       coalesce(st.name, sv.name) AS by_name FROM stock_count_lines l JOIN stock_counts k ON k.id = l.count_id
+     LEFT JOIN staff st ON st.id = k.by_staff LEFT JOIN servers sv ON sv.id = k.by_server
+     WHERE k.business_id = ? AND k.store_id = ? AND k.status = 'approved'`, bid, s.id);
+  type Ev = { at: number; day: string; by: string | null; counted: number | null; diff: number };
+  const evs = new Map<string, Map<number, Ev>>();
+  const evOf = (item: string, at: number, day: string) => {
+    const m = evs.get(item) ?? new Map<number, Ev>();
+    evs.set(item, m);
+    const e = m.get(at) ?? { at, day, by: null, counted: null, diff: 0 };
+    m.set(at, e);
+    return e;
+  };
+  // The shift the count fell in (not clock(), which moves times after a day close to the next shift).
+  for (const l of lines) { const e = evOf(l.item_id, l.at, shiftDayAt(l.at, b.shift_start_hour)); e.counted = l.counted; e.by = l.by_name; }
+  for (const m of moves) if (m.kind === 'count') { const e = evOf(m.item_id, m.at, m.shift_day); e.day = m.shift_day; e.diff += m.qty; e.counted ??= m.counted_qty; e.by ??= m.by_name; }
+  const byItem = new Map<string, typeof moves>();
+  for (const m of moves) { const x = byItem.get(m.item_id) ?? []; x.push(m); byItem.set(m.item_id, x); }
+  const days = new Set<string>();
+  const out = [];
+  for (const i of items) {
+    const list = [...(evs.get(i.id)?.values() ?? [])].sort((x, y) => x.at - y.at);
+    if (!list.some((e) => e.day >= from && e.day <= to)) continue;
+    const mv = byItem.get(i.id) ?? [];
+    const v = (q: number) => Math.round((q * i.cost_per_pack_paise) / i.pack_size);
+    const counts = [];
+    const byDay: Record<string, number> = {};
+    let prev: Ev | null = null;
+    for (const e of list) {
+      if (e.day >= from && e.day <= to) {
+        const since = (k: string[], sign: number) => mv.filter((m) => k.includes(m.kind) && m.at > (prev?.at ?? 0) && m.at <= e.at).reduce((t, m) => t + sign * m.qty, 0);
+        const counted = e.counted ?? 0;
+        counts.push({ at: e.at, day: e.day, by: e.by, last: prev ? prev.counted : null, lastAt: prev?.at ?? null,
+          received: since(['purchase', 'transfer_in'], 1), sold: since(['sale'], -1), out: since(['waste', 'transfer_out'], -1),
+          shouldBe: counted - e.diff, counted, diff: e.diff, valuePaise: v(e.diff) });
+        if (e.diff) { byDay[e.day] = (byDay[e.day] ?? 0) + e.diff; }
+        days.add(e.day);
+      }
+      prev = e;
+    }
+    const total = Object.values(byDay).reduce((t, q) => t + q, 0);
+    out.push({ id: i.id, name: i.name, category: i.category ?? 'Other', unit: i.unit, packName: i.pack_name, packSize: i.pack_size, costPerPackPaise: i.cost_per_pack_paise,
+      byDay, total, totalValuePaise: v(total), counts });
+  }
+  out.sort((x, y) => x.category.localeCompare(y.category) || x.name.localeCompare(y.name));
+  return c.json({ from, to, store: s, days: [...days].sort(), items: out });
 });
