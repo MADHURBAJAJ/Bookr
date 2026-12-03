@@ -4,6 +4,7 @@ import type { AppEnv } from '../types';
 import { all, newId, now, one, stmt } from '../db';
 import { body, fail, text } from '../http';
 import { addDays, istDay } from '../time';
+import { BookError, bookLines, doneLines, skipLine, toBook, undoLine } from '../bankBook';
 import { GROUPS, LEDGER_START, books, dayBook, ledgerEntries, ledgerList, mapSection, openingSaved, openingSuggest, saveOpening, sections, type Group } from '../ledger';
 
 /** Full accounts (3 Dec 2026): Day book, Ledgers, Opening and Sales sections. Owner and Accountant only, per business. */
@@ -83,4 +84,44 @@ ledgerRoutes.put(`${P}/sections`, requireRole('ledger.post'), async (c) => {
   const bid = c.get('businessId');
   if (!await one(c.env.DB, "SELECT 1 FROM ledgers WHERE id = ? AND business_id = ? AND grp IN ('sales', 'direct_income')", ledgerId, bid)) fail(400, 'Choose a sales ledger.');
   return c.json({ reposted: await mapSection(c.env.DB, bid, section, ledgerId) });
+});
+
+// ---------- Bank to book (3 Dec 2026): payments out of the bank, booked from the statement.
+
+ledgerRoutes.get(`${P}/bank`, requireRole('ledger.view'), async (c) => {
+  const db = c.env.DB, bid = c.get('businessId');
+  return c.json({ ...(await toBook(db, bid)), done: await doneLines(db, bid) });
+});
+
+ledgerRoutes.post(`${P}/bank/book`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  if (!Array.isArray(data.items) || !data.items.length || data.items.length > 100) fail(400, 'Send the lines to book.');
+  const results: { rowIds: string[]; voucherId?: string; error?: string }[] = [];
+  for (const raw of data.items as Record<string, unknown>[]) {
+    const rowIds = Array.isArray(raw?.rowIds) ? raw.rowIds.filter((x): x is string => typeof x === 'string') : [];
+    const lines = Array.isArray(raw?.lines) ? (raw.lines as Record<string, unknown>[]).map((l) => ({ ledgerId: String(l?.ledgerId ?? ''), paise: l?.paise as number })) : [];
+    try {
+      results.push({ rowIds, voucherId: await bookLines(c.env.DB, c.get('businessId'), c.get('user').id,
+        { rowIds, lines, remember: raw.remember === true, note: typeof raw.note === 'string' ? raw.note.trim().slice(0, 120) || null : null }) });
+    } catch (e) {
+      if (!(e instanceof BookError)) throw e;
+      results.push({ rowIds, error: e.message });
+    }
+  }
+  return c.json({ results });
+});
+
+ledgerRoutes.post(`${P}/bank/skip`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const rowId = text(data, 'rowId', 'Bank line')!;
+  const note = text(data, 'note', 'Why', { max: 200 })!;
+  try { await skipLine(c.env.DB, c.get('businessId'), c.get('user').id, rowId, note); } catch (e) { if (e instanceof BookError) fail(400, e.message); throw e; }
+  return c.json({ ok: true });
+});
+
+ledgerRoutes.post(`${P}/bank/undo`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const rowId = text(data, 'rowId', 'Bank line')!;
+  try { await undoLine(c.env.DB, c.get('businessId'), rowId); } catch (e) { if (e instanceof BookError) fail(400, e.message); throw e; }
+  return c.json({ ok: true });
 });

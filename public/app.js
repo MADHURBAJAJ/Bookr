@@ -260,6 +260,7 @@ const NAV = [
   // Restaurant POS (approved 14 Nov 2026): its bills, receipts and shift closes, and Connect POS.
   { key: 'pos', label: 'POS', needs: 'sales.view', group: 'Daily work', when: (b) => !b.cashBooks },
   // Full accounts (3 Dec 2026): the double-entry books, in the New menu only (Owner and Accountant).
+  { key: 'banktobook', label: 'Bank to book', needs: 'ledger.view', group: 'Books', fresh: true },
   { key: 'daybook', label: 'Day book', needs: 'ledger.view', group: 'Books', fresh: true },
   { key: 'ledgers', label: 'Ledgers', needs: 'ledger.view', group: 'Books', fresh: true },
   { key: 'opening', label: 'Opening', needs: 'ledger.view', group: 'Books', fresh: true },
@@ -13596,6 +13597,7 @@ async function routeInner() {
       if (screen === 'daybook') return biz.actions.includes('ledger.view') ? dayBookView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'ledgers') return biz.actions.includes('ledger.view') ? ledgersView(biz, parts[3], query) : go(home(biz));
       if (screen === 'opening') return biz.actions.includes('ledger.view') ? openingView(biz) : go(home(biz));
+      if (screen === 'banktobook') return biz.actions.includes('ledger.view') ? bankToBookView(biz) : go(home(biz));
       if (screen === 'sections') return biz.actions.includes('ledger.view') ? sectionsView(biz) : go(home(biz));
       if (screen === 'days') return biz.actions.includes('bank.link') && !biz.cashBooks ? daysView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'whatsapp') return biz.actions.includes('wa.review') ? whatsappView(biz, query) : go(home(biz));
@@ -13774,6 +13776,123 @@ async function openingView(biz) {
     try { await api('PUT', `/businesses/${biz.id}/ledger/opening`, { lines }); m.textContent = 'Saved.'; }
     catch (err) { showError(m, err); }
   });
+}
+
+/** Bank to book (3 Dec 2026): payments out of the bank from the books start, each with Bookr's ledger; a person books. */
+const BTB_STATE = { sure: ['Sure', 'ok', 'booked this way before, usual amount'], check: ['Check', 'w', 'a guess, or not the usual amount'],
+  ask: ['Ask', 'bad', 'no clue from the bank line: you choose'], transfer: ['Transfer', 'ok', 'to your own account: a Contra, not an expense'] };
+const LEDGER_OPT_GROUPS = [['Purchases (direct)', ['direct_expenses']], ['Expenses', ['indirect_expenses']], ['Directors and capital', ['capital']],
+  ['Loans and advances', ['loans', 'current_liabilities', 'current_assets', 'deposits', 'sundry_creditors', 'sundry_debtors']], ['Bank and cash', ['bank', 'cash']],
+  ['Other', ['fixed_assets', 'duties_taxes', 'suspense', 'sales', 'direct_income', 'indirect_income']]];
+async function bankToBookView(biz) {
+  const r = await api('GET', `/businesses/${biz.id}/ledger/bank`);
+  const ed = biz.actions.includes('ledger.post');
+  const bankShort = (n) => (/huf/i.test(n) ? 'HUF' : n.split(/\s+/)[0].toUpperCase());
+  const hm = (ms) => new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
+  const shortDay = (d) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+  const opts = (sel) => html`<option value="">Choose…</option>${LEDGER_OPT_GROUPS.map(([label, gs]) => {
+    const ls = r.ledgers.filter((l) => gs.includes(l.grp));
+    return ls.length ? html`<optgroup label="${label}">${ls.map((l) => html`<option value="${l.id}" ${l.id === sel ? 'selected' : ''}>${l.name}</option>`)}</optgroup>` : '';
+  })}`;
+  const fee = (it) => it.kind === 'upi_fee';
+  const groups = [['sure', r.items.filter((i) => i.s.state === 'sure' && !fee(i))], ['check', r.items.filter((i) => i.s.state === 'check')],
+    ['ask', r.items.filter((i) => i.s.state === 'ask' && !fee(i))], ['transfer', r.items.filter((i) => i.s.state === 'transfer')], ['fees', r.items.filter(fee)]];
+  const sum = (xs) => xs.reduce((t, i) => t + i.paise, 0);
+  const key = (it) => it.rowIds[0];
+  const row = (it) => html`<tr data-btb="${key(it)}">
+      <td>${ed ? html`<input type="checkbox" data-tick ${it.s.state === 'sure' || it.s.state === 'transfer' ? 'checked' : ''}>` : ''}</td>
+      <td style="white-space:nowrap">${shortDay(it.day)}${fee(it) ? '' : html` <span class="s">${hm(it.at)}</span>`}</td>
+      <td>${bankShort(it.account)}</td>
+      <td>${it.paidTo}${it.vpa ? html` <span class="s">· ${it.vpa}</span>` : ''}</td>
+      <td class="r">${money(it.paise)}</td>
+      <td>${ed ? html`<select data-led style="max-width:170px">${opts(it.s.ledgerId)}</select>` : r.ledgers.find((l) => l.id === it.s.ledgerId)?.name ?? '–'}</td>
+      <td class="s ${it.s.why.includes('usual') ? 'w' : ''}">${it.s.why}</td>
+      <td class="acts">${ed ? html`<button type="button" data-book>Book</button><button type="button" data-more>⋯</button>` : ''}</td></tr>
+    <tr class="th-row" data-btbmore="${key(it)}" hidden><td></td><td colspan="7">
+      ${it.key && it.rowIds.length === 1 ? html`<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-remember ${it.s.state === 'check' || it.s.state === 'ask' ? 'checked' : ''}>
+        Next time, ${it.vpa ?? it.paidTo} is the ledger chosen</label>` : ''}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"><span class="s">Split</span>
+        ${[0, 1, 2].map((n) => html`<select data-splitl="${n}" style="max-width:160px">${opts(n === 0 ? it.s.ledgerId : null)}</select><input class="amt" data-splitp="${n}" inputmode="decimal" placeholder="₹">`)}
+        <button type="button" data-split>Book split</button></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"><span class="s">Skip</span><input data-skipnote maxlength="200" placeholder="why: not an expense, refund…" style="flex:1 1 200px">
+        <button type="button" data-skip>Skip</button></div>
+      <div class="form-msg" data-msg></div></td></tr>`;
+  const head = (k, xs) => {
+    const [label, cls, why] = k === 'fees' ? ['UPI charges', 'ok', 'one line per account and day'] : BTB_STATE[k];
+    return html`<tr class="grp"><td colspan="6"><span class="${cls}">${label}</span> <span class="s">· ${xs.length} · ₹ ${money(sum(xs))} · ${why}</span></td>
+      <td colspan="2" class="r">${ed && (k === 'sure' || k === 'fees' || k === 'transfer') ? html`<button type="button" class="btn plain" data-bookall="${k}" style="min-height:28px;padding:2px 10px">Book ticked</button>` : ''}</td></tr>`;
+  };
+  const tile = (label, xs) => html`<div class="card" style="gap:2px;padding:10px"><div class="tiny">${label}</div><div style="font-weight:600">${xs.length} · ₹ ${money(sum(xs))}</div></div>`;
+  const accts = [...new Set(r.items.map((i) => i.account))];
+  render(shell(biz, 'banktobook', 'Bank to book', `Payments out of the bank from ${dayLabel(r.start)} · ${r.items.reduce((t, i) => t + i.lines, 0)} lines${accts.length ? ` · ${accts.map(bankShort).join(', ')}` : ''}`, html`
+    <div id="btbmsg"></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px">${groups.map(([k, xs]) => tile(k === 'fees' ? 'UPI charges' : BTB_STATE[k][0], xs))}</div>
+    <section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th></th><th>Day</th><th>Bank</th><th>Paid to</th><th class="r">Dr ₹</th><th>Ledger</th><th>Why</th><th></th></tr></thead><tbody>
+      ${groups.filter(([, xs]) => xs.length).map(([k, xs]) => html`${head(k, xs)}${xs.map(row)}`)}
+      ${!r.items.length ? html`<tr><td colspan="8" class="s">Nothing to book. Every payment from ${dayLabel(r.start)} is booked.</td></tr>` : ''}
+    </tbody></table></div></section>
+    ${r.done.length ? html`<section class="card"><details><summary style="font-weight:600;cursor:pointer">Booked and skipped · ${r.done.length}</summary>
+      <table class="dcl"><tbody>${r.done.map((d) => html`<tr><td>${shortDay(d.day)}</td><td>${d.description.slice(0, 48)}</td><td class="r">${money(d.paise)}</td>
+        <td>${d.voucherId ? d.ledgers : html`<span class="s">Skipped · ${d.note}</span>`}</td><td class="acts">${ed ? html`<button type="button" data-undo="${d.rowId}">Undo</button>` : ''}</td></tr>`)}</tbody></table></details></section>` : ''}`));
+  wireShell();
+  const byKey = new Map(r.items.map((i) => [key(i), i]));
+  const tr = (k) => document.querySelector(`[data-btb="${k}"]`);
+  const more = (k) => document.querySelector(`[data-btbmore="${k}"]`);
+  const msgOf = (k) => more(k).querySelector('[data-msg]');
+  const itemFor = (k) => {
+    const it = byKey.get(k);
+    const ledgerId = tr(k).querySelector('[data-led]').value;
+    return ledgerId ? { rowIds: it.rowIds, lines: [{ ledgerId, paise: it.paise }], remember: !!more(k).querySelector('[data-remember]')?.checked } : null;
+  };
+  const send = async (items, keys) => {
+    const top = document.getElementById('btbmsg');
+    try {
+      const { results } = await api('POST', `/businesses/${biz.id}/ledger/bank/book`, { items });
+      const bad = results.filter((x) => x.error);
+      if (!bad.length) return route();
+      top.className = 'note bad';
+      top.textContent = `${results.length - bad.length} booked. ${bad.length} not: ${[...new Set(bad.map((b) => b.error))].join(' · ')}`;
+      setTimeout(route, 3000);
+    } catch (err) { showError(keys.length === 1 ? (more(keys[0]).hidden = false, msgOf(keys[0])) : top, err); }
+  };
+  document.querySelectorAll('[data-btb]').forEach((el) => {
+    const k = el.dataset.btb;
+    el.querySelector('[data-more]')?.addEventListener('click', () => { more(k).hidden = !more(k).hidden; });
+    el.querySelector('[data-book]')?.addEventListener('click', () => {
+      const item = itemFor(k);
+      if (!item) { more(k).hidden = false; msgOf(k).textContent = 'Choose a ledger.'; return; }
+      send([item], [k]);
+    });
+  });
+  document.querySelectorAll('[data-btbmore]').forEach((el) => {
+    const k = el.dataset.btbmore;
+    el.querySelector('[data-split]')?.addEventListener('click', () => {
+      const it = byKey.get(k);
+      const lines = [0, 1, 2].map((n) => ({ ledgerId: el.querySelector(`[data-splitl="${n}"]`).value, paise: parsePaiseText(el.querySelector(`[data-splitp="${n}"]`).value || 'x') }))
+        .filter((l) => l.ledgerId || l.paise);
+      if (!lines.length || lines.some((l) => !l.ledgerId || !l.paise || l.paise <= 0)) { msgOf(k).textContent = 'Each part needs a ledger and an amount.'; return; }
+      const got = lines.reduce((t, l) => t + l.paise, 0);
+      if (got !== it.paise) { msgOf(k).textContent = `The parts add up to ₹ ${money(got)}; the bank line is ₹ ${money(it.paise)}.`; return; }
+      send([{ rowIds: it.rowIds, lines }], [k]);
+    });
+    el.querySelector('[data-skip]')?.addEventListener('click', async () => {
+      const note = el.querySelector('[data-skipnote]').value.trim();
+      if (!note) { msgOf(k).textContent = 'Say why it is skipped.'; return; }
+      try { for (const rowId of byKey.get(k).rowIds) await api('POST', `/businesses/${biz.id}/ledger/bank/skip`, { rowId, note }); route(); }
+      catch (err) { showError(msgOf(k), err); }
+    });
+  });
+  document.querySelectorAll('[data-bookall]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.bookall;
+    const xs = groups.find(([g]) => g === k)[1].filter((i) => tr(key(i)).querySelector('[data-tick]')?.checked);
+    const items = xs.map((i) => itemFor(key(i)));
+    if (!xs.length) return;
+    if (items.some((x) => !x)) { document.getElementById('btbmsg').textContent = 'A ticked line has no ledger.'; return; }
+    send(items, xs.map(key));
+  }));
+  document.querySelectorAll('[data-undo]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('POST', `/businesses/${biz.id}/ledger/bank/undo`, { rowId: b.dataset.undo }); route(); } catch (err) { showError(document.getElementById('btbmsg'), err); }
+  }));
 }
 
 /** Sales sections: each POS menu section and the sales ledger its items go to. Changing one re-posts those bills. */
