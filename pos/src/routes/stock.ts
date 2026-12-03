@@ -390,20 +390,42 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
   // after the typed "Goods came on", the person is asked once: "Were these counted?" Yes: the goods go in just before
   // that count (or at "Goods came on" if earlier). No: just after it (or at "Goods came on" if later). Otherwise as typed.
   if (!opening) {
-    // The bill's date as typed (when it could not be read, the screens ask for it; owner, 3 Dec 2026), else as read.
+    // The bill's date as typed (when it could not be read, the screens ask for it; owner, 3 Dec 2026), else as read. When the
+    // bill also shows a time (read from the photo; owner, 3 Dec 2026), counts before that time are not asked about.
     const typedDate = typeof data.billDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.billDate) ? data.billDate : null;
     if (typedDate && Date.parse(`${typedDate}T00:00:00+05:30`) > now.t) fail(400, 'The bill date cannot be in the future.');
-    const billDate = typedDate ? { d: typedDate } : data.billId ? await one<{ d: string | null }>(db, "SELECT json_extract(read_json, '$.billDate') AS d FROM purchase_bills WHERE id = ? AND business_id = ?", data.billId, bid) : null;
-    const dayStart = billDate?.d && /^\d{4}-\d{2}-\d{2}$/.test(billDate.d) ? Date.parse(`${billDate.d}T00:00:00+05:30`) : null;
-    const from = dayStart ?? cameAt;
+    const read = data.billId ? await one<{ d: string | null; tm: string | null }>(db, "SELECT json_extract(read_json, '$.billDate') AS d, json_extract(read_json, '$.billTime') AS tm FROM purchase_bills WHERE id = ? AND business_id = ?", data.billId, bid) : null;
+    const d = typedDate ?? read?.d ?? null;
+    const okDate = d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
+    const tm = okDate && read?.d === okDate && typeof read?.tm === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(read.tm) ? read.tm : null;
+    const billAt = okDate ? Date.parse(`${okDate}T${tm ?? '00:00'}:00+05:30`) : null;
+    let from = billAt ?? cameAt;
+    // Asked one count at a time (owner, 3 Dec 2026): after "No, they were not counted" the screen asks again with `after`
+    // set to that count, and the next count since is asked about, until a Yes or no more counts.
+    let after: number | null = null;
+    if (data.after !== undefined && data.after !== null && data.after !== '') {
+      after = Number(data.after);
+      if (!Number.isInteger(after) || after > now.t) fail(400, 'Answer the question again.');
+      if (from === null || after + 1 > from) from = after + 1;
+    }
     const ids = [...new Set((data.lines as unknown[]).map((x) => (x as Record<string, unknown>)?.itemId).filter((x): x is string => typeof x === 'string'))];
     const k = from !== null && from < now.t && ids.length ? await firstCountSince(db, bid, storeId, ids, from, now.t) : null;
+    const ask = (at: number) => new HTTPException(409, { message: 'Were these counted in the bar count?', cause: { code: 'counted_since', countAt: String(at), billDate: okDate ?? '', billTime: tm ?? '' } });
+    if (k !== null && after !== null && data.counted === 'no') throw ask(k);
     if (k !== null) {
-      if (data.counted !== 'yes' && data.counted !== 'no') {
-        throw new HTTPException(409, { message: 'Were these counted in the bar count?', cause: { code: 'counted_since', countAt: String(k), billDate: billDate?.d ?? '' } });
-      }
-      const at = data.counted === 'yes' ? (cameAt !== null && cameAt < k ? cameAt : k - 60_000) : (cameAt !== null && cameAt > k ? cameAt : (cameAt === null ? now.t : k + 60_000));
+      if (data.counted !== 'yes' && data.counted !== 'no') throw ask(k);
+      let at: number;
+      if (data.counted === 'yes') {
+        // Before this count and after any count answered No: at "Goods came on" if that fits, else the bill's time, else
+        // a minute before the count.
+        const lo = after ?? -Infinity;
+        at = cameAt !== null && cameAt < k && cameAt > lo ? cameAt : (tm && billAt !== null && billAt < k && billAt > lo ? billAt : k - 60_000);
+      } else at = cameAt !== null && cameAt > k ? cameAt : (cameAt === null ? now.t : k + 60_000);
       if (at < now.t - 7 * 86_400_000) fail(400, 'That count is more than 7 days ago. Ask the manager to receive this bill on the PC.');
+      cameAt = Math.min(at, now.t);
+    } else if (after !== null && data.counted === 'no') {
+      // No more counts: after the last count answered No.
+      const at = cameAt !== null && cameAt > after ? cameAt : (cameAt === null ? now.t : after + 60_000);
       cameAt = Math.min(at, now.t);
     }
   }
@@ -473,6 +495,7 @@ const BillReading = z.object({
   vendor: z.string().nullable(),
   invoiceNo: z.string().nullable(),
   billDate: z.string().nullable(),
+  billTime: z.string().nullable(),
   totalRupees: z.number().nullable(),
   lines: z.array(z.object({
     description: z.string(),
@@ -487,7 +510,7 @@ const MAX_PHOTO = 5 * 1024 * 1024;
 function billInstructions(items: { id: string; name: string; unit: string; pack_name: string; pack_size: number }[]) {
   return `This is a photo of a supplier's bill (tax invoice or delivery bill) for a restaurant and bar in India.
 Read it and return:
-- vendor: the supplier's name as printed; invoiceNo: the bill or invoice number; billDate: the bill date as YYYY-MM-DD.
+- vendor: the supplier's name as printed; invoiceNo: the bill or invoice number; billDate: the bill date as YYYY-MM-DD; billTime: the time printed on the bill (bill time, invoice time) as HH:MM in 24 hours, or null if no time is printed.
 - totalRupees: the bill's grand total in rupees.
 - lines: one entry per item row on the bill, in order. description = the item as printed (name, size, brand).
   packs = how many packs were bought, counted in the pack of the matched stock item below (for example bottles or cases).

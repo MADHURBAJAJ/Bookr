@@ -88,6 +88,67 @@ describe('bar purchase on the phone', () => {
   });
 });
 
+describe('a late bill and two counts since its date (owner, 3 Dec 2026)', () => {
+  async function setup(mobile: string) {
+    const s = await setupBusiness();
+    const { B, owner, ok, businessId } = s;
+    const bar = (await ok(owner.post(`${B}/stock/stores`, { name: 'Bar', kind: 'bar' }))).id;
+    const beer = (await ok(owner.post(`${B}/stock/items`, { name: 'Sample Lager', unit: 'pcs', packName: 'box', packSize: 24 }))).id;
+    const srv = (await ok(owner.post(`${B}/servers`, { name: 'Sample Barman', phone: mobile, pin: '582945', access: ['bar_count'] }))).id;
+    const barman = await phone(businessId, mobile, '582945');
+    const t = Date.now();
+    // Two counts within the last day: one in the morning before the goods came, one after they came.
+    const first = t - 20 * 3_600_000; const second = t - 4 * 3_600_000; const came = t - 10 * 3_600_000;
+    for (const [at, n] of [[first, 5], [second, 53]]) await q("INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, counted_qty, shift_day, at) VALUES (?, ?, ?, ?, 'count', ?, ?, '2026-12-02', ?)", crypto.randomUUID(), businessId, beer, bar, n, n, at);
+    const ist = (ms: number) => new Date(ms + 19_800_000).toISOString();
+    const bill = async (withTime: boolean) => { const id = crypto.randomUUID();
+      await q("INSERT INTO purchase_bills (id, business_id, read_json, vendor, by_server, created_at) VALUES (?, ?, ?, 'Sample Wines', ?, ?)", id, businessId,
+        JSON.stringify({ vendor: 'Sample Wines', invoiceNo: 'S-9', billDate: ist(withTime ? came : first).slice(0, 10), billTime: withTime ? ist(came).slice(11, 16) : null, totalRupees: 3360, lines: [] }), srv, t);
+      return id; };
+    return { barman, businessId, beer, first, second, came, bill, billDate: ist(first).slice(0, 10), lines: [{ itemId: beer, packs: 2 }] };
+  }
+
+  it('after "No" asks about the next count; "Yes" there puts the goods between the two, with a correction at the second', async () => {
+    const x = await setup('9800055505');
+    const billId = await x.bill(false);
+    const body = { billId, vendor: 'Sample Wines', lines: x.lines, billDate: x.billDate };
+    // Only a date on the bill: the morning count is asked about first.
+    expect((await x.barman.post('/serve/purchase/receive', body)).json).toMatchObject({ code: 'counted_since', countAt: String(x.first) });
+    // No: asked about the next count.
+    expect((await x.barman.post('/serve/purchase/receive', { ...body, counted: 'no', after: x.first })).json).toMatchObject({ code: 'counted_since', countAt: String(x.second) });
+    const r = await x.barman.post('/serve/purchase/receive', { ...body, counted: 'yes', after: x.first });
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const moves = await q("SELECT kind, qty, at FROM stock_moves WHERE business_id = ? AND item_id = ? ORDER BY at, kind DESC, qty DESC", x.businessId, x.beer);
+    expect(moves).toEqual([{ kind: 'count', qty: 5, at: x.first }, { kind: 'purchase', qty: 48, at: x.second - 60_000 },
+      { kind: 'count', qty: 53, at: x.second }, { kind: 'count', qty: -48, at: x.second }]);
+    expect((await q('SELECT sum(qty) AS n FROM stock_moves WHERE business_id = ? AND item_id = ?', x.businessId, x.beer))[0].n).toBe(5 + 53);
+  });
+
+  it('"No" to every count puts the goods in now', async () => {
+    const x = await setup('9800055506');
+    const billId = await x.bill(false);
+    const body = { billId, vendor: 'Sample Wines', lines: x.lines, billDate: x.billDate };
+    await x.barman.post('/serve/purchase/receive', { ...body, counted: 'no', after: x.first });
+    const r = await x.barman.post('/serve/purchase/receive', { ...body, counted: 'no', after: x.second });
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const p = (await q("SELECT at FROM stock_moves WHERE business_id = ? AND kind = 'purchase'", x.businessId))[0];
+    expect(p.at).toBeGreaterThan(Date.now() - 60_000);
+    expect((await q("SELECT count(*) AS n FROM stock_moves WHERE business_id = ? AND kind = 'count'", x.businessId))[0].n).toBe(2);
+  });
+
+  it('a time on the bill skips the counts before it, and "Yes" places the goods at that time', async () => {
+    const x = await setup('9800055507');
+    const billId = await x.bill(true);
+    const body = { billId, vendor: 'Sample Wines', lines: x.lines, billDate: new Date(x.came + 19_800_000).toISOString().slice(0, 10) };
+    const ask = await x.barman.post('/serve/purchase/receive', body);
+    expect(ask.json).toMatchObject({ code: 'counted_since', countAt: String(x.second) });
+    expect(ask.json.billTime).toMatch(/^\d{2}:\d{2}$/);
+    await (async () => { const r = await x.barman.post('/serve/purchase/receive', { ...body, counted: 'yes' }); expect(r.status, JSON.stringify(r.json)).toBe(201); })();
+    const p = (await q("SELECT at FROM stock_moves WHERE business_id = ? AND kind = 'purchase'", x.businessId))[0];
+    expect(p.at).toBe(Math.floor(x.came / 60_000) * 60_000);
+  });
+});
+
 describe('a bill date typed by hand', () => {
   it('asks the same question when the date could not be read but was typed, and refuses a future date', async () => {
     const s = await setupBusiness();

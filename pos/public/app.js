@@ -6150,15 +6150,16 @@ actions.stReceive = async () => {
   // The bill date (owner, 3 Dec 2026): read from the photo, or typed. A late bill is then asked about, so stock is not doubled.
   if (!ui.rcOpening && !/^\d{4}-\d{2}-\d{2}$/.test(ui.rcBillDate ?? '')) throw new Error('Type the bill date, as printed on the bill.');
   try {
-    await api('POST', `${B()}/stock/purchases`, ui.rcOpening ? { storeId: ui.rcStore, opening: true, lines } : { storeId: ui.rcStore, vendor: ui.rcVendor, invoiceNo: ui.rcInv, billId: ui.rcBillId ?? undefined, cameAt: cameAtOf(ui.rcCame), counted: ui.rcCounted, billDate: ui.rcBillDate, lines });
+    await api('POST', `${B()}/stock/purchases`, ui.rcOpening ? { storeId: ui.rcStore, opening: true, lines } : { storeId: ui.rcStore, vendor: ui.rcVendor, invoiceNo: ui.rcInv, billId: ui.rcBillId ?? undefined, cameAt: cameAtOf(ui.rcCame), counted: ui.rcCounted, after: ui.rcAfter, billDate: ui.rcBillDate, lines });
   } catch (e) {
-    if (e instanceof ApiError && e.code === 'counted_since') { ui.rcAsk = { countAt: Number(e.data.countAt), billDate: e.data.billDate || null }; ui.error = null; rerender(); return; }
+    if (e instanceof ApiError && e.code === 'counted_since') { ui.rcAsk = askOf(e.data, ui.rcAfter); ui.error = null; rerender(); return; }
     throw e;
   }
-  ui.rcCounted = undefined;
+  ui.rcCounted = undefined; ui.rcAfter = undefined;
   flash = { kind: 'ok', text: ui.rcOpening ? `Opening stock saved: ${plural(lines.length, 'item')}.` : `Received ${lines.length} line${lines.length === 1 ? '' : 's'}${ui.rcVendor ? ' from ' + ui.rcVendor : ''}.` }; go('#/stock/hand');
 };
-actions.rcAnswer = (d) => { ui.rcAsk = null; if (d.a === 'x') { ui.rcCounted = undefined; return rerender(); } ui.rcCounted = d.a; return actions.stReceive(); };
+// After "No" the next count is asked about (owner, 3 Dec 2026): `after` is the count just answered No.
+actions.rcAnswer = (d) => { const k = ui.rcAsk?.countAt; ui.rcAsk = null; if (d.a === 'x') { ui.rcCounted = undefined; ui.rcAfter = undefined; return rerender(); } ui.rcCounted = d.a; if (d.a === 'no') ui.rcAfter = k; return actions.stReceive(); };
 /** A receive line's amount: packs and loose pieces at the price per pack. */
 function rcAmount(l, it) {
   const n = (v) => (String(v ?? '').trim() === '' ? 0 : int(v) || 0);
@@ -6200,7 +6201,7 @@ function fillFromBill(billId, read, error) {
     if (r.read) {
       if (r.read.vendor) ui.rcVendor = r.read.vendor;
       if (r.read.invoiceNo) ui.rcInv = r.read.invoiceNo;
-      ui.rcBillDate = /^\d{4}-\d{2}-\d{2}$/.test(r.read.billDate ?? '') ? r.read.billDate : ''; ui.rcBillDateRead = !!r.read.billDate;
+      ui.rcBillDate = /^\d{4}-\d{2}-\d{2}$/.test(r.read.billDate ?? '') ? r.read.billDate : ''; ui.rcBillDateRead = !!r.read.billDate; ui.rcCounted = undefined; ui.rcAfter = undefined;
       ui.rcTotal = r.read.totalRupees;
       // Each line in pieces (28 Nov 2026): half a box of 24 is 12 loose; a price that does not make the bill line's amount is
       // worked out from it (a carton price on a single bottle); lines of the same item at the same price become one.
@@ -9333,10 +9334,13 @@ actions.countWait = (d) => {
 /** Goods came on (owner, 3 Dec 2026): sent only when it is earlier than now by more than 15 minutes (a bill entered late). */
 /** "Were these counted?" (owner, 3 Dec 2026): the bar was counted on or after the bill's date, before the bill was entered. */
 const countedSheet = (ask, act) => html`<div class="pu-sheet" role="dialog" aria-label="Were these counted?"><h3>Were these counted in the bar count of ${dayName(new Date(ask.countAt + 19_800_000 - (me?.business?.shift_start_hour ?? 8) * 3_600_000).toISOString().slice(0, 10))}?</h3>
-  <div class="pu-facts">${ask.billDate ? html`<span>Bill date: <b>${dayName(ask.billDate)}</b></span>` : ''}<span>Bar counted: <b>${dateTime(ask.countAt)}</b></span></div>
+  <div class="pu-facts">${ask.billDate ? html`<span>Bill date: <b>${dayName(ask.billDate)}${ask.billTime ? `, ${clock12(ask.billTime)}` : ''}</b></span>` : ''}${ask.after ? html`<span>Not counted on: <b>${dateTime(ask.after)}</b></span>` : ''}<span>Bar counted: <b>${dateTime(ask.countAt)}</b></span></div>
   <button type="button" class="btn pri big wide" data-act="${act}" data-a="yes">Yes, they were counted</button>
   <button type="button" class="btn big wide" data-act="${act}" data-a="no">No, they were not counted</button>
   <button type="button" class="linkbtn" data-act="${act}" data-a="x">Back</button></div>`;
+/** The question from the server: which count, the bill's date and time, and the count already answered No. */
+const askOf = (d, after) => ({ countAt: Number(d.countAt), billDate: d.billDate || null, billTime: d.billTime || null, after: after ?? null });
+const clock12 = (hm) => { const [h, m] = hm.split(':').map(Number); return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`; };
 // The field is India time, as localDT writes it.
 const cameAtOf = (v) => { const ms = v ? Date.parse(`${v}:00+05:30`) : NaN; return Number.isFinite(ms) && ms < Date.now() - 15 * 60_000 ? ms : undefined; };
 const cameField = (where, v) => html`<label class="f">Goods came on<input class="in" type="datetime-local" ${where === 'phone' ? html`data-pu="came"` : html`data-model="rcCame"`} value="${v ?? localDT(Date.now())}" min="${localDT(Date.now() - 7 * 86_400_000)}" max="${localDT(Date.now())}"></label>`;
@@ -9348,7 +9352,7 @@ function puFromRead(billId, read, error) {
   const items = ui.sv.pu.data?.items ?? [];
   const lines = (read?.lines ?? []).map((l) => ({ desc: l.description, remembered: !!l.remembered, itemId: items.some((i) => i.id === l.stockItemId) ? l.stockItemId : '', packs: l.packs == null ? '' : String(l.packs),
     cost: l.pricePerPackRupees == null ? '' : String(l.pricePerPackRupees), printed: l.lineTotalRupees, out: false }));
-  Object.assign(ui.sv.pu, { billId, error, vendor: read?.vendor ?? '', invoice: read?.invoiceNo ?? '', billTotal: read?.totalRupees ?? null, billDate: /^\d{4}-\d{2}-\d{2}$/.test(read?.billDate ?? '') ? read.billDate : '', billDateRead: !!read?.billDate, lines: lines.length ? lines : [{ desc: '', itemId: '', packs: '', cost: '', out: false }] });
+  Object.assign(ui.sv.pu, { billId, error, counted: undefined, after: undefined, ask: null, vendor: read?.vendor ?? '', invoice: read?.invoiceNo ?? '', billTotal: read?.totalRupees ?? null, billDate: /^\d{4}-\d{2}-\d{2}$/.test(read?.billDate ?? '') ? read.billDate : '', billDateRead: !!read?.billDate, lines: lines.length ? lines : [{ desc: '', itemId: '', packs: '', cost: '', out: false }] });
 }
 actions.puShot = (d) => {
   const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*' });
@@ -9463,18 +9467,18 @@ actions.puReceive = async () => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(pu.billDate ?? '')) { pu.msg = 'Type the bill date, as printed on the bill.'; paintCount(); return; }
   if (used.some((u) => !u.x.ok)) { pu.msg = 'Each line needs a stock item and packs, or Leave out.'; paintCount(); return; }
   try {
-    await serveCall('POST', '/serve/purchase/receive', { billId: pu.billId ?? null, vendor: pu.vendor.trim(), invoiceNo: (pu.invoice ?? '').trim() || undefined, cameAt: cameAtOf(pu.came), counted: pu.counted, billDate: pu.billDate,
+    await serveCall('POST', '/serve/purchase/receive', { billId: pu.billId ?? null, vendor: pu.vendor.trim(), invoiceNo: (pu.invoice ?? '').trim() || undefined, cameAt: cameAtOf(pu.came), counted: pu.counted, after: pu.after, billDate: pu.billDate,
       lines: used.map(({ l, x }) => ({ itemId: x.it.id, packs: x.whole, loose: x.loose, costPerPack: x.cost === null ? undefined : String(x.cost), desc: l.desc || undefined })) });
     const left = pu.lines.filter((l) => l.out).length;
     pu.doneText = `${pu.vendor}${pu.invoice ? ` · invoice ${pu.invoice}` : ''} · ${rs(puTotals().sum)} · ${plural(used.length, 'line')}${left ? ` · ${left} left out` : ''}`;
     sv.screen = 'pudone'; pu.msg = null;
   } catch (e) {
-    if (e instanceof ApiError && e.code === 'counted_since') { pu.ask = { countAt: Number(e.data.countAt), billDate: e.data.billDate || null }; pu.msg = null; }
+    if (e instanceof ApiError && e.code === 'counted_since') { pu.ask = askOf(e.data, pu.after); pu.msg = null; }
     else pu.msg = e.message;
   }
   paintCount();
 };
-actions.puAnswer = (d) => { const pu = ui.sv.pu; pu.counted = d.a === 'x' ? undefined : d.a; pu.ask = null; if (d.a === 'x') return paintCount(); return actions.puReceive(); };
+actions.puAnswer = (d) => { const pu = ui.sv.pu; const k = pu.ask?.countAt; pu.counted = d.a === 'x' ? undefined : d.a; pu.ask = null; if (d.a === 'x') { pu.after = undefined; return paintCount(); } if (d.a === 'no') pu.after = k; return actions.puReceive(); };
 
 /**
  * The Admin side's "Approve counts" (owner, 1 Dec 2026): only the counts waiting, each saying how many rows differ and what is
