@@ -1420,6 +1420,12 @@ button.pf-row { cursor: pointer; }
 .pf-view { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, .88); display: grid; grid-template-rows: 1fr auto; gap: 10px; padding: 16px 12px calc(16px + env(safe-area-inset-bottom, 0px)); }
 .pf-view-in { overflow: auto; display: grid; place-items: center; min-height: 0; }
 .pf-view-in img { max-width: 100%; height: auto; border-radius: 8px; }
+/* A bill or receipt opened from Payment proof (3 Dec 2026). */
+.pf-billv { display: block; background: var(--panel); color: var(--ink); border-radius: 12px; padding: 16px; width: min(420px, 100%); place-self: center; }
+.pf-billv h3 { margin: 0 0 4px; }
+.pf-bl { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.pf-bl.big { font-weight: 800; border-bottom: 0; padding-top: 8px; }
+.pf-no { padding: 0; font: inherit; }
 .pf-view-in iframe { width: 100%; height: 100%; min-height: 70vh; border: 0; background: #fff; border-radius: 8px; }
 .pf-view-x { justify-self: center; border: 0; border-radius: 12px; padding: 12px 28px; font: 700 15px inherit; background: #fff; color: #134e4a; cursor: pointer; }
 

@@ -3,7 +3,7 @@
 // and says who is asking (staff, staffPhone). Desk staff (Payment proof) see this shift's UPI bills and receipts; the
 // booking team (Booking advances) see only their Djubo bookings. The POS keeps no photo.
 import { Hono, type Context } from 'hono';
-import { one } from '../../../src/db';
+import { all, one } from '../../../src/db';
 import { body, fail } from '../../../src/http';
 import { proofOn, pullConfirmed } from '../booking-advances';
 import { bookrLink } from '../sync';
@@ -124,6 +124,35 @@ staffProofRoutes.get('/serve/proof/uploads/:id/file', async (c) => {
   const res = await fetch(b!.url, { headers: b!.headers });
   if (!res.ok) fail(404, 'Not found.');
   return new Response(res.body, { headers: { 'Content-Type': res.headers.get('Content-Type') ?? 'application/octet-stream', 'Cache-Control': 'private, no-store' } });
+});
+
+// A bill or receipt from Payment proof, to look at (owner, 3 Dec 2026): read only, only for staff ticked for Payment proof,
+// only this business's, and no phone numbers. Loaded only when tapped.
+staffProofRoutes.get('/serve/proof/bill', async (c) => {
+  const w = await who(c, 'desk');
+  const no = (c.req.query('no') ?? '').trim();
+  if (!/^[\w/.-]{3,40}$/.test(no)) fail(400, 'Which bill?');
+  const db = c.env.DB;
+  const b = await one<{ id: string; billNo: string; place: string | null; guest: string | null; at: number; totalPaise: number; discountPaise: number; status: string }>(db,
+    `SELECT b.id, b.bill_no AS billNo, o.place, coalesce(b.guest_name, o.guest_name) AS guest, b.printed_at AS at, b.total_paise AS totalPaise, b.discount_paise AS discountPaise, b.status
+     FROM bills b JOIN orders o ON o.id = b.order_id WHERE b.business_id = ? AND b.bill_no = ?`, w.businessId, no);
+  if (b) {
+    const [items, pays] = await Promise.all([
+      all<{ name: string; qty: number; amountPaise: number }>(db, 'SELECT name, qty, amount_paise AS amountPaise FROM bill_lines WHERE bill_id = ? ORDER BY rowid', b.id),
+      all<{ mode: string; amountPaise: number; account: string | null; at: number }>(db, `SELECT p.mode, a.amount_paise AS amountPaise, coalesce(pa.name, d.name) AS account, p.at
+        FROM allocations a JOIN payments p ON p.id = a.payment_id LEFT JOIN pay_accounts pa ON pa.id = p.pay_account_id LEFT JOIN debtor_accounts d ON d.id = p.debtor_account_id
+        WHERE a.bill_id = ? ORDER BY p.at`, b.id),
+    ]);
+    return c.json({ kind: 'bill', ...b, items, payments: pays });
+  }
+  const r = await one<{ id: string; receiptNo: string; at: number; kind: string; account: string | null }>(db,
+    `SELECT s.id, s.receipt_no AS receiptNo, s.at, s.kind, (SELECT d.name FROM debtor_entries e JOIN debtor_accounts d ON d.id = e.account_id JOIN payments p ON p.id = e.payment_id
+       WHERE p.settlement_id = s.id LIMIT 1) AS account FROM settlements s WHERE s.business_id = ? AND s.receipt_no = ?`, w.businessId, no);
+  if (!r) fail(404, `${no} not found.`);
+  const pays = await all<{ mode: string; amountPaise: number; account: string | null; at: number }>(db, `SELECT p.mode, p.amount_paise AS amountPaise, pa.name AS account, p.at
+    FROM payments p LEFT JOIN pay_accounts pa ON pa.id = p.pay_account_id WHERE p.settlement_id = ? ORDER BY p.at`, r.id);
+  return c.json({ kind: 'receipt', receiptNo: r.receiptNo, at: r.at, account: r.account, totalPaise: pays.reduce((t, p) => t + p.amountPaise, 0), payments: pays,
+    cancelled: !!(await one(db, 'SELECT 1 FROM receipt_cancels WHERE settlement_id = ?', r.id)) });
 });
 
 staffProofRoutes.post('/serve/proof/uploads/:id/reason', async (c) => {
