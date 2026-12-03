@@ -195,7 +195,12 @@ describe('desk screenshots', () => {
     await runProofQueue(env2);
     expect((await view()).json.needs[0]).toMatchObject({ diffPaise: -25000 });
     expect((await sa('POST', `/pos/staff-proof/uploads/${a.json.id}/reason`, { body: { reason: 'wrong' } })).json.status).toBe('removed');
-    expect((await view()).json.waiting.map((i: any) => i.no)).toEqual(['C2', 'C1']);
+    const back = (await view()).json.waiting;
+    expect(back.map((i: any) => i.no)).toEqual(['C2', 'C1']);
+    const marked = (await sql`SELECT reason_by, reason_at FROM proof_uploads WHERE id = ${a.json.id}`)[0] as any;
+    expect(marked.reason_by).toBeTruthy();
+    expect(back[1]).toMatchObject({ wrongBy: marked.reason_by, wrongAt: Number(marked.reason_at) });
+    expect(back[0].wrongBy).toBeUndefined();
 
     const b = await add(['b:pb-C1']);
     const c = await add(['b:pb-C2'], 'upload', png(9));

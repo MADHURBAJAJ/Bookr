@@ -47,6 +47,8 @@ export interface ProofItem {
   amountPaise: number;       // a bill's UPI (or card) part, or the receipt's UPI (or card) amount
   at: number;
   shiftDay: string;
+  wrongBy?: string;          // 3 Dec 2026: back in the list because a screenshot was marked wrong: who marked it, and when
+  wrongAt?: number;
 }
 
 export interface OweLine { info: true; tickable: false; id: string; no: string; name: string; phone: string | null; mode: 'credit' | 'room'; amountPaise: number; shiftDay: string }
@@ -58,6 +60,16 @@ const days = (from: string, n: number) => Array.from({ length: n }, (_, k) => ad
 const marks = (xs: unknown[]) => xs.map(() => '?').join(',');
 const LINKED = (kind: 'bill' | 'receipt' | 'advance', key: string, mode: ProofMode = 'upi') => `EXISTS (SELECT 1 FROM proof_links k JOIN proof_uploads u ON u.id = k.upload_id
   WHERE k.business_id = ? AND k.target_kind = '${kind}' AND k.target_key = ${key} AND k.mode = '${mode}' AND u.status != 'removed')`;
+/** The latest screenshot of this item marked wrong (and so removed), as JSON {by, at}; null when none. */
+const WRONG = (kind: 'bill' | 'receipt', key: string, bidCol: string, mode: ProofMode) => `(SELECT json_object('by', u.reason_by, 'at', u.reason_at)
+  FROM proof_links k JOIN proof_uploads u ON u.id = k.upload_id
+  WHERE k.business_id = ${bidCol} AND k.target_kind = '${kind}' AND k.target_key = ${key} AND k.mode = '${mode}'
+    AND u.status = 'removed' AND u.reason = 'wrong' AND u.reason_by IS NOT NULL ORDER BY u.reason_at DESC LIMIT 1)`;
+const wrongOf = (w: string | null): { wrongBy?: string; wrongAt?: number } => {
+  if (!w) return {};
+  const x = JSON.parse(w) as { by: string; at: number | null };
+  return { wrongBy: x.by, ...(x.at != null ? { wrongAt: x.at } : {}) };
+};
 const keyOf = (kind: 'bill' | 'receipt', mode: ProofMode, id: string) => `${mode === 'card' ? 'c' : ''}${kind === 'bill' ? 'b' : 'r'}:${id}`;
 
 /** UPI and card bills and receipts of these shifts with no proof yet. A booking advance's receipt is proved by its advance. */
@@ -65,14 +77,15 @@ export async function openItems(db: DB, bid: string, shiftDays: string[]): Promi
   if (!shiftDays.length) return [];
   const out: ProofItem[] = [];
   for (const mode of ['upi', 'card'] as const) {
-    const bills = await all<{ id: string; bill_no: string; place: string | null; guest: string | null; at: number; shift_day: string; paid: number }>(db,
-      `SELECT b.id, b.bill_no, b.place, b.guest_name AS guest, b.settled_at AS at, b.shift_day, sum(l.amount_paise) AS paid
+    const bills = await all<{ id: string; bill_no: string; place: string | null; guest: string | null; at: number; shift_day: string; paid: number; wrong: string | null }>(db,
+      `SELECT b.id, b.bill_no, b.place, b.guest_name AS guest, b.settled_at AS at, b.shift_day, sum(l.amount_paise) AS paid,
+         ${WRONG('bill', 'b.id', 'b.business_id', mode)} AS wrong
        FROM pos_bills b JOIN pos_payment_lines l ON l.bill_id = b.id AND l.mode = ?
        WHERE b.business_id = ? AND b.shift_day IN (${marks(shiftDays)}) AND NOT ${LINKED('bill', 'b.id', mode)}
        GROUP BY b.id`, mode, bid, ...shiftDays, bid);
     const receipts = await all<{ payment_id: string; amount: number; at: number; shift_day: string; name: string | null; phone: string | null; receipt_no: string | null;
-        account_kind: string | null }>(db,
-      `SELECT l.payment_id, sum(l.amount_paise) AS amount, min(l.paid_at) AS at, min(l.shift_day) AS shift_day, max(l.debtor_name) AS name,
+        account_kind: string | null; wrong: string | null }>(db,
+      `SELECT l.payment_id, ${WRONG('receipt', 'l.payment_id', 'l.business_id', mode)} AS wrong, sum(l.amount_paise) AS amount, min(l.paid_at) AS at, min(l.shift_day) AS shift_day, max(l.debtor_name) AS name,
          max(l.debtor_phone) AS phone, max(json_extract(m.body, '$.receiptNo')) AS receipt_no, max(json_extract(m.body, '$.account.kind')) AS account_kind
        FROM pos_payment_lines l LEFT JOIN pos_messages m ON m.id = l.message_id
        WHERE l.business_id = ? AND l.bill_id IS NULL AND l.mode = ? AND l.kind IN ('receipt', 'advance') AND l.advance_id IS NULL
@@ -80,9 +93,9 @@ export async function openItems(db: DB, bid: string, shiftDays: string[]): Promi
        GROUP BY l.payment_id`, bid, mode, ...shiftDays, bid);
     out.push(
       ...bills.map((b): ProofItem => ({ kind: 'bill', mode, key: keyOf('bill', mode, b.id), id: b.id, no: b.bill_no, label: b.place ?? b.guest, place: b.place, guest: b.guest,
-        phone: null, amountPaise: b.paid, at: b.at, shiftDay: b.shift_day })),
+        phone: null, amountPaise: b.paid, at: b.at, shiftDay: b.shift_day, ...wrongOf(b.wrong) })),
       ...receipts.map((r): ProofItem => ({ kind: 'receipt', mode, key: keyOf('receipt', mode, r.payment_id), id: r.payment_id, no: r.receipt_no, label: r.name,
-        ...roomOf(r.account_kind, r.name), phone: r.phone, amountPaise: r.amount, at: r.at, shiftDay: r.shift_day })),
+        ...roomOf(r.account_kind, r.name), phone: r.phone, amountPaise: r.amount, at: r.at, shiftDay: r.shift_day, ...wrongOf(r.wrong) })),
     );
   }
   return out.sort((a, b) => b.at - a.at);
