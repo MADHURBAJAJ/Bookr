@@ -9272,6 +9272,7 @@ function paintCount() {
       <button class="btn pri big wide" type="button" data-act="caHome" style="width:min(320px,100%)">Done</button></div></main>`);
     return;
   }
+  if (sv.screen?.startsWith('pu')) return paintPurchase(top);
   const statusOf = { draft: ['warn', 'Not sent yet'], sent_back: ['bad', 'Sent back: count again'], waiting: ['ok', 'With the owner'] };
   // Each count under its business day (owner, 28 Nov 2026): "Bar count · Sat 28 Nov", even when started after midnight.
   const lastWord = { draft: 'not sent yet', sent_back: 'sent back', waiting: 'waiting for approval', approved: 'approved' };
@@ -9292,9 +9293,137 @@ function paintCount() {
       <span class="row between"><b>${k.list ?? k.store} · ${caDay(k.day)}</b><span class="small">${plural(k.rows, 'row')}</span></span>
       <span class="small quiet">By ${k.byName ?? '—'} · sent ${time(k.sentAt)}</span></button>`) : html`<p class="quiet">Nothing waiting.</p>`}
       <p class="small quiet">A count left waiting stops nothing: the next count and the day close go ahead.</p>` : ''}
+    ${me.person.access.includes('bar_count') || me.person.access.includes('admin') ? html`<h3 style="margin:0">Bar purchase</h3>
+      <button class="ca-card" type="button" data-act="puOpen"><span><b>Receive a supplier bill</b></span><span class="small quiet">Photograph the bill, check the lines, and it goes into the Bar store</span></button>` : ''}
     <p class="small quiet">Counts show here for a week. Older ones stay on the PC.</p>
   </div></main>`);
 }
+
+// ----- Bar purchase on the phone (owner, 3 Dec 2026): photograph a supplier's bill, the POS reads it, check the lines,
+// receive straight into the Bar store. Payment stays separate. The PC's Stock › Receive works as before.
+const PU_RISE = 5;   // a price this many percent above last time is marked
+async function puLoad() { ui.sv.pu = { ...(ui.sv.pu ?? {}), data: await serveCall('GET', '/serve/purchase') }; }
+actions.puOpen = async () => { const sv = ui.sv; sv.screen = 'pu'; sv.pu = { msg: null }; paintCount(); try { await puLoad(); } catch (e) { sv.pu.msg = e.message; } paintCount(); };
+actions.puHome = async () => { const sv = ui.sv; sv.screen = 'pu'; sv.pu.msg = null; paintCount(); try { await puLoad(); } catch (e) { sv.pu.msg = e.message; } paintCount(); };
+/** The read bill as lines to check: each with its stock item (if matched), packs, price a pack and the line as printed. */
+function puFromRead(billId, read, error) {
+  const items = ui.sv.pu.data?.items ?? [];
+  const lines = (read?.lines ?? []).map((l) => ({ desc: l.description, itemId: items.some((i) => i.id === l.stockItemId) ? l.stockItemId : '', packs: l.packs == null ? '' : String(l.packs),
+    cost: l.pricePerPackRupees == null ? '' : String(l.pricePerPackRupees), printed: l.lineTotalRupees, out: false }));
+  Object.assign(ui.sv.pu, { billId, error, vendor: read?.vendor ?? '', invoice: read?.invoiceNo ?? '', billTotal: read?.totalRupees ?? null, lines: lines.length ? lines : [{ desc: '', itemId: '', packs: '', cost: '', out: false }] });
+}
+actions.puShot = (d) => {
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*' });
+  if (d.how === 'camera') input.setAttribute('capture', 'environment');
+  input.addEventListener('change', async () => {
+    const f = input.files?.[0]; if (!f) return;
+    const sv = ui.sv; sv.screen = 'pureading'; sv.pu.msg = null; paintCount();
+    try {
+      const { blob, type } = await pfShrink(f);
+      const r = await serveCall('POST', '/serve/purchase/bills', blob, type === 'image/png' ? 'image/png' : 'image/jpeg');
+      if (!sv.pu.data) await puLoad();
+      puFromRead(r.billId, r.read, r.error); sv.screen = 'pucheck';
+    } catch (e) { sv.screen = 'pu'; sv.pu.msg = e.message; }
+    paintCount();
+  });
+  input.click();
+};
+actions.puDraft = (d) => { const sv = ui.sv; const b = (sv.pu.data?.drafts ?? []).find((x) => x.id === d.id); if (!b) return; puFromRead(b.id, b.read, b.error); sv.screen = 'pucheck'; paintCount(); };
+actions.puAdd = () => { ui.sv.pu.lines.push({ desc: '', itemId: '', packs: '', cost: '', out: false }); paintCount(); };
+actions.puOut = (d) => { const l = ui.sv.pu.lines[Number(d.i)]; l.out = !l.out; paintCount(); };
+actions.puPhoto = () => pfView(`/api/serve/purchase/bills/${encodeURIComponent(ui.sv.pu.billId)}/photo`, 'Supplier bill');
+/** A line's packs as whole packs and loose units (0.5 of a box of 24 is 12 loose), its price, and its amount in paise. */
+function puLine(l) {
+  const it = (ui.sv.pu.data?.items ?? []).find((i) => i.id === l.itemId);
+  const p = Number(l.packs); const c = l.cost === '' ? null : Number(l.cost);
+  const ok = !!it && Number.isFinite(p) && p > 0 && (c === null || (Number.isFinite(c) && c >= 0));
+  const whole = ok ? Math.floor(p + 1e-9) : 0; const loose = ok ? Math.round((p - whole) * it.packSize) : 0;
+  const amount = ok && c !== null ? Math.round(p * c * 100) : 0;
+  const rise = ok && c !== null && it.costPerPackPaise ? Math.round(((c * 100 - it.costPerPackPaise) * 1000) / it.costPerPackPaise) / 10 : null;
+  return { it, ok, whole, loose, cost: c, amount, rise };
+}
+function puTotals() {
+  const pu = ui.sv.pu; const used = pu.lines.filter((l) => !l.out);
+  const sum = used.reduce((t, l) => t + puLine(l).amount, 0);
+  const bad = used.filter((l) => !puLine(l).ok).length;
+  return { sum, bad, n: used.length };
+}
+function puTotalsHtml() {
+  const pu = ui.sv.pu; const t = puTotals(); const bill = pu.billTotal == null ? null : Math.round(pu.billTotal * 100);
+  const agrees = bill !== null && Math.abs(bill - t.sum) <= 100;
+  return html`<div class="row between"><span>Lines</span><b>${rs(t.sum)}</b></div>${bill !== null ? html`<div class="row between"><span>Bill total (read)</span><b>${rs(bill)}</b></div>
+    <div class="small" style="color:${agrees ? 'var(--go)' : 'var(--warn)'}">${agrees ? '✓ Agrees' : `Differs by ${rs(Math.abs(bill - t.sum))}: check the lines`}</div>` : ''}
+    ${t.bad ? html`<div class="small" style="color:var(--warn)">${plural(t.bad, 'line')} need${t.bad === 1 ? 's' : ''} a stock item and packs, or Leave out.</div>` : ''}`;
+}
+function paintPurchase(top) {
+  const sv = ui.sv; const pu = sv.pu ?? {}; const d = pu.data;
+  const msg = pu.msg ? html`<p class="sv-err" role="alert">${pu.msg}</p>` : '';
+  if (sv.screen === 'pureading') { root.innerHTML = asHtml(html`<main class="sv">${top('Bar purchase', true)}<div class="sv-body"><p><span class="pf-spin"></span> <b>Reading the bill…</b></p>
+    <p class="small quiet">Usually 10 to 30 seconds. Keep this screen open.</p></div></main>`); return; }
+  if (sv.screen === 'pudone') { root.innerHTML = asHtml(html`<main class="sv">${top('Bar purchase', true)}<div class="sv-body">
+    <div class="msg ok" style="display:block"><b>✓ Received into ${d?.store ?? 'Bar'}</b><br>${pu.doneText}</div>
+    <p class="small quiet">It shows on the PC in Stock › Purchases, with the photo and your name.</p>
+    <button class="btn pri big wide" type="button" data-act="puHome">Next bill</button><button class="btn wide" type="button" data-act="caHome">Back to counts</button></div></main>`); return; }
+  if (sv.screen === 'pucheck') {
+    const items = d?.items ?? [];
+    const opts = (sel) => html`<option value="">Pick a stock item</option>${items.map((i) => html`<option value="${i.id}" ${sel === i.id ? 'selected' : ''}>${i.name} (${i.packName} of ${i.packSize} ${i.unit})</option>`)}`;
+    root.innerHTML = asHtml(html`<main class="sv">${top('Check the bill', true)}<div class="sv-body">
+      ${msg}${pu.error ? html`<div class="msg warn" style="display:block">${pu.error}</div>` : ''}
+      ${pu.billId ? html`<button type="button" class="pf-link" data-act="puPhoto">See the bill photo</button>` : ''}
+      <label class="f">Supplier<input class="in" data-pu="vendor" value="${pu.vendor ?? ''}" placeholder="As on the bill"></label>
+      <label class="f">Invoice no.<input class="in" data-pu="invoice" value="${pu.invoice ?? ''}"></label>
+      ${pu.lines.map((l, i) => { const x = puLine(l);
+        return html`<div class="pu-ln${l.out ? ' out' : !x.ok ? ' bad' : ''}">${l.desc ? html`<div class="small quiet">"${l.desc}"${l.printed != null ? ` · ₹${l.printed}` : ''}</div>` : ''}
+          ${l.out ? html`<div class="row between"><span class="small">Left out</span><button type="button" class="pf-link" data-act="puOut" data-i="${i}">Put back</button></div>` : html`
+          <select class="in" data-pu="itemId" data-i="${i}" aria-label="Stock item">${opts(l.itemId)}</select>
+          <div class="row" style="gap:8px"><label class="f" style="flex:1">Packs${x.it ? ` (${x.it.packName})` : ''}<input class="in" inputmode="decimal" data-pu="packs" data-i="${i}" value="${l.packs}"></label>
+            <label class="f" style="flex:1">₹ a pack<input class="in" inputmode="decimal" data-pu="cost" data-i="${i}" value="${l.cost}"></label></div>
+          <div class="row between small"><span>${x.rise !== null && x.rise >= PU_RISE ? html`<span class="status warn">up ${x.rise}% from ${rs(x.it.costPerPackPaise)}</span>` : x.it && x.cost !== null && !x.it.costPerPackPaise ? html`<span class="status ok">first price</span>` : x.rise !== null ? html`<span class="quiet">last ${rs(x.it.costPerPackPaise)}</span>` : ''}</span>
+            <span><b data-pu-amt="${i}">${x.amount ? rs(x.amount) : ''}</b> · <button type="button" class="pf-link" data-act="puOut" data-i="${i}">Leave out</button></span></div>`}</div>`; })}
+      <button type="button" class="btn wide" data-act="puAdd">+ Add a line</button>
+      <div class="pu-tot" id="puTot">${puTotalsHtml()}</div>
+      <button type="button" class="btn pri big wide" data-act="puReceive" ${puTotals().bad || !puTotals().n ? 'disabled' : ''}>Receive into ${d?.store ?? 'Bar'} · ${plural(puTotals().n, 'line')}</button>
+      <button type="button" class="btn wide" data-act="puHome">Cancel (the bill waits under "Not received yet")</button></div></main>`);
+    return;
+  }
+  // The Purchase home: new bill, bills read but not received, and this week's received bills.
+  root.innerHTML = asHtml(html`<main class="sv">${top('Bar purchase', true)}<div class="sv-body">${msg}
+    <div class="row" style="gap:8px"><button class="btn pri big" style="flex:1" type="button" data-act="puShot" data-how="camera">📷 Camera</button><button class="btn big" style="flex:1" type="button" data-act="puShot" data-how="upload">⬆ Upload</button></div>
+    <p class="small quiet">Take the whole bill in one clear photo. It goes into the ${d?.store ?? 'Bar'} store. Payment is not recorded here.</p>
+    ${(d?.drafts ?? []).length ? html`<h3 style="margin:0">Not received yet</h3>${d.drafts.map((b) => html`<button class="ca-card" type="button" data-act="puDraft" data-id="${b.id}">
+      <span class="row between"><b>${b.vendor ?? 'Supplier not read'}</b><span class="small">${b.invoiceNo ?? ''}</span></span><span class="small quiet">Photo ${dateTime(b.at)}${b.error ? ' · could not be read: type the lines' : ''}</span></button>`)}` : ''}
+    <h3 style="margin:0">Received this week</h3>
+    ${(d?.received ?? []).length ? d.received.map((r) => html`<div class="ca-card"><span class="row between"><b>${r.vendor ?? '—'}</b><b>${rs(r.amountPaise)}</b></span>
+      <span class="small quiet">${dateTime(r.at)} · ${plural(r.lines, 'line')}${r.invoiceNo ? ` · ${r.invoiceNo}` : ''}${r.by ? ` · by ${r.by}` : ''}</span></div>`) : html`<p class="quiet">${d ? 'Nothing yet this week.' : 'Loading…'}</p>`}
+    <button class="btn wide" type="button" data-act="caHome">Back to counts</button></div></main>`);
+}
+root.addEventListener('input', (ev) => {
+  const el = ev.target; const f = el.dataset?.pu; const pu = ui.sv?.pu;
+  if (!f || !pu || ui.sv.screen !== 'pucheck') return;
+  if (el.dataset.i === undefined) { pu[f] = el.value; return; }
+  pu.lines[Number(el.dataset.i)][f] = el.value;
+  const amt = document.querySelector(`[data-pu-amt="${el.dataset.i}"]`); if (amt) { const x = puLine(pu.lines[Number(el.dataset.i)]); amt.textContent = x.amount ? rs(x.amount) : ''; }
+  const tot = document.getElementById('puTot'); if (tot) tot.innerHTML = asHtml(puTotalsHtml());
+  const btn = document.querySelector('[data-act="puReceive"]'); if (btn) { const t = puTotals(); btn.disabled = !!t.bad || !t.n; }
+});
+root.addEventListener('change', (ev) => {
+  const el = ev.target; if (el.dataset?.pu !== 'itemId' || !ui.sv?.pu) return;
+  ui.sv.pu.lines[Number(el.dataset.i)].itemId = el.value; paintCount();
+});
+actions.puReceive = async () => {
+  const sv = ui.sv; const pu = sv.pu;
+  const used = pu.lines.filter((l) => !l.out).map((l) => ({ l, x: puLine(l) }));
+  if (!(pu.vendor ?? '').trim()) { pu.msg = 'Type the supplier name.'; paintCount(); return; }
+  if (used.some((u) => !u.x.ok)) { pu.msg = 'Each line needs a stock item and packs, or Leave out.'; paintCount(); return; }
+  try {
+    await serveCall('POST', '/serve/purchase/receive', { billId: pu.billId ?? null, vendor: pu.vendor.trim(), invoiceNo: (pu.invoice ?? '').trim() || undefined,
+      lines: used.map(({ x }) => ({ itemId: x.it.id, packs: x.whole, loose: x.loose, costPerPack: x.cost === null ? undefined : String(x.cost) })) });
+    const left = pu.lines.filter((l) => l.out).length;
+    pu.doneText = `${pu.vendor}${pu.invoice ? ` · invoice ${pu.invoice}` : ''} · ${rs(puTotals().sum)} · ${plural(used.length, 'line')}${left ? ` · ${left} left out` : ''}`;
+    sv.screen = 'pudone'; pu.msg = null;
+  } catch (e) { pu.msg = e.message; }
+  paintCount();
+};
 
 /**
  * The Admin side's "Approve counts" (owner, 1 Dec 2026): only the counts waiting, each saying how many rows differ and what is

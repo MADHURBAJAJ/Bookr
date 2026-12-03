@@ -1607,3 +1607,8 @@ button.pf-row { cursor: pointer; }
 .stcard { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--panel); display: grid; gap: 6px; } .stcard h4 { margin: 0; }
 @media (max-width: 900px) { .strow, .strow.ph { grid-template-columns: 1fr 1fr; } .strow.sthead { display: none; } .ststats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .stacts { justify-content: flex-start; } }
 @media (max-width: 560px) { .strow, .strow.ph { grid-template-columns: 1fr; } }
+/* Bar purchase on the phone (3 Dec 2026). */
+.pu-ln { border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: grid; gap: 8px; background: var(--panel); }
+.pu-ln.bad { border-color: var(--warn-line); background: var(--warn-tint); }
+.pu-ln.out { opacity: .6; }
+.pu-tot { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 4px; }

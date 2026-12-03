@@ -28,6 +28,7 @@ import { offlineRoutes } from './routes/offline';
 import { whatsappRoutes } from './routes/whatsapp';
 import { serveRoutes } from './routes/serve';
 import { countAppRoutes } from './routes/count-app';
+import { barPurchaseRoutes } from './routes/bar-purchase';
 import { staffProofRoutes } from './routes/staff-proof';
 import { staffReportRoutes } from './routes/staff-reports';
 
@@ -41,7 +42,8 @@ app.use('*', async (c, next) => {
     if (origin && origin !== new URL(c.req.url).origin) throw new HTTPException(403, { message: 'Cross-site request refused.' });
     // JSON, or a raw photo body for a supplier bill. Neither can be sent cross-site without a preflight.
     const type = (c.req.header('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
-    const photo = c.req.method === 'POST' && /^\/api\/businesses\/[^/]+\/stock\/bills$/.test(c.req.path);
+    // A supplier bill: from the PC's Stock › Receive, or the Staff app's bar Purchase (3 Dec 2026).
+    const photo = c.req.method === 'POST' && (/^\/api\/businesses\/[^/]+\/stock\/bills$/.test(c.req.path) || c.req.path === '/api/serve/purchase/bills');
     const menuPage = c.req.method === 'POST' && /^\/api\/businesses\/[^/]+\/menu\/upload\/read$/.test(c.req.path);
     // A served photo from a server's phone (28 Nov 2026).
     const servedPhoto = c.req.method === 'POST' && /^\/api\/serve\/photo\/[^/]+$/.test(c.req.path);
@@ -123,6 +125,7 @@ app.route('/', whatsappRoutes);
 app.route('/', offlineRoutes);
 app.route('/', serveRoutes);
 app.route('/', countAppRoutes);
+app.route('/', barPurchaseRoutes);
 app.route('/', staffProofRoutes);
 app.route('/', staffReportRoutes);
 app.route('/', adminRoutes);
