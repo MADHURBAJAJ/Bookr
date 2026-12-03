@@ -38,4 +38,24 @@ describe('bar purchase on the phone', () => {
     // Opening stock stays on the PC.
     expect((await barman.post('/serve/purchase/receive', { opening: true, lines })).status).toBe(400);
   });
+
+  it('places a bill entered late when the goods came; a count after that already took them in, so it is not counted twice', async () => {
+    const s = await setupBusiness();
+    const { B, owner, ok, businessId } = s;
+    const bar = (await ok(owner.post(`${B}/stock/stores`, { name: 'Bar', kind: 'bar' }))).id;
+    const beer = (await ok(owner.post(`${B}/stock/items`, { name: 'Sample Lager', unit: 'pcs', packName: 'box', packSize: 24 }))).id;
+    await ok(owner.post(`${B}/servers`, { name: 'Sample Barman', phone: '9800055503', pin: '582943', access: ['bar_count'] }));
+    const barman = await phone(businessId, '9800055503', '582943');
+    const t = Date.now();
+    const came = t - 5 * 3_600_000; const countAt = t - 2 * 3_600_000;
+    // Last night's count found the 48 on the shelf before the bill was entered: 48 over.
+    await q("INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, counted_qty, shift_day, at) VALUES (?, ?, ?, ?, 'count', 48, 48, '2026-12-02', ?)", crypto.randomUUID(), businessId, beer, bar, countAt);
+    const lines = [{ itemId: beer, packs: 2, costPerPack: '1680' }];
+    expect((await barman.post('/serve/purchase/receive', { vendor: 'Sample Wines', lines, cameAt: t + 3_600_000 })).status).toBe(400);
+    expect((await barman.post('/serve/purchase/receive', { vendor: 'Sample Wines', lines, cameAt: t - 8 * 86_400_000 })).status).toBe(400);
+    await ok(barman.post('/serve/purchase/receive', { vendor: 'Sample Wines', invoiceNo: 'S-2', lines, cameAt: came }));
+    const moves = await q('SELECT kind, qty, at FROM stock_moves WHERE business_id = ? AND item_id = ? ORDER BY at, kind DESC', businessId, beer);
+    expect(moves).toEqual([{ kind: 'purchase', qty: 48, at: came }, { kind: 'count', qty: 48, at: countAt }, { kind: 'count', qty: -48, at: countAt }]);
+    expect((await q('SELECT sum(qty) AS n FROM stock_moves WHERE business_id = ? AND item_id = ?', businessId, beer))[0].n).toBe(48);
+  });
 });

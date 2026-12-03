@@ -5676,7 +5676,7 @@ async function stockScreen(tab = 'hand') {
       <form class="panel" style="margin-top:16px"><h2>${ui.rcOpening ? 'Opening stock' : 'Check and receive'}</h2>${errorBox()}
         ${ui.rcBillId ? '' : html`<label class="tickline"><input type="checkbox" class="sel" data-model="rcOpening" data-act-change="rcOpenTick" ${ui.rcOpening ? 'checked' : ''}> Opening stock: what is on the shelf now, when you start keeping stock (not a purchase; not counted as spend)</label>`}
         <div class="grid3">${storeSel('rcStore', 'Into store')}${ui.rcOpening ? '' : html`<label class="f">Vendor<input class="in" data-model="rcVendor" value="${ui.rcVendor ?? ''}"></label>
-          <label class="f">Invoice number<input class="in" data-model="rcInv" value="${ui.rcInv ?? ''}"></label>`}</div>
+          <label class="f">Invoice number<input class="in" data-model="rcInv" value="${ui.rcInv ?? ''}"></label>${cameField('pc', ui.rcCame)}`}</div>
         <div class="scroll"><table class="t"><thead><tr><th>Stock item</th><th class="num">Packs</th><th class="num">+ Loose</th><th class="num">Price paid per pack, tax included (₹)</th><th class="num">Amount</th><th></th></tr></thead><tbody>
           ${ui.rcLines.map((l) => {
             const it = items.find((i) => i.id === ui[`rcl${l.k}item`]);
@@ -6144,7 +6144,7 @@ actions.stReceive = async () => {
   if (lines.some((l) => !l.itemId)) throw new Error('Choose the stock item on every line, or remove the line.');
   if (lines.some((l) => !Number.isInteger(l.packs) || !Number.isInteger(l.loose) || l.packs < 0 || l.loose < 0)) throw new Error('Packs and loose pieces are whole numbers.');
   if (lines.some((l) => !(l.packs + l.loose > 0))) throw new Error('Type how many came on every line: packs, loose pieces or both.');
-  await api('POST', `${B()}/stock/purchases`, ui.rcOpening ? { storeId: ui.rcStore, opening: true, lines } : { storeId: ui.rcStore, vendor: ui.rcVendor, invoiceNo: ui.rcInv, billId: ui.rcBillId ?? undefined, lines });
+  await api('POST', `${B()}/stock/purchases`, ui.rcOpening ? { storeId: ui.rcStore, opening: true, lines } : { storeId: ui.rcStore, vendor: ui.rcVendor, invoiceNo: ui.rcInv, billId: ui.rcBillId ?? undefined, cameAt: cameAtOf(ui.rcCame), lines });
   flash = { kind: 'ok', text: ui.rcOpening ? `Opening stock saved: ${plural(lines.length, 'item')}.` : `Received ${lines.length} line${lines.length === 1 ? '' : 's'}${ui.rcVendor ? ' from ' + ui.rcVendor : ''}.` }; go('#/stock/hand');
 };
 /** A receive line's amount: packs and loose pieces at the price per pack. */
@@ -9302,6 +9302,10 @@ function paintCount() {
 // ----- Bar purchase on the phone (owner, 3 Dec 2026): photograph a supplier's bill, the POS reads it, check the lines,
 // receive straight into the Bar store. Payment stays separate. The PC's Stock › Receive works as before.
 const PU_RISE = 5;   // a price this many percent above last time is marked
+/** Goods came on (owner, 3 Dec 2026): sent only when it is earlier than now by more than 15 minutes (a bill entered late). */
+// The field is India time, as localDT writes it.
+const cameAtOf = (v) => { const ms = v ? Date.parse(`${v}:00+05:30`) : NaN; return Number.isFinite(ms) && ms < Date.now() - 15 * 60_000 ? ms : undefined; };
+const cameField = (where, v) => html`<label class="f">Goods came on<input class="in" type="datetime-local" ${where === 'phone' ? html`data-pu="came"` : html`data-model="rcCame"`} value="${v ?? localDT(Date.now())}" min="${localDT(Date.now() - 7 * 86_400_000)}" max="${localDT(Date.now())}"></label>`;
 async function puLoad() { ui.sv.pu = { ...(ui.sv.pu ?? {}), data: await serveCall('GET', '/serve/purchase') }; }
 actions.puOpen = async () => { const sv = ui.sv; sv.screen = 'pu'; sv.pu = { msg: null }; paintCount(); try { await puLoad(); } catch (e) { sv.pu.msg = e.message; } paintCount(); };
 actions.puHome = async () => { const sv = ui.sv; sv.screen = 'pu'; sv.pu.msg = null; paintCount(); try { await puLoad(); } catch (e) { sv.pu.msg = e.message; } paintCount(); };
@@ -9372,6 +9376,7 @@ function paintPurchase(top) {
       ${pu.billId ? html`<button type="button" class="pf-link" data-act="puPhoto">See the bill photo</button>` : ''}
       <label class="f">Supplier<input class="in" data-pu="vendor" value="${pu.vendor ?? ''}" placeholder="As on the bill"></label>
       <label class="f">Invoice no.<input class="in" data-pu="invoice" value="${pu.invoice ?? ''}"></label>
+      ${cameField('phone', pu.came)}<p class="small quiet" style="margin:-4px 0 0">Change it only for a bill entered late: the stock is placed when the goods came, before that night's count.</p>
       ${pu.lines.map((l, i) => { const x = puLine(l);
         return html`<div class="pu-ln${l.out ? ' out' : !x.ok ? ' bad' : ''}">${l.desc ? html`<div class="small quiet">"${l.desc}"${l.printed != null ? ` · ₹${l.printed}` : ''}</div>` : ''}
           ${l.out ? html`<div class="row between"><span class="small">Left out</span><button type="button" class="pf-link" data-act="puOut" data-i="${i}">Put back</button></div>` : html`
@@ -9416,7 +9421,7 @@ actions.puReceive = async () => {
   if (!(pu.vendor ?? '').trim()) { pu.msg = 'Type the supplier name.'; paintCount(); return; }
   if (used.some((u) => !u.x.ok)) { pu.msg = 'Each line needs a stock item and packs, or Leave out.'; paintCount(); return; }
   try {
-    await serveCall('POST', '/serve/purchase/receive', { billId: pu.billId ?? null, vendor: pu.vendor.trim(), invoiceNo: (pu.invoice ?? '').trim() || undefined,
+    await serveCall('POST', '/serve/purchase/receive', { billId: pu.billId ?? null, vendor: pu.vendor.trim(), invoiceNo: (pu.invoice ?? '').trim() || undefined, cameAt: cameAtOf(pu.came),
       lines: used.map(({ x }) => ({ itemId: x.it.id, packs: x.whole, loose: x.loose, costPerPack: x.cost === null ? undefined : String(x.cost) })) });
     const left = pu.lines.filter((l) => l.out).length;
     pu.doneText = `${pu.vendor}${pu.invoice ? ` · invoice ${pu.invoice}` : ''} · ${rs(puTotals().sum)} · ${plural(used.length, 'line')}${left ? ` · ${left} left out` : ''}`;

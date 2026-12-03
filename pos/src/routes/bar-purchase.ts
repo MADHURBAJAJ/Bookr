@@ -73,6 +73,7 @@ barPurchaseRoutes.post('/serve/purchase/receive', async (c) => {
     const mine = await one(db, 'SELECT 1 FROM purchase_bills WHERE id = ? AND business_id = ? AND by_server = ?', data.billId, sv.businessId, sv.id);
     if (!mine) fail(404, 'That bill was not found.');
   }
-  const r = await receivePurchase(db, sv.businessId, s.id, data, clock(await loadBusiness(db, sv.businessId)), { staffId: null, serverId: sv.id });
+  const b = await loadBusiness(db, sv.businessId);
+  const r = await receivePurchase(db, sv.businessId, s.id, data, { ...clock(b), hour: b.shift_start_hour }, { staffId: null, serverId: sv.id });
   return c.json({ ok: true, ...r }, 201);
 });

@@ -6,6 +6,7 @@ import { all, isUniqueViolation, newId, one, stmt, type DB } from '../../../src/
 import { body, date, fail, optionalPaise, text } from '../../../src/http';
 import { requireAction, requireStaff } from '../auth';
 import { audit, clock, event, bizOf, loadBusiness } from '../util';
+import { shiftDayAt } from '../billing';
 import type { AppEnv } from '../types';
 import { z } from 'zod';
 import { askClaude, OcrError, readWithClaude } from '../../../src/claude';
@@ -357,12 +358,12 @@ stockRoutes.post(`${B}/stock/purchases`, requireAction('stock.edit'), async (c) 
   const bid = c.get('businessId');
   const data = await body(c);
   const s = await store(c.env.DB, bid, data.storeId);
-  await receivePurchase(c.env.DB, bid, s.id, data, clock(bizOf(c)), { staffId: c.get('staff').id, serverId: null });
+  await receivePurchase(c.env.DB, bid, s.id, data, { ...clock(bizOf(c)), hour: bizOf(c).shift_start_hour }, { staffId: c.get('staff').id, serverId: null });
   return c.json({ ok: true }, 201);
 });
 
 /** Goods received into a store against a supplier bill: the PC's Receive and the Staff app's bar Purchase (3 Dec 2026). */
-export async function receivePurchase(db: DB, bid: string, storeId: string, data: Record<string, unknown>, now: { t: number; shiftDay: string },
+export async function receivePurchase(db: DB, bid: string, storeId: string, data: Record<string, unknown>, now: { t: number; shiftDay: string; hour: number },
   by: { staffId: string | null; serverId: string | null }) {
   // Opening stock (22 Nov 2026): what is on the shelf when stock-keeping starts, at its price; not a purchase, so it is
   // left out of spend and of count variances.
@@ -372,7 +373,18 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
   if (!opening && vendor.toLowerCase() === 'opening stock') fail(400, 'Use the Opening stock tick for opening stock.');
   const invoice = opening ? null : text(data, 'invoiceNo', 'Invoice number', { optional: true, max: 40 });
   if (!Array.isArray(data.lines) || !data.lines.length || data.lines.length > 50) fail(400, 'Add what was received.');
-  const { t, shiftDay } = now;
+  // Goods came on (owner, 3 Dec 2026): a bill entered late is placed when the goods came, within the last 7 days, so that
+  // night's bar count saw them. A count after that time already took them in (as "over"): a correction at that count
+  // says so, so the stock is not counted twice and that day's variance is explained by the purchase.
+  let { t, shiftDay } = now;
+  const late = !opening && data.cameAt !== undefined && data.cameAt !== null && data.cameAt !== '';
+  if (late) {
+    const ca = Number(data.cameAt);
+    if (!Number.isInteger(ca)) fail(400, 'Goods came on: choose a date and time.');
+    if (ca > now.t + 60_000) fail(400, 'Goods came on cannot be in the future.');
+    if (ca < now.t - 7 * 86_400_000) fail(400, 'Goods came on must be within the last 7 days.');
+    t = Math.min(ca, now.t); shiftDay = shiftDayAt(t, now.hour);
+  }
   const statements = [];
   // A bill photo read earlier: the goods are received against it, once.
   let billId: string | null = null;
@@ -394,6 +406,13 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
     const cost = optionalPaise(r, 'costPerPack', `Price per pack of ${i.name}`);
     statements.push(stmt(db, `INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, cost_per_pack_paise, ref, vendor, by_staff, by_server, shift_day, at, bill_id)
       VALUES (?, ?, ?, ?, 'purchase', ?, ?, ?, ?, ?, ?, ?, ?, ?)`, newId(), bid, i.id, storeId, qty, cost, invoice, vendor, by.staffId, by.serverId, shiftDay, t, billId));
+    if (late && t < now.t) {
+      const k = await one<{ at: number; shift_day: string; counted_qty: number | null }>(db, `SELECT at, shift_day, counted_qty FROM stock_moves WHERE business_id = ? AND store_id = ? AND item_id = ?
+        AND (kind = 'count' OR (kind = 'purchase' AND vendor = 'Opening stock' AND counted_qty IS NOT NULL)) AND at > ? AND at <= ? ORDER BY at LIMIT 1`, bid, storeId, i.id, t, now.t);
+      if (k) statements.push(stmt(db, `INSERT INTO stock_moves (id, business_id, item_id, store_id, kind, qty, counted_qty, ref, by_staff, by_server, shift_day, at, bill_id)
+        VALUES (?, ?, ?, ?, 'count', ?, ?, ?, ?, ?, ?, ?, ?)`, newId(), bid, i.id, storeId, -qty, k.counted_qty, `Bill entered late: ${vendor}${invoice ? ` ${invoice}` : ''}`.slice(0, 80),
+        by.staffId, by.serverId, k.shift_day, k.at, billId));
+    }
     if (cost !== null) statements.push(stmt(db, 'UPDATE stock_items SET cost_per_pack_paise = ? WHERE id = ?', cost, i.id));
   }
   await db.batch(statements);
