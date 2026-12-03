@@ -2,10 +2,12 @@
 // used), what was used (consumption, by item and by the dishes that used it), what was bought (purchases, by vendor,
 // with price rises), and supplier bills photographed but not yet received. Reads only; no new tables.
 import { Hono } from 'hono';
-import { all, one, stmt } from '../../../src/db';
+import { all, now, one, stmt } from '../../../src/db';
 import { date, fail } from '../../../src/http';
 import { requireAction, requireStaff } from '../auth';
 import { chosenStores, stockRule, storeFor, storeOfItem, storesOf } from '../stock';
+import { approvalLists, approveBill, unapproveBill } from '../purchase-approval';
+import { sendSoon } from '../sync';
 import { audit } from '../util';
 import type { AppEnv } from '../types';
 
@@ -170,20 +172,21 @@ inventoryRoutes.get(`${B}/stock/purchases`, requireAction('stock.edit'), async (
   const to = date({ d: c.req.query('to') ?? '' }, 'd', 'To');
   if (from > to) fail(400, 'From must be on or before To.');
   const rows = await all<{ id: string; at: number; shift_day: string; vendor: string | null; ref: string | null; bill_id: string | null; store: string; item: string; unit: string;
-    pack_name: string; pack_size: number; qty: number; cost: number | null; prev: number | null; by_name: string | null; photo: number }>(db, `
+    pack_name: string; pack_size: number; qty: number; cost: number | null; prev: number | null; by_name: string | null; photo: number;
+    approval: string | null; approved_by: string | null; approved_at: number | null }>(db, `
     SELECT m.id, m.at, m.shift_day, m.vendor, m.ref, m.bill_id, s.name AS store, i.name AS item, coalesce(i.unit_name, i.unit) AS unit, i.pack_name, i.pack_size, m.qty, m.cost_per_pack_paise AS cost,
       (SELECT p.cost_per_pack_paise FROM stock_moves p WHERE p.item_id = m.item_id AND p.kind = 'purchase' AND p.cost_per_pack_paise IS NOT NULL
          AND (p.at < m.at OR (p.at = m.at AND p.rowid < m.rowid)) ORDER BY p.at DESC, p.rowid DESC LIMIT 1) AS prev,
-      coalesce(st.name, sv.name || ' (phone)') AS by_name, (SELECT pb.photo_key IS NOT NULL FROM purchase_bills pb WHERE pb.id = m.bill_id) AS photo
-    FROM stock_moves m JOIN stock_items i ON i.id = m.item_id JOIN stock_stores s ON s.id = m.store_id LEFT JOIN staff st ON st.id = m.by_staff LEFT JOIN servers sv ON sv.id = m.by_server
+      coalesce(st.name, sv.name || ' (phone)') AS by_name, pb.photo_key IS NOT NULL AS photo, pb.approval, coalesce(ast.name, asv.name) AS approved_by, pb.approved_at
+    FROM stock_moves m LEFT JOIN purchase_bills pb ON pb.id = m.bill_id LEFT JOIN staff ast ON ast.id = pb.approved_by_staff LEFT JOIN servers asv ON asv.id = pb.approved_by_server JOIN stock_items i ON i.id = m.item_id JOIN stock_stores s ON s.id = m.store_id LEFT JOIN staff st ON st.id = m.by_staff LEFT JOIN servers sv ON sv.id = m.by_server
     WHERE m.business_id = ? AND m.kind = 'purchase' AND m.shift_day BETWEEN ? AND ? ORDER BY m.at DESC, i.name`, bid, from, to);
   const receipts = new Map<string, { key: string; at: number; day: string; vendor: string; invoice: string | null; billId: string | null; photo: boolean; store: string; by: string | null;
-    opening: boolean; lines: unknown[]; amountPaise: number; priceRises: number }>();
+    opening: boolean; lines: unknown[]; amountPaise: number; priceRises: number; approval: string | null; approvedBy: string | null; approvedAt: number | null }>();
   for (const r of rows) {
     const key = r.bill_id ?? `${r.vendor}|${r.ref}|${r.at}`;
     const opening = r.vendor === OPENING;
     const rc = receipts.get(key) ?? { key, at: r.at, day: r.shift_day, vendor: r.vendor ?? '—', invoice: opening ? null : r.ref, billId: r.bill_id, photo: !!r.photo, store: r.store,
-      by: r.by_name, opening, lines: [], amountPaise: 0, priceRises: 0 };
+      by: r.by_name, opening, lines: [], amountPaise: 0, priceRises: 0, approval: r.approval, approvedBy: r.approved_by, approvedAt: r.approved_at };
     const packs = r.qty / r.pack_size;
     const amount = r.cost === null ? 0 : Math.round(packs * r.cost);
     const risePct = r.cost !== null && r.prev ? Math.round(((r.cost - r.prev) * 1000) / r.prev) / 10 : null;
@@ -197,6 +200,22 @@ inventoryRoutes.get(`${B}/stock/purchases`, requireAction('stock.edit'), async (
   const byVendor = [...bought.reduce((m, x) => m.set(x.vendor, { vendor: x.vendor, receipts: (m.get(x.vendor)?.receipts ?? 0) + 1, amountPaise: (m.get(x.vendor)?.amountPaise ?? 0) + x.amountPaise }),
     new Map<string, { vendor: string; receipts: number; amountPaise: number }>()).values()].sort((a, b) => b.amountPaise - a.amountPaise);
   return c.json({ from, to, receipts: list, byVendor, totalPaise: bought.reduce((t, x) => t + x.amountPaise, 0) });
+});
+
+// Approve a received bill (owner, 3 Dec 2026): it goes to Bookr. Un-approve sends it to Bookr as cancelled. Owner or
+// manager on the PC; admins approve on the phone (serve routes).
+inventoryRoutes.get(`${B}/stock/approvals`, requireAction('stock.edit'), async (c) => c.json(await approvalLists(c.env.DB, c.get('businessId'), now())));
+inventoryRoutes.post(`${B}/stock/bills/:id/approve`, requireAction('stock.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const r = await approveBill(c.env.DB, bid, c.req.param('id'), { staffId: c.get('staff').id, serverId: null }, now());
+  sendSoon(c, bid);
+  return c.json(r);
+});
+inventoryRoutes.post(`${B}/stock/bills/:id/unapprove`, requireAction('stock.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const r = await unapproveBill(c.env.DB, bid, c.req.param('id'), c.get('staff').id, now());
+  sendSoon(c, bid);
+  return c.json(r);
 });
 
 // Supplier bills photographed (and read) but not received yet: to finish later, or discard.

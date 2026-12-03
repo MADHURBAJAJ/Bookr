@@ -5539,8 +5539,30 @@ actions.buyCopy = async (d) => {
   catch { flash = { kind: 'warn', text: `Copy this order: ${text.replace(/\n/g, ' · ')}` }; }
   rerender();
 };
+// Approve a purchase bill (owner, 3 Dec 2026): a received bill waits until the owner or a manager (here) or an admin on
+// the phone approves it; approving sends it to Bookr. Un-approve sends it to Bookr as cancelled.
+const puWaits = (r) => !r.opening && r.billId && r.approval !== 'approved';
+const puBadge = (r) => (r.opening || !r.billId ? '' : r.approval === 'approved' ? html` <span class="tag-new">Approved</span>` : html` <span class="tag-check">Waiting for approval</span>`);
+function puActions(r) {
+  if (r.opening || !r.billId) return '';
+  if (r.approval !== 'approved') return html`<div class="row" style="margin:6px 0 10px"><button class="btn pri" type="button" data-act="puApprove" data-id="${r.billId}" data-k="${r.key}">Approve ${rs(r.amountPaise)}</button>
+    <span class="small quiet">Sends it to Bookr's accounts.${r.approval === 'cancelled' ? ' It was un-approved before.' : ''}</span></div>`;
+  if (ui.puUnask === r.billId) return html`<div class="row" style="margin:6px 0 10px"><span>Un-approve? Bookr takes it off the accounts.</span>
+    <button class="btn danger" type="button" data-act="puUnapprove" data-id="${r.billId}" data-k="${r.key}">Yes, un-approve</button><button class="btn ghost" type="button" data-act="puUnask" data-id="">Keep it</button></div>`;
+  return html`<div class="row" style="margin:6px 0 10px"><button class="btn ghost" type="button" data-act="puUnask" data-id="${r.billId}" data-k="${r.key}">Un-approve</button></div>`;
+}
+actions.puUnask = (d) => { ui.puUnask = d.id || null; ui.puOpen = d.k ?? ui.puOpen; rerender(); };
+actions.puApprove = async (d) => {
+  const r = await api('POST', `${B()}/stock/bills/${d.id}/approve`);
+  flash = { kind: 'ok', text: `Approved ${r.vendor}${r.invoiceNo ? ` ${r.invoiceNo}` : ''} (${rs(r.totalPaise)}). It goes to Bookr.` }; ui.puOpen = d.k; ui.puUnask = null; route();
+};
+actions.puUnapprove = async (d) => {
+  const r = await api('POST', `${B()}/stock/bills/${d.id}/unapprove`);
+  flash = { kind: 'ok', text: `Un-approved ${r.vendor}${r.invoiceNo ? ` ${r.invoiceNo}` : ''}. Bookr is told it is cancelled.` }; ui.puOpen = d.k; ui.puUnask = null; route();
+};
 function purchasesTab() {
   const p = ui.pur;
+  const waiting = p.receipts.filter(puWaits).length;
   return html`<section class="panel"><h2>Purchases</h2>${errorBox()}
     <form class="row" style="align-items:end"><label class="f">From<input class="in" type="date" data-model="puFrom" value="${ui.puFrom}"></label><label class="f">To<input class="in" type="date" data-model="puTo" value="${ui.puTo}"></label>
       <button class="btn" type="submit" data-act="puGo" data-submit>Show</button></form>
@@ -5549,11 +5571,12 @@ function purchasesTab() {
         <div><span><strong>Total bought</strong></span><span><strong>${rs(p.totalPaise)}</strong></span></div></div></div>
       <div><h3>Price rises</h3>${p.receipts.flatMap((r) => r.lines.filter((l) => l.risePct >= 5).map((l) => html`<div class="small"><strong>${l.item}</strong>: ${rs(l.prevCostPerPackPaise)} → ${rs(l.costPerPackPaise)} a ${l.packName} (+${l.risePct}%) · ${r.vendor}, ${dayName(r.day)}</div>`)).slice(0, 20)}
         ${p.receipts.some((r) => r.priceRises) ? '' : html`<p class="small quiet">No price rose 5% or more in these dates.</p>`}</div></div>
-      <h3 style="margin-top:16px">Bills</h3>
-      ${p.receipts.map((r) => html`<details class="receipt-row"><summary><span><strong>${r.opening ? 'Opening stock' : r.vendor}</strong>${r.invoice ? ` · ${r.invoice}` : ''} · ${dayName(r.day)} · ${r.store}${r.priceRises ? html` <span class="tag-check">${plural(r.priceRises, 'price rise')}</span>` : ''}</span><span>${rs(r.amountPaise)}</span></summary>
+      <h3 style="margin-top:16px">Bills${waiting ? html` <span class="tag-check">${waiting} waiting for approval</span>` : ''}</h3>
+      ${p.receipts.map((r) => html`<details class="receipt-row" ${ui.puOpen === r.key ? 'open' : ''}><summary><span><strong>${r.opening ? 'Opening stock' : r.vendor}</strong>${r.invoice ? ` · ${r.invoice}` : ''} · ${dayName(r.day)} · ${r.store}${r.priceRises ? html` <span class="tag-check">${plural(r.priceRises, 'price rise')}</span>` : ''}${puBadge(r)}</span><span>${rs(r.amountPaise)}</span></summary>
         <div class="scroll"><table class="t"><thead><tr><th>Item</th><th class="num">Packs</th><th class="num">Price a pack</th><th class="num">Amount</th></tr></thead><tbody>
           ${r.lines.map((l) => html`<tr><td>${l.item}</td><td class="num">${l.packs} ${l.packName}${l.packs === 1 ? '' : 's'}</td><td class="num">${l.costPerPackPaise != null ? rs(l.costPerPackPaise) : '—'}${l.risePct ? html`<div class="small" style="color:${l.risePct > 0 ? 'var(--bad)' : 'var(--go-dark)'}">${l.risePct > 0 ? '+' : ''}${l.risePct}% on ${rs(l.prevCostPerPackPaise)}</div>` : ''}</td><td class="num">${rs(l.amountPaise)}</td></tr>`)}</tbody></table></div>
-        <p class="small quiet">${r.by ? `Received by ${r.by}` : ''}${r.photo ? html` · <a href="/api${B()}/stock/bills/${r.billId}/photo" target="_blank" rel="noopener">See the bill photo</a>` : ''}</p></details>`)}`
+        <p class="small quiet">${r.by ? `Received by ${r.by}` : ''}${r.photo ? html` · <a href="/api${B()}/stock/bills/${r.billId}/photo" target="_blank" rel="noopener">See the bill photo</a>` : ''}${r.approval === 'approved' ? html` · <strong>Approved by ${r.approvedBy ?? '—'}, ${dateTime(r.approvedAt)} · sent to Bookr</strong>` : ''}</p>
+        ${puActions(r)}</details>`)}`
       : html`<p class="quiet">Nothing received in these dates.</p>`}</section>`;
 }
 // The dates chosen on Purchases and Consumption stay when Show reloads the screen (26 Nov 2026: they went back to the
@@ -8291,6 +8314,8 @@ const STAFF_JOBS = [
   { key: 'advances', icon: '📒', name: 'Booking advances', has: (a) => a.includes('booking_advances'), note: 'Proof for Djubo advances' },
   // Reports (1 Dec 2026): the day's rooms, bookings, sales, money, arrivals and the Daily check, read only.
   { key: 'reports', icon: '📊', name: 'Reports', has: (a) => a.includes('reports'), note: 'Today\'s rooms, sales, money and checks' },
+  // Approve purchases (3 Dec 2026): supplier bills received into stock, approved here and sent to Bookr. Admins only.
+  { key: 'purchases', icon: '🧾', name: 'Approve purchases', has: (a) => a.includes('admin'), note: 'Supplier bills' },
 ];
 /** This phone's Staff app: the business, who is signed in, their jobs and the job open now. Kept across redraws. */
 let staff = null;
@@ -8327,7 +8352,7 @@ if (staffPath()) {
  * Admin / Staff switch (1 Dec 2026): an admin sees every staff job in Staff mode, and the admin screens (Reports, Approve
  * counts, and the ones built next) in Admin mode. The phone remembers the switch; the server checks every request anyway.
  */
-const ADMIN_JOBS = ['reports', 'count'];
+const ADMIN_JOBS = ['reports', 'count', 'purchases'];
 const STAFF_MODE_JOBS = ['serve', 'count', 'proof', 'advances'];
 const staffMode = () => { try { return localStorage.getItem('staffMode') === 'staff' ? 'staff' : 'admin'; } catch { return 'admin'; } };
 const staffJobsOf = (access) => {
@@ -8362,7 +8387,7 @@ async function staffApp(bid, job) {
     return;
   }
   staff.job = pick;
-  return pick === 'serve' ? serveScreen(bid) : pick === 'proof' || pick === 'advances' ? proofApp(bid, pick) : pick === 'reports' ? reportsApp(bid) : countAppScreen(bid);
+  return pick === 'serve' ? serveScreen(bid) : pick === 'proof' || pick === 'advances' ? proofApp(bid, pick) : pick === 'reports' ? reportsApp(bid) : pick === 'purchases' ? apApp(bid) : countAppScreen(bid);
 }
 /** The start screen (two or more jobs), and the sign-in before anyone is known. */
 function paintStaff() {
@@ -8398,7 +8423,7 @@ staffBar.setAttribute('aria-label', 'Jobs');
 document.body.appendChild(staffBar);
 function paintStaffBar() {
   const sv = ui.sv;
-  const home = staff?.who && staffPath() && sv && ((sv.app === 'staff' && sv.screen === 'start') || (sv.app === 'count' && sv.screen === 'home') || (sv.app === 'proof' && sv.screen === 'list') || (sv.app === 'reports' && sv.screen === 'list') || (!sv.app && sv.screen === 'list'));
+  const home = staff?.who && staffPath() && sv && ((sv.app === 'staff' && sv.screen === 'start') || (sv.app === 'count' && sv.screen === 'home') || (sv.app === 'proof' && sv.screen === 'list') || (sv.app === 'reports' && sv.screen === 'list') || (sv.app === 'approve' && sv.screen === 'list') || (!sv.app && sv.screen === 'list'));
   staffBar.hidden = !home; document.body.classList.toggle('st-on', !!home);
   if (!home) return;
   const jobs = staffJobsOf(staff.who.access); const now = sv.app === 'staff' ? '' : staff.job;
@@ -8429,6 +8454,72 @@ const rpWd = (d) => { const t = new Date(`${d}T00:00:00Z`); return `${t.toLocale
 const rpTm = (ms) => (ms ? new Date(ms).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '');
 const rpAdd = (d, n) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
 
+// ---------- Approve purchases in the Staff app (owner, 3 Dec 2026): Admin mode only. The bills received and waiting, then
+// one bill with its photo and lines and an Approve button. Approving sends it to Bookr. Un-approve is on the PC.
+async function apApp(bid) {
+  ui.sv = { app: 'approve', bid, screen: 'list', d: null, bill: null, err: null, busy: false, done: null };
+  rerender = paintApprove;
+  paintApprove();
+  return apLoad();
+}
+async function apLoad() {
+  const sv = ui.sv;
+  try { const d = await serveCall('GET', '/serve/approve-purchases'); if (ui.sv === sv) sv.d = d; }
+  catch (e) { if (e.status === 401) return staffApp(sv.bid, 'purchases'); sv.err = e.message; }
+  if (ui.sv === sv) paintApprove();
+}
+actions.apOpen = async (d) => {
+  const sv = ui.sv;
+  sv.screen = 'bill'; sv.bill = null; sv.err = null; sv.done = null; paintApprove(); window.scrollTo(0, 0);
+  try { const b = await serveCall('GET', `/serve/approve-purchases/${d.id}`); if (ui.sv === sv) sv.bill = b; }
+  catch (e) { if (e.status === 401) return staffApp(sv.bid, 'purchases'); sv.err = e.message; }
+  if (ui.sv === sv) paintApprove();
+};
+actions.apBack = () => { const sv = ui.sv; sv.screen = 'list'; sv.bill = null; sv.err = null; paintApprove(); window.scrollTo(0, 0); return apLoad(); };
+actions.apApprove = async () => {
+  const sv = ui.sv;
+  if (sv.busy || !sv.bill) return;
+  sv.busy = true; sv.err = null; paintApprove();
+  try { sv.bill = await serveCall('POST', `/serve/approve-purchases/${sv.bill.id}/approve`, {}); sv.done = true; }
+  catch (e) { if (e.status === 401) return staffApp(sv.bid, 'purchases'); sv.err = e.message; }
+  sv.busy = false;
+  if (ui.sv === sv) paintApprove();
+};
+const apPacks = (w) => (/(s|x|ch|sh)$/i.test(w) ? `${w}es` : `${w}s`);
+function paintApprove() {
+  const sv = ui.sv;
+  const r0 = (p) => `₹${Math.round(p / 100).toLocaleString('en-IN')}`;
+  const top = (t, back) => html`<header class="sv-top rp-top">${back ? html`<button type="button" class="rp-back" data-act="apBack" aria-label="Back">‹</button>` : ''}<span>${t}</span>${back ? '' : html`<button type="button" data-act="svOut">Sign out</button>`}</header>`;
+  const err = sv.err ? html`<p class="sv-err" role="alert">${sv.err}</p>` : '';
+  const card = (b, open) => html`<button class="ca-card ap-card" type="button" data-act="apOpen" data-id="${b.id}"><span class="row between"><b>${b.vendor ?? 'Bill'}</b><b>${r0(b.totalPaise)}</b></span>
+    <span class="small quiet">${b.invoiceNo ? `Bill ${b.invoiceNo} · ` : ''}${b.billDate ? rpWd(b.billDate) : ''}${b.store ? ` · ${b.store}` : ''} · ${plural(b.lines, 'line')}</span>
+    <span class="small quiet">${open ? `Received${b.receivedBy ? ` by ${b.receivedBy}` : ''}${b.receivedAt ? `, ${dateTime(b.receivedAt)}` : ''}${b.approval === 'cancelled' ? ' · un-approved before' : ''}` : `Approved by ${b.approvedBy ?? '—'}, ${dateTime(b.approvedAt)}`}</span></button>`;
+  if (sv.screen === 'list') {
+    const d = sv.d;
+    root.innerHTML = asHtml(html`<main class="sv">${top('Approve purchases', false)}<div class="sv-body">${err}
+      ${!d ? html`<p class="quiet">Loading…</p>` : html`
+        <h3 style="margin:0">Waiting (${d.waiting.length})</h3>
+        ${d.waiting.length ? d.waiting.map((b) => card(b, true)) : html`<p class="quiet" style="margin:0">Nothing waiting. Bills show here once their goods are received.</p>`}
+        ${d.approved.length ? html`<h3 style="margin:8px 0 0">Approved, last 7 days (${d.approved.length})</h3>${d.approved.map((b) => card(b, false))}` : ''}`}
+    </div></main>`);
+    return;
+  }
+  const b = sv.bill;
+  if (!b) { root.innerHTML = asHtml(html`<main class="sv">${top('Bill', true)}<div class="sv-body">${err || html`<p class="quiet">Loading…</p>`}</div></main>`); return; }
+  const approved = b.approval === 'approved';
+  root.innerHTML = asHtml(html`<main class="sv">${top(b.invoiceNo ? `Bill ${b.invoiceNo}` : 'Bill', true)}<div class="sv-body">
+    <div><b>${b.vendor} · ${r0(b.totalPaise)}</b><div class="small quiet">${b.billDate ? `Bill date ${rpWd(b.billDate)}` : ''}${b.store ? ` · ${b.store}` : ''}</div>
+      <div class="small quiet">Received${b.receivedBy ? ` by ${b.receivedBy}` : ''}${b.receivedAt ? `, ${dateTime(b.receivedAt)}` : ''}</div></div>
+    ${b.photo ? html`<a class="ap-photo" href="/api/serve/approve-purchases/${b.id}/photo" target="_blank" rel="noopener"><img src="/api/serve/approve-purchases/${b.id}/photo" alt="The bill photo" loading="lazy"></a>` : html`<p class="small quiet" style="margin:0">No photo: typed in on the PC.</p>`}
+    <div class="ap-lines">${b.lines.map((l) => html`<div class="ap-ln"><span>${l.description} · ${l.packs} ${l.packs === 1 ? l.packName : apPacks(l.packName)}</span><span>${l.costPerPackPaise === null ? html`<span class="quiet">no price</span>` : r0(l.amountPaise)}</span></div>`)}
+      <div class="ap-ln"><b>Total</b><b>${r0(b.totalPaise)}</b></div></div>
+    ${err}
+    ${approved ? html`<p class="sv-ok" role="status">${sv.done ? 'Approved. It goes to Bookr.' : 'Approved'} · ${b.approvedBy ?? ''}, ${dateTime(b.approvedAt)}</p>
+        <button class="btn big wide" type="button" data-act="apBack">Back to the list</button>`
+      : html`<button class="btn pri big wide" type="button" data-act="apApprove" ${sv.busy ? 'disabled' : ''}>${sv.busy ? 'Approving…' : `Approve ${r0(b.totalPaise)}`}</button>
+        <p class="small quiet" style="margin:0">Sends it to Bookr's accounts. Something wrong? Don't approve; fix it on the PC first.</p>`}
+  </div></main>`);
+}
 async function reportsApp(bid) {
   ui.sv = { app: 'reports', bid, screen: 'list', rep: null, day: ui.sv?.app === 'reports' ? ui.sv.day : '', today: ui.sv?.today ?? '', d: null, err: null, sub: null, exp: new Set(), occ: 2 };
   rerender = paintReports;
@@ -9343,6 +9434,7 @@ function paintServe() {
   if (ui.sv.app === 'count') return paintCount();
   if (ui.sv.app === 'staff') return paintStaff();
   if (ui.sv.app === 'reports') return paintReports();
+  if (ui.sv.app === 'approve') return paintApprove();
   const sv = ui.sv;
   const top = (title, out) => html`<header class="sv-top"><span>${title}</span>${out ? html`<button type="button" data-act="svOut">Sign out</button>` : ''}</header>`;
   if (sv.screen === 'loading') { root.innerHTML = asHtml(html`<main class="sv">${top('Serve')}<p class="sv-body quiet">Loading…</p></main>`); return; }
