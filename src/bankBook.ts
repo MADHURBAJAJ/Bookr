@@ -94,8 +94,10 @@ export async function toBook(db: DB, bid: string) {
     past.set(key, p);
   };
   const keyOf = (r: { vpa: string | null; remark: string | null; description: string }) => (r.vpa ? `vpa:${r.vpa.toLowerCase()}` : shopOf(r) ? `shop:${shopOf(r)}` : null);
-  for (const r of oldBooked) note(keyOf(r), heads.ofHead.get(r.head_id!), r.amount_paise);
-  for (const r of newBooked) note(keyOf(r), r.ledger_id, r.amount_paise);
+  // The same ID can be paid for more than one thing (owner, 3 Dec: "sales" = Sales commission, "delhi" = Delhi interest): the remark picks.
+  const remarkKey = (key: string | null, remark: string | null) => (key && remark?.trim() ? `${key}|r:${remark.trim().toLowerCase()}` : null);
+  for (const r of oldBooked) { const k = keyOf(r), l = heads.ofHead.get(r.head_id!); note(k, l, r.amount_paise); note(remarkKey(k, r.remark), l, r.amount_paise); }
+  for (const r of newBooked) { const k = keyOf(r); note(k, r.ledger_id, r.amount_paise); note(remarkKey(k, r.remark), r.ledger_id, r.amount_paise); }
   const rules = new Map((await all<{ match_kind: string; match_key: string; ledger_id: string }>(db, 'SELECT match_kind, match_key, ledger_id FROM ledger_rules WHERE business_id = ?', bid))
     .map((r) => [`${r.match_kind}:${r.match_key}`, r.ledger_id]));
   // Money to an own account: the other account's statement has the same amount in with the same reference, or the line names it.
@@ -136,7 +138,10 @@ export async function toBook(db: DB, bid: string) {
     const paidTo = r.vpa ? (r.remark ?? 'UPI') : r.kind === 'card_purchase' ? `Card · ${shop?.toUpperCase() ?? ''}` : r.description.split('/').slice(0, 2).join(' · ');
     let s: Suggest = { state: 'ask', ledgerId: null, why: r.vpa && !r.remark ? 'no remark' : 'no clue' };
     const own = ownTo(r);
-    const p = key ? past.get(key) : undefined;
+    const all_ = key ? past.get(key) : undefined;
+    const byRemark = all_ && all_.ledgers.size > 1 ? past.get(remarkKey(key, r.remark) ?? '') : undefined;
+    const p = byRemark ?? all_;
+    const mixed = !!all_ && all_.ledgers.size > 1 && !byRemark;
     const text = `${r.remark ?? ''} ${r.description}`.toLowerCase();
     const dir = directors.find((d) => letters(text).includes(letters(d.name)) && letters(d.name).length >= 4);
     if (key && rules.has(key)) s = { state: 'sure', ledgerId: rules.get(key)!, why: 'your rule' };
@@ -145,7 +150,9 @@ export async function toBook(db: DB, bid: string) {
       const [ledgerId, n] = [...p.ledgers.entries()].sort((a, b) => b[1] - a[1])[0];
       const usual = Math.round(p.paise / p.n);
       const big = r.amount_paise > usual * 2;
-      s = { state: n >= 2 && !big ? 'sure' : 'check', ledgerId, why: big ? `${(r.amount_paise / usual).toFixed(1)}× usual ${Math.round(usual / 100).toLocaleString('en-IN')}` : `same ${r.vpa ? 'ID' : 'shop'} ${n}×` };
+      const what = `same ${r.vpa ? 'ID' : 'shop'}${byRemark ? ` "${(r.remark ?? '').trim().slice(0, 12)}"` : ''} ${n}×`;
+      s = { state: mixed ? 'ask' : n >= 2 && !big ? 'sure' : 'check', ledgerId: mixed ? null : ledgerId,
+        why: mixed ? `ID used for ${all_!.ledgers.size} ledgers` : big ? `${(r.amount_paise / usual).toFixed(1)}× usual ${Math.round(usual / 100).toLocaleString('en-IN')}` : what };
     } else if (dir) s = { state: 'check', ledgerId: heads.family.get(dir.family.toLowerCase()) ?? null, why: `name: ${dir.name}` };
     else {
       const w = WORDS.find(([re]) => re.test(text));

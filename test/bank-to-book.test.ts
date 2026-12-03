@@ -93,6 +93,20 @@ describe('bank to book', () => {
     ]);
   });
 
+  it('one UPI ID paid for two things: the remark picks the ledger; a new remark is asked', async () => {
+    await line({ rupees: 30000, at: nov(1), desc: 'UPI/11/sales/xxsc@okicici', vpa: 'xxsc@okicici', remark: 'sales', bookedTo: 'GENERAL EXP' });
+    await line({ rupees: 46000, at: nov(8), desc: 'UPI/12/delhi/xxsc@okicici', vpa: 'xxsc@okicici', remark: 'delhi', bookedTo: 'Water Tanker' });
+    await line({ rupees: 34000, at: dec(1, 10), desc: 'UPI/13/sales/xxsc@okicici', vpa: 'xxsc@okicici', remark: 'sales' });
+    await line({ rupees: 45000, at: dec(1, 11), desc: 'UPI/14/Delhi /xxsc@okicici', vpa: 'xxsc@okicici', remark: 'Delhi ' });
+    await line({ rupees: 5000, at: dec(1, 12), desc: 'UPI/15/misc/xxsc@okicici', vpa: 'xxsc@okicici', remark: 'misc' });
+    const r = await list();
+    expect(r.items.map((i: any) => [i.paidTo.trim(), i.s.state, nameOf(r, i.s.ledgerId), i.s.why])).toEqual([
+      ['sales', 'check', 'GENERAL EXP', 'same ID "sales" 1×'],
+      ['Delhi', 'check', 'Water Tanker', 'same ID "Delhi" 1×'],
+      ['misc', 'ask', null, 'ID used for 2 ledgers'],
+    ]);
+  });
+
   it('books a line (Payment), a split, a transfer (Contra), the day\'s UPI charges together; saves a rule; skip and undo', async () => {
     const a = await line({ rupees: 2500, at: dec(1, 14), desc: 'UPI/7/xoac/xxnew@oksbi', vpa: 'xxnew@oksbi', remark: 'xoac' });
     const b = await line({ rupees: 1000, at: dec(1, 15), desc: 'UPI/8/UPI Pay/xxzz@ybl', vpa: 'xxzz@ybl', remark: 'UPI Pay' });
