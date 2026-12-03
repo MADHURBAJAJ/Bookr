@@ -432,17 +432,18 @@ settingsRoutes.get(`${B}/menu`, requireAction('pos.view'), async (c) => {
   const bid = c.get('businessId');
   const [items, links, categories, groups, options, stations] = await Promise.all([
     all(c.env.DB, `SELECT id, name, category, price_paise AS pricePaise, sac, station, active, tax_mode AS taxMode, gst_bp AS gstBp,
-      service_charge AS serviceCharge, price_incl AS priceIncl, open_price AS openPrice, min_price_paise AS minPricePaise, kot, station_id AS stationId, serve_mins AS serveMins FROM menu_items WHERE business_id = ? ORDER BY category, name`, bid),
+      service_charge AS serviceCharge, price_incl AS priceIncl, open_price AS openPrice, min_price_paise AS minPricePaise, kot, station_id AS stationId, serve_mins AS serveMins, stock_store_id AS stockStoreId FROM menu_items WHERE business_id = ? ORDER BY category, name`, bid),
     all<{ item_id: string; group_id: string; prices: string | null }>(c.env.DB, 'SELECT item_id, group_id, prices FROM menu_item_addons WHERE business_id = ? ORDER BY sort', bid),
-    all(c.env.DB, `SELECT id, name, tax_mode AS taxMode, gst_bp AS gstBp, kot, station_id AS stationId, service_charge AS serviceCharge, price_incl AS priceIncl, serve_mins AS serveMins
+    all(c.env.DB, `SELECT id, name, tax_mode AS taxMode, gst_bp AS gstBp, kot, station_id AS stationId, service_charge AS serviceCharge, price_incl AS priceIncl, serve_mins AS serveMins, stock_store_id AS stockStoreId
       FROM menu_categories WHERE business_id = ? ORDER BY sort, name`, bid),
     all<{ id: string; name: string; kind: string }>(c.env.DB, 'SELECT id, name, kind FROM addon_groups WHERE business_id = ? ORDER BY name', bid),
     all<{ id: string; group_id: string; name: string; add_paise: number }>(c.env.DB,
       'SELECT id, group_id, name, add_paise FROM addon_options WHERE business_id = ? AND active = 1 ORDER BY sort, name', bid),
     stationList(c.env.DB, bid),
   ]);
+  const stockStores = await all<{ id: string; name: string; kind: string }>(c.env.DB, 'SELECT id, name, kind FROM stock_stores WHERE business_id = ? ORDER BY created_at', bid);
   return c.json({
-    stations,
+    stations, stockStores,
     items: items.map((i) => {
       const mine = links.filter((l) => l.item_id === i.id);
       return { ...i, openPrice: !!i.openPrice, addonGroups: mine.map((l) => l.group_id),
@@ -495,7 +496,9 @@ function itemFields(data: Record<string, unknown>) {
     ...taxFields(data, true), open_price: open ? 1 : 0, min_price_paise: open ? optionalPaise(data, 'minPrice', 'Lowest price') : null,
     addon_groups: groups, active: data.active === false ? 0 : 1, station_id: stationId, kot: kotRaw === 'category' ? null : kotRaw === 'yes' ? 1 : 0,
     service_charge: followYesNo(data.serviceCharge, 'Service charge'), price_incl: followYesNo(data.priceIncl, 'Price includes GST'),
-    serve_mins: serveMinsField(data.serveMins, 0) };
+    serve_mins: serveMinsField(data.serveMins, 0),
+    // Take stock from (3 Dec 2026): a store id, or '' / null for its category's; left out keeps what it had.
+    stock_store_id: data.stockStoreId === undefined ? undefined : data.stockStoreId === null || data.stockStoreId === '' ? null : String(data.stockStoreId) };
 }
 
 /**
@@ -559,6 +562,7 @@ async function itemExtras(c: { env: { DB: D1Database } }, bid: string, id: strin
   // kept on the item only when it differs from its category's.
   const sts = await stationList(c.env.DB, bid);
   if (f.station_id && !sts.some((x) => x.id === f.station_id)) fail(400, 'That station was not found.');
+  if (f.stock_store_id) await stockStore(c.env.DB, bid, f.stock_store_id);
   const cat = await one<{ station_id: string | null }>(c.env.DB, 'SELECT station_id FROM menu_categories WHERE business_id = ? AND lower(name) = lower(?)', bid, f.category);
   if (f.station_id === undefined) {
     const legacy = sts.find((x) => x.isBar === (f.station === 'bar') && x.active) ?? sts[0];
@@ -586,9 +590,9 @@ settingsRoutes.post(`${B}/menu`, requireAction('menu.edit'), async (c) => {
   const extras = await itemExtras(c, bid, id, f);
   await c.env.DB.batch([
     stmt(c.env.DB, `INSERT INTO menu_items (id, business_id, name, category, price_paise, sac, station, tax_mode, gst_bp, open_price, min_price_paise, active, created_at, kot, station_id,
-        service_charge, price_incl, serve_mins) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        service_charge, price_incl, serve_mins, stock_store_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, bid, f.name, f.category, f.price_paise, f.sac, f.station, f.tax_mode, f.gst_bp, f.open_price, f.min_price_paise, f.active, now(), f.kot, f.station_id ?? null,
-      f.service_charge, f.price_incl, f.serve_mins ?? null),
+      f.service_charge, f.price_incl, f.serve_mins ?? null, f.stock_store_id ?? null),
     ...extras,
     syncItemStations(c.env.DB, bid),
     audit(c.env.DB, bid, c.get('staff').id, 'menu.create', 'menu_items', id, null, f),
@@ -600,7 +604,7 @@ settingsRoutes.put(`${B}/menu/:id`, requireAction('menu.edit'), async (c) => {
   const bid = c.get('businessId');
   const id = c.req.param('id');
   const before = await one<Record<string, unknown> & { service_charge: number | null; price_incl: number | null; serve_mins: number | null }>(c.env.DB,
-    'SELECT name, category, price_paise, sac, station, tax_mode, gst_bp, open_price, min_price_paise, active, service_charge, price_incl, serve_mins FROM menu_items WHERE id = ? AND business_id = ?', id, bid);
+    'SELECT name, category, price_paise, sac, station, tax_mode, gst_bp, open_price, min_price_paise, active, service_charge, price_incl, serve_mins, stock_store_id FROM menu_items WHERE id = ? AND business_id = ?', id, bid);
   if (!before) fail(404, 'Item not found.');
   const data = await body(c);
   const f = itemFields(data);
@@ -608,11 +612,12 @@ settingsRoutes.put(`${B}/menu/:id`, requireAction('menu.edit'), async (c) => {
   if (data.serviceCharge === undefined) f.service_charge = before.service_charge;
   if (data.priceIncl === undefined) f.price_incl = before.price_incl;
   if (f.serve_mins === undefined) f.serve_mins = before.serve_mins;
+  if (f.stock_store_id === undefined) f.stock_store_id = (before.stock_store_id as string | null) ?? null;
   const extras = await itemExtras(c, bid, id, f);
   await c.env.DB.batch([
     stmt(c.env.DB, `UPDATE menu_items SET name = ?, category = ?, price_paise = ?, sac = ?, station = ?, tax_mode = ?, gst_bp = ?, open_price = ?, min_price_paise = ?, active = ?,
-      kot = ?, station_id = ?, service_charge = ?, price_incl = ?, serve_mins = ? WHERE id = ?`, f.name, f.category, f.price_paise, f.sac, f.station, f.tax_mode, f.gst_bp, f.open_price, f.min_price_paise,
-      f.active, f.kot, f.station_id ?? null, f.service_charge, f.price_incl, f.serve_mins ?? null, id),
+      kot = ?, station_id = ?, service_charge = ?, price_incl = ?, serve_mins = ?, stock_store_id = ? WHERE id = ?`, f.name, f.category, f.price_paise, f.sac, f.station, f.tax_mode, f.gst_bp, f.open_price, f.min_price_paise,
+      f.active, f.kot, f.station_id ?? null, f.service_charge, f.price_incl, f.serve_mins ?? null, f.stock_store_id ?? null, id),
     ...extras,
     syncItemStations(c.env.DB, bid),
     audit(c.env.DB, bid, c.get('staff').id, 'menu.update', 'menu_items', id, before, f),
@@ -706,12 +711,20 @@ settingsRoutes.post(`${B}/menu/bulk`, requireAction('menu.edit'), async (c) => {
   return c.json({ ok: true, ...result });
 });
 
+/** One of the business's stock stores, for "Take stock from". */
+async function stockStore(db: DB, bid: string, id: unknown) {
+  const st = await one<{ id: string }>(db, 'SELECT id FROM stock_stores WHERE id = ? AND business_id = ?', id, bid);
+  if (!st) fail(400, 'That stock store was not found.');
+  return st;
+}
+
 // A category's tax, which its items take unless they say otherwise.
 settingsRoutes.put(`${B}/menu-categories/:id`, requireAction('menu.edit'), async (c) => {
   const bid = c.get('businessId');
   const id = c.req.param('id');
-  const before = await one<{ name: string; tax_mode: string; gst_bp: number | null; kot: number; station_id: string | null; service_charge: number; price_incl: number; serve_mins: number | null }>(c.env.DB,
-    'SELECT name, tax_mode, gst_bp, kot, station_id, service_charge, price_incl, serve_mins FROM menu_categories WHERE id = ? AND business_id = ?', id, bid);
+  const before = await one<{ name: string; tax_mode: string; gst_bp: number | null; kot: number; station_id: string | null; service_charge: number; price_incl: number; serve_mins: number | null;
+    stock_store_id: string | null }>(c.env.DB,
+    'SELECT name, tax_mode, gst_bp, kot, station_id, service_charge, price_incl, serve_mins, stock_store_id FROM menu_categories WHERE id = ? AND business_id = ?', id, bid);
   if (!before) fail(404, 'Category not found.');
   const data = await body(c);
   // Any of: its tax (taxMode, gstRate), whether its items make a KOT (kot: true / false), and its station.
@@ -732,10 +745,13 @@ settingsRoutes.put(`${B}/menu-categories/:id`, requireAction('menu.edit'), async
     if (!(await stationList(c.env.DB, bid)).some((x) => x.id === data.stationId)) fail(400, 'That station was not found.');
     stationId = data.stationId as string;
   }
+  // Take stock from (3 Dec 2026): a store id, or '' / null for the store of its station.
+  let stockStoreId = before.stock_store_id;
+  if (data.stockStoreId !== undefined) stockStoreId = data.stockStoreId === null || data.stockStoreId === '' ? null : (await stockStore(c.env.DB, bid, data.stockStoreId)).id;
   await c.env.DB.batch([
-    stmt(c.env.DB, 'UPDATE menu_categories SET tax_mode = ?, gst_bp = ?, kot = ?, station_id = ?, service_charge = ?, price_incl = ?, serve_mins = ? WHERE id = ?', f.tax_mode, f.gst_bp, kot, stationId, sc, incl, serveMins, id),
+    stmt(c.env.DB, 'UPDATE menu_categories SET tax_mode = ?, gst_bp = ?, kot = ?, station_id = ?, service_charge = ?, price_incl = ?, serve_mins = ?, stock_store_id = ? WHERE id = ?', f.tax_mode, f.gst_bp, kot, stationId, sc, incl, serveMins, stockStoreId, id),
     syncItemStations(c.env.DB, bid),
-    audit(c.env.DB, bid, c.get('staff').id, 'category.update', 'menu_categories', id, before, { ...f, kot, station_id: stationId, service_charge: sc, price_incl: incl, serve_mins: serveMins }),
+    audit(c.env.DB, bid, c.get('staff').id, 'category.update', 'menu_categories', id, before, { ...f, kot, station_id: stationId, service_charge: sc, price_incl: incl, serve_mins: serveMins, stock_store_id: stockStoreId }),
   ]);
   return c.json({ ok: true });
 });

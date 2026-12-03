@@ -107,7 +107,7 @@ async function load(...keys) {
   await Promise.all(keys.filter((k) => !(KEEP.includes(k) && cache[k])).map(async (k) => {
     const d = await api('GET', B() + paths[k]);
     cache[k] = k === 'menu' ? d.items : k === 'entities' ? d.entities : k === 'payAccounts' ? d.accounts : k === 'credit' ? d.accounts : d[k];
-    if (k === 'menu') { cache.menuCats = d.categories ?? []; cache.addonGroups = d.addonGroups ?? []; cache.stations = d.stations ?? []; }
+    if (k === 'menu') { cache.menuCats = d.categories ?? []; cache.addonGroups = d.addonGroups ?? []; cache.stations = d.stations ?? []; cache.stockStores = d.stockStores ?? []; }
   }));
 }
 const reasonsOf = (kind) => (cache.reasons ?? []).filter((r) => r.kind === kind);
@@ -7133,12 +7133,14 @@ async function settingsScreen(tab = 'menu') {
     if (tab === 'categories') body = html`<section class="panel"><h2>Categories and GST</h2>
       <p class="quiet small">Each item takes its GST from its own setting if it has one, else from its category here, else from the billing name on the bill. A billing name not registered for GST charges none. Check rates with your CA.</p>${errorBox()}
       <p class="quiet small">KOT works the same way: each item follows its category unless the item says otherwise. "No KOT" items go on the order and the bill but never to a station (cigarettes, room charges).</p>
+      <p class="quiet small">Take stock from: the store an item's recipe comes out of when it is sent (or added, for No KOT items), whatever station its KOT prints at. Empty: the store of its station. An item can have its own. Only items with a recipe take stock.</p>
       <p class="quiet small">Serve in: the minutes from the KOT to the table, for every item of the category (an item can have its own). Empty: not on the Serve app. Servers mark food served on their phones; late items show on the tables screen and the Daily check.</p>
-      <div class="scroll"><table class="t cards"><thead><tr><th>Category</th><th class="num">Items</th><th>GST</th><th>KOT</th><th>Station</th><th>Serve in (min)</th></tr></thead><tbody>
+      <div class="scroll"><table class="t cards"><thead><tr><th>Category</th><th class="num">Items</th><th>GST</th><th>KOT</th><th>Station</th><th>Take stock from</th><th>Serve in (min)</th></tr></thead><tbody>
         ${cache.menuCats.map((c) => html`<tr><td data-label="Category"><strong>${c.name}</strong></td><td data-label="Items" class="num">${cache.menu.filter((m) => m.active && m.category.toLowerCase() === c.name.toLowerCase()).length}</td>
           <td data-label="GST"><select class="in" data-act-change="catTax" data-id="${c.id}" aria-label="GST for ${c.name}">${taxChoices(false).map(([v, t]) => html`<option value="${v}" ${taxValue(c) === v ? 'selected' : ''}>${t}</option>`)}</select></td>
           <td data-label="KOT"><select class="in" data-act-change="catKot" data-id="${c.id}" aria-label="KOT for ${c.name}"><option value="yes">Print KOT</option><option value="no" ${c.kot === 0 ? 'selected' : ''}>No KOT</option></select></td>
           <td data-label="Station">${c.kot === 0 ? html`<span class="quiet small">Not sent anywhere</span>` : html`<select class="in" data-act-change="catStation" data-id="${c.id}" aria-label="Station for ${c.name}">${activeStations().map((x) => html`<option value="${x.id}" ${c.stationId === x.id ? 'selected' : ''}>${x.name}</option>`)}</select>`}</td>
+          <td data-label="Take stock from">${stockFromSelect(c)}</td>
           <td data-label="Serve in (min)">${c.kot === 0 ? html`<span class="quiet small">No KOT</span>` : html`<input class="in" style="width:90px" inputmode="numeric" maxlength="3" data-act-change="catServe" data-id="${c.id}" value="${c.serveMins ?? ''}" placeholder="Not on Serve app" aria-label="Serve in minutes for ${c.name}">`}</td></tr>`)}</tbody></table></div></section>`;
     if (tab === 'addons') body = addonsTab();
     if (tab === 'stations') body = stationsTab();
@@ -7716,7 +7718,7 @@ const gdOf = (g) => {
     legacy: g.kind === 'one' && g.options.some((o) => o.addPaise), options: g.options.map((o) => ({ name: o.name, price: o.addPaise ? rupeesShort(o.addPaise) : '' })) };
 };
 const newGd = (kind = 'one') => ({ id: null, kind, name: '', price: '', several: false, legacy: false, options: [{ name: '', price: '' }, { name: '', price: '' }] });
-async function reloadMenu() { const d = await api('GET', `${B()}/menu`); cache.menu = d.items; cache.menuCats = d.categories ?? []; cache.addonGroups = d.addonGroups ?? []; cache.stations = d.stations ?? []; }
+async function reloadMenu() { const d = await api('GET', `${B()}/menu`); cache.menu = d.items; cache.menuCats = d.categories ?? []; cache.addonGroups = d.addonGroups ?? []; cache.stations = d.stations ?? []; cache.stockStores = d.stockStores ?? []; }
 
 function itemAddons() {
   const on = ui.iGroups ?? [];
@@ -7870,8 +7872,24 @@ function itemKotFields() {
       <option value="yes" ${kot === 'yes' ? 'selected' : ''}>Print KOT</option><option value="no" ${kot === 'no' ? 'selected' : ''}>No KOT (bill only)</option></select></label>
     ${sends ? html`<label class="f">Station<select class="in" data-model="iStationId"><option value="">From its category${c?.stationId ? ` (${stationName(c.stationId)})` : ''}</option>
       ${activeStations().map((x) => html`<option value="${x.id}" ${ui.iStationId === x.id ? 'selected' : ''}>${x.name}</option>`)}</select></label>`
-      : html`<div class="f small quiet" style="align-self:end;padding-bottom:12px">No KOT: on the order and bill, never sent to a station.</div>`}`;
+      : html`<div class="f small quiet" style="align-self:end;padding-bottom:12px">No KOT: on the order and bill, never sent to a station.</div>`}
+    ${(cache.stockStores ?? []).length ? html`<label class="f">Take stock from<select class="in" data-model="iStockFrom"><option value="">From its category (${c?.stockStoreId ? stockStoreName(c.stockStoreId) : 'its station\'s store'})</option>
+      ${cache.stockStores.map((x) => html`<option value="${x.id}" ${ui.iStockFrom === x.id ? 'selected' : ''}>${x.name}</option>`)}</select><span class="small quiet" style="font-weight:400">Only matters if the item has a recipe.</span></label>` : ''}`;
 }
+/** Take stock from (3 Dec 2026): a category's store, apart from its station. */
+const stockStoreName = (id) => (cache.stockStores ?? []).find((x) => x.id === id)?.name ?? '';
+/** The store of a station, as the POS picks it when nothing is chosen: the store of the same kind, else the main store. */
+const stationStoreName = (stationId) => { const st = (cache.stations ?? []).find((x) => x.id === stationId); const kind = st?.isBar ? 'bar' : 'kitchen';
+  const ss = cache.stockStores ?? []; return (ss.find((x) => x.kind === kind) ?? ss.find((x) => x.kind === 'main'))?.name ?? 'none'; };
+function stockFromSelect(c) {
+  const ss = cache.stockStores ?? [];
+  if (!ss.length) return html`<span class="quiet small">No stock stores</span>`;
+  const def = c.kot === 0 ? 'Choose a store' : `Same as station (${stationStoreName(c.stationId)})`;
+  return html`<select class="in" data-act-change="catStockFrom" data-id="${c.id}" aria-label="Take stock from for ${c.name}"><option value="">${def}</option>
+    ${ss.map((x) => html`<option value="${x.id}" ${c.stockStoreId === x.id ? 'selected' : ''}>${x.name}</option>`)}</select>`;
+}
+actions.catStockFrom = async (d, el) => { await api('PUT', `${B()}/menu-categories/${d.id}`, { stockStoreId: el.value }); await reloadMenu();
+  flash = { kind: 'ok', text: el.value ? `${catName(d.id)} now takes stock from ${stockStoreName(el.value)}.` : `${catName(d.id)} takes stock from its station's store.` }; rerender(); };
 actions.catKot = async (d, el) => { await api('PUT', `${B()}/menu-categories/${d.id}`, { kot: el.value === 'yes' }); await reloadMenu(); flash = { kind: 'ok', text: 'Saved.' }; rerender(); };
 actions.catStation = async (d, el) => { await api('PUT', `${B()}/menu-categories/${d.id}`, { stationId: el.value }); await reloadMenu(); flash = { kind: 'ok', text: `KOTs for ${catName(d.id)} now go to ${stationName(el.value)}.` }; rerender(); };
 const catName = (id) => (cache.menuCats ?? []).find((c) => c.id === id)?.name ?? '';
@@ -7992,7 +8010,7 @@ const taxName = (x) => taxChoices(true).find(([v]) => v === taxValue(x))?.[1] ??
 const catOf = (m) => (cache.menuCats ?? []).find((c) => c.name.toLowerCase() === m.category.toLowerCase());
 /** The API form of a tax choice. */
 const taxBody = (v) => (v?.startsWith('rate:') ? { taxMode: 'rate', gstRate: Number(v.slice(5)) } : { taxMode: v ?? 'category' });
-const itemBody = (m) => ({ name: m.name, category: m.category, price: rupees(m.pricePaise), sac: m.sac, stationId: m.stationId ?? '', kot: m.kot == null ? 'category' : m.kot ? 'yes' : 'no', ...taxBody(taxValue(m)),
+const itemBody = (m) => ({ name: m.name, category: m.category, price: rupees(m.pricePaise), sac: m.sac, stationId: m.stationId ?? '', stockStoreId: m.stockStoreId ?? '', kot: m.kot == null ? 'category' : m.kot ? 'yes' : 'no', ...taxBody(taxValue(m)),
   openPrice: !!m.openPrice, minPrice: m.minPricePaise != null ? rupees(m.minPricePaise) : '', active: !!m.active,
   addonGroups: (m.addonGroups ?? []).map((id) => ({ id, prices: m.addonPrices?.[id] ? Object.fromEntries(Object.entries(m.addonPrices[id]).map(([k, v]) => [k, rupees(v)])) : null })) });
 actions.itemToggle = async (d) => { const m = cache.menu.find((x) => x.id === d.id); await menuBulk([m.id], m.active ? 'off' : 'on'); };
@@ -8102,7 +8120,7 @@ actions.catFlag = async (d, el) => {
 };
 actions.addItem = async () => {
   const open = ui.iOpen === 'yes';
-  const body = { name: ui.iName, category: ui.iCat, price: open ? '' : ui.iPrice ?? '', stationId: ui.iStationId ?? '', kot: ui.iKot ?? 'category', ...taxBody(ui.iTax ?? 'category'),
+  const body = { name: ui.iName, category: ui.iCat, price: open ? '' : ui.iPrice ?? '', stationId: ui.iStationId ?? '', stockStoreId: ui.iStockFrom ?? '', kot: ui.iKot ?? 'category', ...taxBody(ui.iTax ?? 'category'),
     serviceCharge: ui.iSc ?? 'category', priceIncl: ui.iIncl ?? 'category', serveMins: String(ui.iServe ?? '').trim(),
     openPrice: open, minPrice: open ? ui.iMin ?? '' : '', addonGroups: (ui.iGroups ?? []).map((id) => ({ id, prices: itemPricesOut(id) })) };
   const fromChoice = !open && choicePrice();
@@ -8126,8 +8144,8 @@ function menuFilter() {
   return cache.menu.filter((m) => (!ui.mCat || m.category === ui.mCat) && words.every((w) => m.name.toLowerCase().includes(w) || m.category.toLowerCase().includes(w)));
 }
 const toItemForm = () => setTimeout(() => root.querySelector('form.grid3')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 0);
-actions.mNew = () => { Object.assign(ui, { editItem: null, iServe: '', iName: '', iCat: ui.mCat ?? '', iPrice: '', iStationId: '', iKot: 'category', iTax: 'category', iSc: 'category', iIncl: 'category', iOpen: 'no', iMin: '', iGroups: [], iPrices: {} }); rerender(); toItemForm(); root.querySelector('[data-model="iName"]')?.focus({ preventScroll: true }); };
-actions.itemEdit = (d) => { const m = cache.menu.find((x) => x.id === d.id); Object.assign(ui, { editItem: m.id, iServe: m.serveMins == null ? '' : String(m.serveMins), iName: m.name, iCat: m.category, iPrice: rupees(m.pricePaise), iStationId: m.stationId ?? '', iKot: m.kot == null ? 'category' : m.kot ? 'yes' : 'no', iTax: taxValue(m),
+actions.mNew = () => { Object.assign(ui, { editItem: null, iServe: '', iName: '', iCat: ui.mCat ?? '', iPrice: '', iStationId: '', iStockFrom: '', iKot: 'category', iTax: 'category', iSc: 'category', iIncl: 'category', iOpen: 'no', iMin: '', iGroups: [], iPrices: {} }); rerender(); toItemForm(); root.querySelector('[data-model="iName"]')?.focus({ preventScroll: true }); };
+actions.itemEdit = (d) => { const m = cache.menu.find((x) => x.id === d.id); Object.assign(ui, { editItem: m.id, iServe: m.serveMins == null ? '' : String(m.serveMins), iName: m.name, iCat: m.category, iPrice: rupees(m.pricePaise), iStationId: m.stationId ?? '', iStockFrom: m.stockStoreId ?? '', iKot: m.kot == null ? 'category' : m.kot ? 'yes' : 'no', iTax: taxValue(m),
   iSc: m.serviceCharge == null ? 'category' : m.serviceCharge ? 'yes' : 'no', iIncl: m.priceIncl == null ? 'category' : m.priceIncl ? 'yes' : 'no',
   iOpen: m.openPrice ? 'yes' : 'no', iMin: m.minPricePaise != null ? rupees(m.minPricePaise) : '', iGroups: [...(m.addonGroups ?? [])],
   iPrices: Object.fromEntries(Object.entries(m.addonPrices ?? {}).map(([g, ps]) => [g, Object.fromEntries(Object.entries(ps).map(([k, v]) => [k, rupeesShort(v)]))])) }); rerender(); };

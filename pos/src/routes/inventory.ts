@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { all, one, stmt } from '../../../src/db';
 import { date, fail } from '../../../src/http';
 import { requireAction, requireStaff } from '../auth';
-import { stockRule, storeFor, storesOf } from '../stock';
+import { chosenStores, stockRule, storeFor, storeOfItem, storesOf } from '../stock';
 import { audit } from '../util';
 import type { AppEnv } from '../types';
 
@@ -76,14 +76,16 @@ inventoryRoutes.get(`${B}/stock/consumption`, requireAction('stock.edit'), async
     WHERE i.business_id = ? GROUP BY i.id ORDER BY i.name`, ...(storeId ? [from, to, storeId, bid] : [from, to, bid]));
   // The dishes behind each item's sales (today's recipes applied to the dishes billed, void bills left out).
   // Each dish's store is the one its station takes stock from (bar or kitchen), as at the KOT (26 Nov 2026), so one store can be shown alone.
+  // Its "Take stock from" store when one is chosen (3 Dec 2026).
   const stores = await storesOf(db, bid);
-  const inStore = (station: string) => !storeId || storeFor(stores, station)?.id === storeId;
-  const dishRows = await all<{ stock_item_id: string; dish: string; station: string; qty: number; units: number }>(db, `
-    SELECT r.stock_item_id, l.name AS dish, coalesce(m.station, 'kitchen') AS station, sum(l.qty) AS qty, sum(l.qty * r.qty) AS units FROM bill_lines l JOIN bills b ON b.id = l.bill_id
+  const chosen = await chosenStores(db, bid, stores);
+  const inStore = (itemId: string | null, station: string) => !storeId || storeOfItem(chosen, stores, itemId, station)?.id === storeId;
+  const dishRows = await all<{ stock_item_id: string; dish: string; station: string; item_id: string | null; qty: number; units: number }>(db, `
+    SELECT r.stock_item_id, l.name AS dish, coalesce(m.station, 'kitchen') AS station, l.item_id, sum(l.qty) AS qty, sum(l.qty * r.qty) AS units FROM bill_lines l JOIN bills b ON b.id = l.bill_id
       JOIN recipes r ON r.menu_item_id = l.item_id LEFT JOIN menu_items m ON m.id = l.item_id WHERE b.business_id = ? AND b.shift_day BETWEEN ? AND ? AND b.status <> 'void'
-      GROUP BY r.stock_item_id, l.name, m.station`, bid, from, to);
+      GROUP BY r.stock_item_id, l.name, m.station, l.item_id`, bid, from, to);
   const dishMap = new Map<string, { stock_item_id: string; dish: string; qty: number; units: number }>();
-  for (const d of dishRows.filter((x) => inStore(x.station))) {
+  for (const d of dishRows.filter((x) => inStore(x.item_id, x.station))) {
     const k = `${d.stock_item_id}|${d.dish}`;
     const cur = dishMap.get(k) ?? { stock_item_id: d.stock_item_id, dish: d.dish, qty: 0, units: 0 };
     cur.qty += d.qty; cur.units += d.units; dishMap.set(k, cur);
@@ -120,14 +122,20 @@ inventoryRoutes.get(`${B}/stock/consumption/item`, requireAction('stock.edit'), 
   if (!item) fail(404, 'Stock item not found.');
   // For one store: only dishes whose station takes stock from it (bar dishes from the Bar, the rest from the Kitchen), as at the KOT.
   let stations: string[] | null = null;
+  let here: string[] = []; let other: string[] = [];
   if (storeId) {
     const stores = await storesOf(db, bid);
     const known = (await all<{ station: string }>(db, `SELECT DISTINCT station FROM menu_items WHERE business_id = ? UNION SELECT DISTINCT station FROM order_lines WHERE business_id = ?`, bid, bid)).map((x) => x.station);
     stations = [...new Set([...known, 'bar', 'kitchen'])].filter((st) => storeFor(stores, st)?.id === storeId);
+    // Dishes with a "Take stock from" store (3 Dec 2026) count where they take from, whatever their station.
+    const chosen = await chosenStores(db, bid, stores);
+    here = [...chosen].filter(([, s]) => s.id === storeId).map(([id]) => id);
+    other = [...chosen].filter(([, s]) => s.id !== storeId).map(([id]) => id);
   }
-  const billStation = stations ? `AND coalesce(m.station, 'kitchen') IN (SELECT value FROM json_each(?))` : '';
-  const lineStation = stations ? `AND l.station IN (SELECT value FROM json_each(?))` : '';
-  const st = stations ? [JSON.stringify(stations)] : [];
+  const pick = (col: string) => `AND ((${col} IN (SELECT value FROM json_each(?)) AND l.item_id NOT IN (SELECT value FROM json_each(?))) OR l.item_id IN (SELECT value FROM json_each(?)))`;
+  const billStation = stations ? pick("coalesce(m.station, 'kitchen')") : '';
+  const lineStation = stations ? pick('l.station') : '';
+  const st = stations ? [JSON.stringify(stations), JSON.stringify(other), JSON.stringify(here)] : [];
   const bills = await all<{ id: string; bill_no: string; place: string; printed_at: number; units: number; dishes: string }>(db, `
     SELECT b.id, b.bill_no, o.place, b.printed_at, sum(l.qty * r.qty) AS units, group_concat(l.qty || ' × ' || l.name, ', ') AS dishes
       FROM bill_lines l JOIN bills b ON b.id = l.bill_id JOIN orders o ON o.id = b.order_id JOIN recipes r ON r.menu_item_id = l.item_id AND r.stock_item_id = ?

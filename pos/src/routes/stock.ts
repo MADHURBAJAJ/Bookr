@@ -22,6 +22,10 @@ const whole = (v: unknown, label: string, min = 1, max = 10_000_000): number => 
   return v;
 };
 
+/** Sales that take stock from this store (params: store id, store kind): its "Take stock from" choice, else its station. */
+const SOLD_FROM = (m: string) => `coalesce(${m}.stock_store_id, (SELECT c.stock_store_id FROM menu_categories c WHERE c.business_id = ${m}.business_id AND lower(c.name) = lower(${m}.category)), '') IN (?, '')
+  AND (coalesce(${m}.stock_store_id, (SELECT c.stock_store_id FROM menu_categories c WHERE c.business_id = ${m}.business_id AND lower(c.name) = lower(${m}.category))) IS NOT NULL OR ${m}.station = ?)`;
+
 async function store(db: DB, bid: string, id: unknown, label = 'Store') {
   const s = await one<{ id: string; name: string; kind: string }>(db, 'SELECT id, name, kind FROM stock_stores WHERE id = ? AND business_id = ?', id, bid);
   if (!s) fail(400, `${label} not found.`);
@@ -718,8 +722,8 @@ stockRoutes.get(`${B}/stock/handovers`, requireAction('stock.edit'), async (c) =
         WHERE m.business_id = ? AND m.store_id = ? AND m.kind = 'waste' AND m.at > ? AND m.at <= ?`, bid, s.id, since, k.at),
       s.kind === 'bar' || s.kind === 'kitchen' ? all<{ name: string | null; paise: number }>(db, `SELECT st.name, sum(l.amount_paise) AS paise FROM bill_lines l
           JOIN bills b ON b.id = l.bill_id JOIN menu_items mi ON mi.id = l.item_id LEFT JOIN staff st ON st.id = b.printed_by
-          WHERE b.business_id = ? AND b.status <> 'void' AND b.printed_at > ? AND b.printed_at <= ? AND mi.station = ? GROUP BY b.printed_by ORDER BY paise DESC`,
-        bid, since, k.at, s.kind) : Promise.resolve([]),
+          WHERE b.business_id = ? AND b.status <> 'void' AND b.printed_at > ? AND b.printed_at <= ? AND ${SOLD_FROM('mi')} GROUP BY b.printed_by ORDER BY paise DESC`,
+        bid, since, k.at, s.id, s.kind) : Promise.resolve([]),
     ]);
     out.push({ at: k.at, shiftDay: k.shift_day, byName: k.by_name, detail: k.detail, sinceAt: since || null,
       missingPaise: Math.round(diff!.missing), extraPaise: Math.round(diff!.extra), wastePaise: Math.round(waste!.v),
@@ -760,7 +764,7 @@ stockRoutes.get(`${B}/stock/report`, requireAction('stock.edit'), async (c) => {
   let cost = null;
   if (s.kind === 'bar' || s.kind === 'kitchen') {
     const sales = await one<{ p: number }>(db, `SELECT coalesce(sum(l.amount_paise), 0) AS p FROM bill_lines l JOIN bills b ON b.id = l.bill_id
-      JOIN menu_items m ON m.id = l.item_id WHERE b.business_id = ? AND b.shift_day BETWEEN ? AND ? AND b.status <> 'void' AND m.station = ?`, bid, from, to, s.kind);
+      JOIN menu_items m ON m.id = l.item_id WHERE b.business_id = ? AND b.shift_day BETWEEN ? AND ? AND b.status <> 'void' AND ${SOLD_FROM('m')}`, bid, from, to, s.id, s.kind);
     const sum = (k: 'soldValuePaise' | 'wasteValuePaise' | 'varianceValuePaise') => items.reduce((t, i) => t + i[k], 0);
     const expected = sum('soldValuePaise');
     const actual = expected + sum('wasteValuePaise') - sum('varianceValuePaise');
