@@ -273,8 +273,9 @@ export async function undoLine(db: DB, bid: string, rowId: string) {
 
 /** Lines booked or skipped from a day on, newest first, for Undo. */
 export async function doneLines(db: DB, bid: string, limit = 60) {
-  return all<{ rowId: string; day: string; paise: number; description: string; voucherId: string | null; note: string | null; ledgers: string | null; at: number }>(db,
+  return all<{ rowId: string; day: string; paise: number; description: string; voucherId: string | null; note: string | null; ledgers: string | null; at: number; bankLedgerId: string | null }>(db,
     `SELECT k.bank_row_id AS rowId, r.day, r.amount_paise AS paise, r.description, k.voucher_id AS voucherId, k.note, k.done_at AS at,
+       (SELECT b.id FROM ledgers b WHERE b.business_id = k.business_id AND b.account_id = r.account_id LIMIT 1) AS bankLedgerId,
        (SELECT group_concat(g.name, ' + ') FROM voucher_lines l JOIN ledgers g ON g.id = l.ledger_id WHERE l.voucher_id = k.voucher_id AND l.dr_paise > 0) AS ledgers
      FROM bank_row_books k JOIN bank_rows r ON r.id = k.bank_row_id WHERE k.business_id = ? ORDER BY k.done_at DESC, r.posted_at DESC LIMIT ?`, bid, limit);
 }

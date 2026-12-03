@@ -96,7 +96,7 @@ ledgerRoutes.put(`${P}/sections`, requireRole('ledger.post'), async (c) => {
 
 ledgerRoutes.get(`${P}/bank`, requireRole('ledger.view'), async (c) => {
   const db = c.env.DB, bid = c.get('businessId');
-  return c.json({ ...(await toBook(db, bid)), done: await doneLines(db, bid) });
+  return c.json({ ...(await toBook(db, bid)), done: await doneLines(db, bid, 2000) });
 });
 
 ledgerRoutes.post(`${P}/bank/book`, requireRole('ledger.post'), async (c) => {

@@ -13832,116 +13832,289 @@ const BTB_STATE = { sure: ['Sure', 'ok', 'booked this way before, usual amount']
 const LEDGER_OPT_GROUPS = [['Suppliers', ['sundry_creditors']], ['Purchases (direct)', ['direct_expenses']], ['Expenses', ['indirect_expenses']], ['Directors and capital', ['capital']],
   ['Loans and advances', ['loans', 'current_liabilities', 'current_assets', 'deposits', 'sundry_debtors']], ['Bank and cash', ['bank', 'cash']],
   ['Other', ['fixed_assets', 'duties_taxes', 'suspense', 'sales', 'direct_income', 'indirect_income']]];
+/**
+ * Bank to book (owner, 3 Dec 2026, as the approved mock): payments out of the bank from the books start, each with Bookr's
+ * ledger. A computer gets one table grouped by how sure Bookr is; a phone (760px or less) gets one card per line and one
+ * group at a time. Days and bank choose what shows. The ledger box takes typing (every word must match) or a click (the
+ * whole list). Every line has Book; ⋯ has "next time", a split into three parts and skip with a reason. Nothing is
+ * booked by itself.
+ */
 async function bankToBookView(biz) {
-  const r = await api('GET', `/businesses/${biz.id}/ledger/bank`);
   const ed = biz.actions.includes('ledger.post');
-  const bankShort = (n) => (/huf/i.test(n) ? 'HUF' : n.split(/\s+/)[0].toUpperCase());
+  const prefKey = `bookr.btb.${biz.id}`;
+  let pref = {};
+  try { pref = JSON.parse(localStorage.getItem(prefKey) || '{}') || {}; } catch { /* storage unavailable */ }
+  let r = await api('GET', `/businesses/${biz.id}/ledger/bank`);
+  const today = todayIst();
+  const st = { from: isDay(pref.from) && pref.from >= r.start ? pref.from : r.start, to: today, bank: pref.bank || 'all', pill: 'sure',
+    tick: new Map(), led: new Map(), more: new Set(), open: new Set(), split: new Map(), note: new Map(), remember: new Map(), err: new Map(), last: null };
+  const savePref = () => { try { localStorage.setItem(prefKey, JSON.stringify({ from: st.from, bank: st.bank })); } catch { /* storage unavailable */ } };
+  const GROUPS = [['sure', 'Sure', 'booked this way before, usual amount'], ['check', 'Check', 'a guess: look, then book'], ['ask', 'Ask', 'no clue: choose a ledger'],
+    ['transfer', 'Transfer', 'to your own account: a Contra, not an expense'], ['fees', 'UPI charges', "the bank's UPI fees, one line per account and day"]];
+  const TICK = new Set(['sure', 'transfer', 'fees']);
+  const key = (it) => it.rowIds[0];
+  const grpOf = (it) => (it.kind === 'upi_fee' ? 'fees' : it.s.state);
   const hm = (ms) => new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
   const shortDay = (d) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
-  const btbTree = ledgerTree(r.ledgers);
-  const opts = (sel) => html`<option value="">Choose…</option>${LEDGER_OPT_GROUPS.map(([label, gs]) => {
-    const ls = btbTree.filter((l) => gs.includes(l.grp));
-    return ls.length ? html`<optgroup label="${label}">${ls.map((l) => html`<option value="${l.id}" ${l.id === sel ? 'selected' : ''}>${l.path}</option>`)}</optgroup>` : '';
-  })}`;
-  const fee = (it) => it.kind === 'upi_fee';
-  const groups = [['sure', r.items.filter((i) => i.s.state === 'sure' && !fee(i))], ['check', r.items.filter((i) => i.s.state === 'check')],
-    ['ask', r.items.filter((i) => i.s.state === 'ask' && !fee(i))], ['transfer', r.items.filter((i) => i.s.state === 'transfer')], ['fees', r.items.filter(fee)]];
+  const bankShort = (n) => (/huf/i.test(n) ? 'HUF' : n.split(/\s+/)[0].toUpperCase());
   const sum = (xs) => xs.reduce((t, i) => t + i.paise, 0);
-  const key = (it) => it.rowIds[0];
-  const row = (it) => html`<tr data-btb="${key(it)}">
-      <td>${ed ? html`<input type="checkbox" data-tick ${it.s.state === 'sure' || it.s.state === 'transfer' ? 'checked' : ''}>` : ''}</td>
-      <td style="white-space:nowrap">${shortDay(it.day)}${fee(it) ? '' : html` <span class="s">${hm(it.at)}</span>`}</td>
-      <td>${bankShort(it.account)}</td>
-      <td>${it.paidTo}${it.vpa ? html` <span class="s">· ${it.vpa}</span>` : ''}</td>
-      <td class="r">${money(it.paise)}</td>
-      <td>${ed ? html`<select data-led style="max-width:170px">${opts(it.s.ledgerId)}</select>` : r.ledgers.find((l) => l.id === it.s.ledgerId)?.name ?? '–'}</td>
-      <td class="s ${it.s.why.includes('usual') ? 'w' : ''}">${it.s.why}</td>
-      <td class="acts">${ed ? html`<button type="button" data-book>Book</button><button type="button" data-more>⋯</button>` : ''}</td></tr>
-    <tr class="th-row" data-btbmore="${key(it)}" hidden><td></td><td colspan="7">
-      ${it.key && it.rowIds.length === 1 ? html`<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-remember ${it.s.state === 'check' || it.s.state === 'ask' ? 'checked' : ''}>
-        Next time, ${it.vpa ?? it.paidTo} is the ledger chosen</label>` : ''}
-      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"><span class="s">Split</span>
-        ${[0, 1, 2].map((n) => html`<select data-splitl="${n}" style="max-width:160px">${opts(n === 0 ? it.s.ledgerId : null)}</select><input class="amt" data-splitp="${n}" inputmode="decimal" placeholder="₹">`)}
-        <button type="button" data-split>Book split</button></div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"><span class="s">Skip</span><input data-skipnote maxlength="200" placeholder="why: not an expense, refund…" style="flex:1 1 200px">
-        <button type="button" data-skip>Skip</button></div>
-      <div class="form-msg" data-msg></div></td></tr>`;
-  const head = (k, xs) => {
-    const [label, cls, why] = k === 'fees' ? ['UPI charges', 'ok', 'one line per account and day'] : BTB_STATE[k];
-    return html`<tr class="grp"><td colspan="6"><span class="${cls}">${label}</span> <span class="s">· ${xs.length} · ₹ ${money(sum(xs))} · ${why}</span></td>
-      <td colspan="2" class="r">${ed && (k === 'sure' || k === 'fees' || k === 'transfer') ? html`<button type="button" class="btn plain" data-bookall="${k}" style="min-height:28px;padding:2px 10px">Book ticked</button>` : ''}</td></tr>`;
+  const rs0 = (p) => (p % 100 ? money(p) : Math.trunc(p / 100).toLocaleString('en-IN'));
+  let tree = ledgerTree(r.ledgers), byId = new Map(tree.map((l) => [l.id, l]));
+  const pathOf = (id) => byId.get(id)?.path ?? '';
+  const banks = () => r.ledgers.filter((l) => l.grp === 'bank');
+  const inView = (it) => it.day >= st.from && it.day <= st.to && (st.bank === 'all' || it.bankLedgerId === st.bank);
+  const open = (g) => r.items.filter((i) => grpOf(i) === g && inView(i));
+  const ledOf = (it) => (st.led.has(key(it)) ? st.led.get(key(it)) : it.s.ledgerId ?? '');
+  const ticked = (it) => (st.tick.has(key(it)) ? st.tick.get(key(it)) : TICK.has(grpOf(it)));
+  const remOf = (it) => (st.remember.has(key(it)) ? st.remember.get(key(it)) : it.s.state === 'check' || it.s.state === 'ask');
+  const canRemember = (it) => !!it.key && it.rowIds.length === 1;
+  const whyCls = (it) => (/usual|new ID|changed/.test(it.s.why) ? 'w' : '');
+  const leftText = (it) => { const left = splitLeft(it); return left ? `Left to split: ₹ ${money(left)}` : `Adds up to ₹ ${money(it.paise)}`; };
+  const splitLeft = (it) => it.paise - (st.split.get(key(it)) ?? []).reduce((t, p) => t + (parsePaiseText(p.amt || 'x') ?? 0), 0);
+
+  const combo = (k, part, val) => html`<input type="text" class="lcombo" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-autocomplete="list"
+    aria-label="Ledger" placeholder="Type or choose a ledger" data-combo="${k}" data-part="${part ?? ''}" value="${val ? pathOf(val) : ''}" ${ed ? '' : 'disabled'}>`;
+  const moreBox = (it) => {
+    const k = key(it), sp = st.split.get(k), left = sp ? splitLeft(it) : 0;
+    return html`<div class="btb-more">
+      ${canRemember(it) && !sp ? html`<label class="btb-chk"><input type="checkbox" data-remember="${k}" ${remOf(it) ? 'checked' : ''}> Next time, ${it.vpa ? 'this UPI ID' : 'this shop'} is always this ledger</label>` : ''}
+      <div><div class="s">Split into parts</div>
+        ${sp ? html`${sp.map((p, n) => html`<div class="btb-split">${combo(k, n, p.ledgerId)}<input class="amt" inputmode="decimal" placeholder="₹" data-samt="${k}" data-part="${n}" value="${p.amt}"></div>`)}
+          <div class="s"><span class="${left ? 'w' : ''}" data-left="${k}">${leftText(it)}</span> · <button type="button" class="linkish" data-nosplit="${k}">No split</button></div>`
+        : html`<button type="button" class="btn plain sm" data-split="${k}">Split into 3 parts</button>`}</div>
+      <div class="btb-split"><input data-note="${k}" maxlength="200" placeholder="Why skip it (needed): not an expense, refund…" value="${st.note.get(k) ?? ''}"><button type="button" class="btn plain sm" data-skip="${k}">Skip</button></div>
+    </div>`;
   };
-  const tile = (label, xs) => html`<div class="card" style="gap:2px;padding:10px"><div class="tiny">${label}</div><div style="font-weight:600">${xs.length} · ₹ ${money(sum(xs))}</div></div>`;
-  const accts = [...new Set(r.items.map((i) => i.account))];
-  render(shell(biz, 'banktobook', 'Bank to book', `Payments out of the bank from ${dayLabel(r.start)} · ${r.items.reduce((t, i) => t + i.lines, 0)} lines${accts.length ? ` · ${accts.map(bankShort).join(', ')}` : ''}`, html`
-    <div id="btbmsg"></div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px">${groups.map(([k, xs]) => tile(k === 'fees' ? 'UPI charges' : BTB_STATE[k][0], xs))}</div>
-    <section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th></th><th>Day</th><th>Bank</th><th>Paid to</th><th class="r">Dr ₹</th><th>Ledger</th><th>Why</th><th></th></tr></thead><tbody>
-      ${groups.filter(([, xs]) => xs.length).map(([k, xs]) => html`${head(k, xs)}${xs.map(row)}`)}
-      ${!r.items.length ? html`<tr><td colspan="8" class="s">Nothing to book. Every payment from ${dayLabel(r.start)} is booked.</td></tr>` : ''}
-    </tbody></table></div></section>
-    ${r.done.length ? html`<section class="card"><details><summary style="font-weight:600;cursor:pointer">Booked and skipped · ${r.done.length}</summary>
-      <table class="dcl"><tbody>${r.done.map((d) => html`<tr><td>${shortDay(d.day)}</td><td>${d.description.slice(0, 48)}</td><td class="r">${money(d.paise)}</td>
-        <td>${d.voucherId ? d.ledgers : html`<span class="s">Skipped · ${d.note}</span>`}</td><td class="acts">${ed ? html`<button type="button" data-undo="${d.rowId}">Undo</button>` : ''}</td></tr>`)}</tbody></table></details></section>` : ''}`));
-  wireShell();
-  const byKey = new Map(r.items.map((i) => [key(i), i]));
-  const tr = (k) => document.querySelector(`[data-btb="${k}"]`);
-  const more = (k) => document.querySelector(`[data-btbmore="${k}"]`);
-  const msgOf = (k) => more(k).querySelector('[data-msg]');
-  const itemFor = (k) => {
-    const it = byKey.get(k);
-    const ledgerId = tr(k).querySelector('[data-led]').value;
-    return ledgerId ? { rowIds: it.rowIds, lines: [{ ledgerId, paise: it.paise }], remember: !!more(k).querySelector('[data-remember]')?.checked } : null;
+  const errLine = (it) => (st.err.get(key(it)) ? html`<div class="form-msg bad">${st.err.get(key(it))}</div>` : '');
+  const ledgerCell = (it) => (st.split.has(key(it)) ? html`<span class="s">Split in parts below</span>` : combo(key(it), null, ledOf(it)));
+
+  const computer = () => {
+    const tiles = GROUPS.map(([g, lab]) => { const o = open(g);
+      return html`<button type="button" class="btb-tile ${o.length ? '' : 'done'}" data-jump="${g}"><span class="tiny">${lab}</span><b>${o.length ? `${o.length} · ₹ ${rs0(sum(o))}` : 'all done'}</b></button>`; });
+    const rows = GROUPS.map(([g, lab, sub]) => {
+      const o = open(g);
+      if (!o.length) return '';
+      const tk = o.filter(ticked);
+      return html`<tr class="grp" id="btb-g-${g}"><td colspan="7"><div class="btb-gh"><span><span class="btb-chip c-${g}">${lab}</span> ${o.length} · ₹ ${money(sum(o))} <span class="s">· ${sub}</span></span>
+          ${ed && TICK.has(g) ? html`<button type="button" class="btn sm" data-bookticked="${g}" ${tk.length ? '' : 'disabled'}>Book ${tk.length} · ₹ ${rs0(sum(tk))}</button>` : ''}</div></td></tr>
+        ${o.map((it) => html`<tr>
+          <td>${ed && TICK.has(g) ? html`<input type="checkbox" aria-label="Tick" data-tick="${key(it)}" ${ticked(it) ? 'checked' : ''}>` : ''}</td>
+          <td style="white-space:nowrap">${shortDay(it.day)}<div class="s">${it.kind === 'upi_fee' ? '' : `${hm(it.at)} · `}${bankShort(it.account)}</div></td>
+          <td>${it.paidTo}${it.vpa ? html`<div class="s">${it.vpa}</div>` : ''}</td>
+          <td class="r">${money(it.paise)}</td>
+          <td>${ledgerCell(it)}${errLine(it)}</td>
+          <td class="s ${whyCls(it)}">${it.s.why}</td>
+          <td class="acts">${ed ? html`<button type="button" class="btn sm ${TICK.has(g) ? 'plain' : ''}" data-book="${key(it)}">Book</button><button type="button" class="btn plain sm" aria-label="More" data-more="${key(it)}">⋯</button>` : ''}</td></tr>
+          ${st.more.has(key(it)) ? html`<tr class="th-row"><td></td><td colspan="6">${moreBox(it)}</td></tr>` : ''}`)}`;
+    });
+    const any = GROUPS.some(([g]) => open(g).length);
+    return html`<div class="btb-tiles">${tiles}</div>
+      <section class="card"><div class="dcl-wrap"><table class="dcl btb-tbl"><thead><tr><th></th><th>Day</th><th>Paid to</th><th class="r">Dr ₹</th><th>Ledger</th><th>Why</th><th></th></tr></thead>
+        <tbody>${any ? rows : html`<tr><td colspan="7" class="s" style="text-align:center;padding:20px">${emptyText()}</td></tr>`}</tbody></table></div></section>`;
   };
-  const send = async (items, keys) => {
-    const top = document.getElementById('btbmsg');
+
+  const phone = () => {
+    const [g, lab, sub] = GROUPS.find((x) => x[0] === st.pill);
+    const o = open(g);
+    const pills = GROUPS.map(([x, l]) => html`<button type="button" class="btb-pill ${x === st.pill ? 'on' : ''}" data-pill="${x}">${l} ${open(x).length}</button>`);
+    const card = (it) => {
+      const k = key(it), full = !TICK.has(g) || st.open.has(k);
+      return html`<div class="btb-card ${full ? '' : 'tap'}" ${full ? '' : `data-opencard=${k}`}>
+        <div class="btb-row"><b class="who">${it.paidTo}</b><b class="r">₹ ${money(it.paise)}</b></div>
+        <div class="s">${shortDay(it.day)}${it.kind === 'upi_fee' ? '' : ` ${hm(it.at)}`} · ${bankShort(it.account)}${it.vpa ? ` · ${it.vpa}` : ''}</div>
+        ${full ? html`${ledgerCell(it)}${errLine(it)}
+            <div class="btb-row" style="margin-top:8px"><span class="btb-chip c-${whyCls(it) ? 'check' : g}">${it.s.why}</span>
+              <span>${ed ? html`<button type="button" class="btn" data-book="${k}">Book</button> <button type="button" class="btn plain" aria-label="More" data-more="${k}">⋯</button>` : ''}</span></div>
+            ${st.more.has(k) ? html`<div class="btb-cardmore">${moreBox(it)}</div>` : ''}`
+          : html`<div class="btb-row" style="margin-top:6px"><span>${pathOf(ledOf(it)) || '–'}</span><span class="btb-chip c-${whyCls(it) ? 'check' : g}">${it.s.why}</span></div>
+            <div class="btb-row" style="margin-top:6px"><span class="s">Tap to change</span>${ed ? html`<button type="button" class="btn plain" data-book="${k}">Book</button>` : ''}</div>`}
+      </div>`;
+    };
+    return html`<div class="btb-pills">${pills}</div>
+      ${o.length && ed && TICK.has(g) ? html`<button type="button" class="btn btb-big" data-bookall="${g}">Book all ${o.length} · ₹ ${rs0(sum(o))}</button>` : ''}
+      ${o.length ? html`<div class="s" style="margin-bottom:8px">${sub[0].toUpperCase() + sub.slice(1)}.</div>${o.map(card)}`
+        : html`<div class="btb-card s" style="text-align:center">Nothing left in ${lab} for these days and bank.</div>`}`;
+  };
+
+  const emptyText = () => {
+    const bank = st.bank === 'all' ? 'the banks' : (banks().find((b) => b.id === st.bank)?.name ?? 'this bank');
+    const days = st.from === st.to ? shortDay(st.from) : `${shortDay(st.from)} to ${shortDay(st.to)}`;
+    return `Nothing to book from ${bank} on ${days}.`;
+  };
+  const doneIn = () => r.done.filter((d) => d.day >= st.from && d.day <= st.to && (st.bank === 'all' || d.bankLedgerId === st.bank));
+  const doneBox = () => { const dn = doneIn(); return html`<section class="card"><details ${dn.length && st.last ? 'open' : ''}><summary style="font-weight:600;cursor:pointer">Booked and skipped · ${dn.length}</summary>
+    ${dn.length ? html`<table class="dcl"><tbody>${dn.slice(0, 40).map((d) => html`<tr><td>${shortDay(d.day)}</td><td>${d.description.slice(0, 48)}</td><td class="r">${money(d.paise)}</td>
+      <td>${d.voucherId ? d.ledgers : html`<span class="s">Skipped · ${d.note}</span>`}</td><td class="acts">${ed ? html`<button type="button" class="btn plain sm" data-undo="${d.rowId}">Undo</button>` : ''}</td></tr>`)}</tbody></table>
+      ${dn.length > 40 ? html`<div class="s">The newest 40 of ${dn.length}. Narrow the days to see older ones.</div>` : ''}`
+      : html`<div class="s">Nothing booked yet for these days and bank.</div>`}</details></section>`; };
+
+  const draw = () => {
+    const vis = r.items.filter(inView), lines = vis.reduce((t, i) => t + i.lines, 0);
+    const doneLines = doneIn().length;
+    const all = lines + doneLines;
+    const bankOpts = [['all', 'All banks'], ...banks().map((b) => [b.id, b.name])].map(([v, n]) => {
+      const c = r.items.filter((i) => i.day >= st.from && i.day <= st.to && (v === 'all' || i.bankLedgerId === v)).reduce((t, i) => t + i.lines, 0);
+      return html`<option value="${v}" ${v === st.bank ? 'selected' : ''}>${n} · ${c} to book</option>`; });
+    document.getElementById('btb').innerHTML = html`
+      <div class="btb-filters">
+        <label>From <input type="date" id="btbFrom" min="${r.start}" max="${today}" value="${st.from}"></label>
+        <label>To <input type="date" id="btbTo" min="${r.start}" max="${today}" value="${st.to}"></label>
+        <label>Bank <select id="btbBank">${bankOpts}</select></label>
+        <span class="btb-quick"><button type="button" class="btn plain sm" data-days="today">Today</button><button type="button" class="btn plain sm" data-days="yday">Yesterday</button><button type="button" class="btn plain sm" data-days="all">All from ${shortDay(r.start)}</button></span>
+      </div>
+      <div class="btb-prog"><div class="btb-bar"><i style="width:${all ? Math.round(100 * doneLines / all) : 0}%"></i></div><span class="s">${all ? `${doneLines} of ${all} bank lines booked` : 'No bank lines for these days and bank'}</span></div>
+      <div id="btbmsg"></div>
+      <div class="btb-comp">${computer()}</div>
+      <div class="btb-phone">${phone()}</div>
+      ${doneBox()}
+      <div class="btb-toast" ${st.last ? '' : 'hidden'}><span>${st.last?.text ?? ''}</span>${st.last?.undo?.length ? html`<button type="button" data-toastundo>Undo</button>` : ''}</div>`.__html;
+  };
+
+  const reload = async () => {
+    r = await api('GET', `/businesses/${biz.id}/ledger/bank`);
+    tree = ledgerTree(r.ledgers); byId = new Map(tree.map((l) => [l.id, l]));
+    const live = new Set(r.items.map(key));
+    for (const m of [st.tick, st.led, st.split, st.note, st.remember, st.err]) for (const k of [...m.keys()]) if (!live.has(k)) m.delete(k);
+    for (const s of [st.more, st.open]) for (const k of [...s]) if (!live.has(k)) s.delete(k);
+    draw();
+  };
+  let toastTimer = 0;
+  const toast = (text, undo) => { st.last = { text, undo }; clearTimeout(toastTimer); toastTimer = setTimeout(() => { st.last = null; document.querySelector('.btb-toast')?.setAttribute('hidden', ''); }, 8000); };
+  const itemOf = (k) => r.items.find((i) => key(i) === k);
+  const toSend = (it) => {
+    const k = key(it), sp = st.split.get(k);
+    if (sp) {
+      const parts = sp.map((p) => ({ ledgerId: p.ledgerId, paise: parsePaiseText(p.amt || 'x') })).filter((p) => p.ledgerId || p.paise);
+      if (!parts.length || parts.some((p) => !p.ledgerId || !p.paise || p.paise <= 0)) return 'Each part needs a ledger and an amount.';
+      const got = parts.reduce((t, p) => t + p.paise, 0);
+      if (got !== it.paise) return `The parts add up to ₹ ${money(got)}, not ₹ ${money(it.paise)}.`;
+      return { rowIds: it.rowIds, lines: parts };
+    }
+    const ledgerId = ledOf(it);
+    if (!ledgerId) return 'Choose a ledger first.';
+    return { rowIds: it.rowIds, lines: [{ ledgerId, paise: it.paise }], remember: canRemember(it) && remOf(it) };
+  };
+  const book = async (its) => {
+    const ok = [];
+    for (const it of its) { const x = toSend(it); if (typeof x === 'string') st.err.set(key(it), x); else { st.err.delete(key(it)); ok.push([it, x]); } }
+    if (!ok.length) { draw(); return; }
     try {
-      const { results } = await api('POST', `/businesses/${biz.id}/ledger/bank/book`, { items });
-      const bad = results.filter((x) => x.error);
-      if (!bad.length) return route();
-      top.className = 'note bad';
-      top.textContent = `${results.length - bad.length} booked. ${bad.length} not: ${[...new Set(bad.map((b) => b.error))].join(' · ')}`;
-      setTimeout(route, 3000);
-    } catch (err) { showError(keys.length === 1 ? (more(keys[0]).hidden = false, msgOf(keys[0])) : top, err); }
+      const { results } = await api('POST', `/businesses/${biz.id}/ledger/bank/book`, { items: ok.map(([, x]) => x) });
+      const good = results.filter((x) => x.voucherId), bad = results.filter((x) => x.error);
+      for (const b of bad) st.err.set(b.rowIds[0], b.error);
+      if (good.length) {
+        const first = ok.find(([it]) => key(it) === good[0].rowIds[0])?.[0];
+        toast(good.length === 1 && first ? `Booked · ${first.paidTo} ₹ ${rs0(first.paise)} to ${pathOf(ok.find(([it]) => it === first)[1].lines[0].ledgerId)}${ok.find(([it]) => it === first)[1].lines.length > 1 ? ' and more' : ''}`
+          : `Booked ${good.length} lines · ₹ ${rs0(good.reduce((t, g) => t + (itemOf(g.rowIds[0])?.paise ?? 0), 0))}`, good.map((g) => g.rowIds[0]));
+      }
+      await reload();
+    } catch (err) { showError(document.getElementById('btbmsg'), err); }
   };
-  document.querySelectorAll('[data-btb]').forEach((el) => {
-    const k = el.dataset.btb;
-    el.querySelector('[data-more]')?.addEventListener('click', () => { more(k).hidden = !more(k).hidden; });
-    el.querySelector('[data-book]')?.addEventListener('click', () => {
-      const item = itemFor(k);
-      if (!item) { more(k).hidden = false; msgOf(k).textContent = 'Choose a ledger.'; return; }
-      send([item], [k]);
-    });
+
+  render(shell(biz, 'banktobook', 'Bank to book', `Payments out of the bank from ${dayLabel(r.start)}`, html`<div id="btb"></div>`));
+  wireShell();
+  draw();
+  const root = document.getElementById('btb');
+
+  // The ledger box: one list under the box being typed in.
+  document.getElementById('ldd')?.remove();
+  const dd = document.createElement('div');
+  dd.id = 'ldd'; dd.className = 'ldd'; dd.hidden = true; dd.setAttribute('role', 'listbox');
+  document.body.appendChild(dd);
+  let ddInput = null, ddList = [], ddAct = 0;
+  const savedOf = (inp) => { const it = itemOf(inp.dataset.combo); if (!it) return ''; return inp.dataset.part !== '' ? st.split.get(key(it))?.[+inp.dataset.part]?.ledgerId ?? '' : ledOf(it); };
+  const markAct = () => { dd.querySelectorAll('.ldd-o').forEach((o) => o.classList.toggle('on', +o.dataset.n === ddAct)); dd.querySelector('.ldd-o.on')?.scrollIntoView({ block: 'nearest' }); };
+  const bold = (text, words) => {
+    const lower = text.toLowerCase(), mark = new Array(text.length).fill(false);
+    for (const w of words) { let i = lower.indexOf(w); while (i >= 0) { for (let j = i; j < i + w.length; j++) mark[j] = true; i = lower.indexOf(w, i + 1); } }
+    let out = '', on = false;
+    for (let i = 0; i < text.length; i++) { if (mark[i] !== on) { out += mark[i] ? '<b>' : '</b>'; on = mark[i]; } out += esc(text[i]); }
+    return out + (on ? '</b>' : '');
+  };
+  const ddOpen = (inp, q) => {
+    ddInput = inp;
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    ddList = []; let h = '';
+    for (const [label, gs] of LEDGER_OPT_GROUPS) {
+      const ls = tree.filter((l) => gs.includes(l.grp) && words.every((w) => l.path.toLowerCase().includes(w)));
+      if (!ls.length) continue;
+      h += `<div class="ldd-g">${esc(label)}</div>`;
+      for (const l of ls) { h += `<div class="ldd-o" role="option" data-n="${ddList.length}">${bold(l.path, words)}</div>`; ddList.push(l.id); }
+    }
+    dd.innerHTML = h || `<div class="ldd-none">No ledger has "${esc(q)}"</div>`;
+    ddAct = 0; markAct();
+    const b = inp.getBoundingClientRect(), w = Math.min(Math.max(b.width, 280), innerWidth - 24);
+    dd.style.width = `${w}px`; dd.style.left = `${Math.max(12, Math.min(b.left, innerWidth - w - 12)) + scrollX}px`; dd.style.top = `${b.bottom + scrollY + 3}px`;
+    dd.hidden = false; inp.setAttribute('aria-expanded', 'true');
+  };
+  const ddClose = () => { dd.hidden = true; ddInput?.setAttribute('aria-expanded', 'false'); ddInput = null; };
+  const choose = (n) => {
+    const inp = ddInput, id = ddList[n], it = inp && itemOf(inp.dataset.combo);
+    if (!it || !id) return;
+    if (inp.dataset.part !== '') st.split.get(key(it))[+inp.dataset.part].ledgerId = id; else st.led.set(key(it), id);
+    st.err.delete(key(it)); ddClose(); draw();
+  };
+  root.addEventListener('focusin', (e) => { const inp = e.target.closest('[data-combo]'); if (inp) { inp.select(); ddOpen(inp, ''); } });
+  root.addEventListener('mousedown', (e) => { const inp = e.target.closest('[data-combo]'); if (inp && document.activeElement === inp && dd.hidden) ddOpen(inp, ''); });
+  dd.addEventListener('mousedown', (e) => { e.preventDefault(); const o = e.target.closest('.ldd-o'); if (o) choose(+o.dataset.n); });
+  root.addEventListener('input', (e) => {
+    const inp = e.target.closest('[data-combo]'); if (inp) { ddOpen(inp, inp.value); return; }
+    const t = e.target;
+    if (t.dataset.note) st.note.set(t.dataset.note, t.value);
+    if (t.dataset.samt) {
+      st.split.get(t.dataset.samt)[+t.dataset.part].amt = t.value;
+      const it = itemOf(t.dataset.samt);
+      if (it) root.querySelectorAll(`[data-left="${t.dataset.samt}"]`).forEach((el) => { el.textContent = leftText(it); el.className = splitLeft(it) ? 'w' : ''; });
+    }
   });
-  document.querySelectorAll('[data-btbmore]').forEach((el) => {
-    const k = el.dataset.btbmore;
-    el.querySelector('[data-split]')?.addEventListener('click', () => {
-      const it = byKey.get(k);
-      const lines = [0, 1, 2].map((n) => ({ ledgerId: el.querySelector(`[data-splitl="${n}"]`).value, paise: parsePaiseText(el.querySelector(`[data-splitp="${n}"]`).value || 'x') }))
-        .filter((l) => l.ledgerId || l.paise);
-      if (!lines.length || lines.some((l) => !l.ledgerId || !l.paise || l.paise <= 0)) { msgOf(k).textContent = 'Each part needs a ledger and an amount.'; return; }
-      const got = lines.reduce((t, l) => t + l.paise, 0);
-      if (got !== it.paise) { msgOf(k).textContent = `The parts add up to ₹ ${money(got)}; the bank line is ₹ ${money(it.paise)}.`; return; }
-      send([{ rowIds: it.rowIds, lines }], [k]);
-    });
-    el.querySelector('[data-skip]')?.addEventListener('click', async () => {
-      const note = el.querySelector('[data-skipnote]').value.trim();
-      if (!note) { msgOf(k).textContent = 'Say why it is skipped.'; return; }
-      try { for (const rowId of byKey.get(k).rowIds) await api('POST', `/businesses/${biz.id}/ledger/bank/skip`, { rowId, note }); route(); }
-      catch (err) { showError(msgOf(k), err); }
-    });
+  root.addEventListener('keydown', (e) => {
+    const inp = e.target.closest('[data-combo]'); if (!inp) return;
+    if (dd.hidden && (e.key === 'ArrowDown' || e.key === 'Enter')) { ddOpen(inp, ''); e.preventDefault(); return; }
+    if (e.key === 'ArrowDown') { ddAct = Math.min(ddAct + 1, ddList.length - 1); markAct(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { ddAct = Math.max(ddAct - 1, 0); markAct(); e.preventDefault(); }
+    else if (e.key === 'Enter') { if (ddList.length) choose(ddAct); e.preventDefault(); }
+    else if (e.key === 'Escape') { inp.value = pathOf(savedOf(inp)); ddClose(); }
   });
-  document.querySelectorAll('[data-bookall]').forEach((b) => b.addEventListener('click', () => {
-    const k = b.dataset.bookall;
-    const xs = groups.find(([g]) => g === k)[1].filter((i) => tr(key(i)).querySelector('[data-tick]')?.checked);
-    const items = xs.map((i) => itemFor(key(i)));
-    if (!xs.length) return;
-    if (items.some((x) => !x)) { document.getElementById('btbmsg').textContent = 'A ticked line has no ledger.'; return; }
-    send(items, xs.map(key));
-  }));
-  document.querySelectorAll('[data-undo]').forEach((b) => b.addEventListener('click', async () => {
-    try { await api('POST', `/businesses/${biz.id}/ledger/bank/undo`, { rowId: b.dataset.undo }); route(); } catch (err) { showError(document.getElementById('btbmsg'), err); }
-  }));
+  root.addEventListener('focusout', (e) => {
+    const inp = e.target.closest('[data-combo]');
+    if (inp) setTimeout(() => { if (document.activeElement === inp) return; if (inp.isConnected) inp.value = pathOf(savedOf(inp)); if (ddInput === inp) ddClose(); }, 150);
+  });
+  addEventListener('resize', ddClose, { once: true });
+
+  root.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.id === 'btbFrom' && t.value) { st.from = t.value < st.to ? t.value : st.to; if (t.value > st.to) st.to = t.value; savePref(); draw(); }
+    else if (t.id === 'btbTo' && t.value) { st.to = t.value > st.from ? t.value : st.from; if (t.value < st.from) st.from = t.value; draw(); }
+    else if (t.id === 'btbBank') { st.bank = t.value; savePref(); draw(); }
+    else if (t.dataset.tick) { st.tick.set(t.dataset.tick, t.checked); draw(); }
+    else if (t.dataset.remember) st.remember.set(t.dataset.remember, t.checked);
+  });
+  root.addEventListener('click', async (e) => {
+    const b = e.target.closest('button, [data-opencard]');
+    if (!b) return;
+    const d = b.dataset;
+    if (d.days) { st.to = today; st.from = d.days === 'today' ? today : d.days === 'yday' ? addDaysIso(today, -1) : r.start; if (st.from < r.start) st.from = r.start; if (d.days === 'all') st.bank = 'all'; savePref(); draw(); }
+    else if (d.jump) { const el = document.getElementById(`btb-g-${d.jump}`); el?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    else if (d.pill) { st.pill = d.pill; draw(); }
+    else if (d.opencard) { st.open.add(d.opencard); draw(); }
+    else if (d.more) { st.more.has(d.more) ? st.more.delete(d.more) : (st.more.add(d.more), st.open.add(d.more)); draw(); }
+    else if (d.split) { const it = itemOf(d.split); st.split.set(d.split, [{ ledgerId: ledOf(it), amt: (it.paise / 100).toFixed(2) }, { ledgerId: '', amt: '' }, { ledgerId: '', amt: '' }]); st.err.delete(d.split); draw(); }
+    else if (d.nosplit) { st.split.delete(d.nosplit); st.err.delete(d.nosplit); draw(); }
+    else if (d.book) { const it = itemOf(d.book); if (it) await book([it]); }
+    else if (d.bookticked) await book(open(d.bookticked).filter((i) => ticked(i) && !st.split.has(key(i))));
+    else if (d.bookall) await book(open(d.bookall).filter((i) => !st.split.has(key(i))));
+    else if (d.skip) {
+      const it = itemOf(d.skip), note = (st.note.get(d.skip) ?? '').trim();
+      if (!note) { st.err.set(d.skip, 'Say why you skip it.'); draw(); return; }
+      try { for (const rowId of it.rowIds) await api('POST', `/businesses/${biz.id}/ledger/bank/skip`, { rowId, note }); toast(`Skipped · ${it.paidTo} ₹ ${rs0(it.paise)}`, it.rowIds); await reload(); }
+      catch (err) { showError(document.getElementById('btbmsg'), err); }
+    } else if (d.undo !== undefined && d.undo) {
+      try { await api('POST', `/businesses/${biz.id}/ledger/bank/undo`, { rowId: d.undo }); st.last = null; await reload(); } catch (err) { showError(document.getElementById('btbmsg'), err); }
+    } else if (d.toastundo !== undefined) {
+      const ids = st.last?.undo ?? [];
+      try { for (const rowId of ids) await api('POST', `/businesses/${biz.id}/ledger/bank/undo`, { rowId }); st.last = null; await reload(); } catch (err) { showError(document.getElementById('btbmsg'), err); }
+    }
+  });
 }
 
 /** Sales sections: each POS menu section and the sales ledger its items go to. Changing one re-posts those bills. */
