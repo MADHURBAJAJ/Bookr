@@ -78,4 +78,24 @@ describe('supplier bill photos', () => {
     const [row] = await q('SELECT photo_key, read_error FROM purchase_bills WHERE id = ?', r.json.billId);
     expect(row.photo_key).toMatch(/\.jpg$/);
   });
+
+  it('remembers what was picked for a line as printed, and picks it on the next bill from that supplier (3 Dec 2026)', async () => {
+    const s = await setupBusiness();
+    const { B, owner, ok } = s;
+    const bar = (await ok(owner.post(`${B}/stock/stores`, { name: 'Bar', kind: 'bar' }))).id;
+    const cig = (await ok(owner.post(`${B}/stock/items`, { name: 'Sample Cigarettes', unit: 'pcs', packName: 'box', packSize: 20 }))).id;
+    const bill = (vendor: string) => ({ model: 'claude-opus-5-5', data: { vendor, invoiceNo: 'S-1', billDate: null, totalRupees: 4500,
+      lines: [{ description: "GOLDFLAKE LIGHTS 10'S", stockItemId: null, packs: 1, pricePerPackRupees: 4500, lineTotalRupees: 4500 }] } });
+    mocked.mockResolvedValue(bill('SAMPLE WINES 26-27'));
+    const first = await upload(s, 'owner', JPEG);
+    expect(first.json.read.lines[0].stockItemId).toBeNull();
+    await ok(owner.post(`${B}/stock/purchases`, { storeId: bar, vendor: 'SAMPLE WINES 26-27', billId: first.json.billId, lines: [{ itemId: cig, packs: 1, costPerPack: '4500', descs: ["GOLDFLAKE LIGHTS 10'S"] }] }));
+    // Next year's bill name, same supplier: the line is picked by itself.
+    mocked.mockResolvedValue(bill('Sample Wines 27-28'));
+    const next = await upload(s, 'owner', JPEG);
+    expect(next.json.read.lines[0]).toMatchObject({ stockItemId: cig, remembered: true });
+    // Another supplier: not picked.
+    mocked.mockResolvedValue(bill('Other Traders'));
+    expect((await upload(s, 'owner', JPEG)).json.read.lines[0].stockItemId).toBeNull();
+  });
 });

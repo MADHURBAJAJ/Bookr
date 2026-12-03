@@ -5694,9 +5694,11 @@ async function stockScreen(tab = 'hand') {
               <td><button class="ibtn danger" type="button" data-act="rcDrop" data-k="${l.k}" title="Remove this line" aria-label="Remove this line">${ICON.trash}</button></td></tr>`;
           })}</tbody></table></div>
         <div class="row" style="justify-content:space-between"><button class="btn" type="button" data-act="rcAdd">Add a line</button>
-          <div class="sums" style="min-width:260px"><div><span>Lines total</span><span>${rs(lineTotal)}</span></div>
-            ${billTotal != null ? html`<div><span>Bill total (read)</span><span>${rs(billTotal)}</span></div>
-              ${Math.abs(billTotal - lineTotal) >= 100 ? html`<div style="color:var(--bad)"><span>Difference</span><span>${rs(billTotal - lineTotal)}</span></div>` : ''}` : ''}</div></div>
+          <div class="sums" style="min-width:280px"><div><span>Ready to receive</span><span>${rs(lineTotal)}</span></div>
+            ${(() => { const todo = ui.rcLines.filter((l) => !ui[`rcl${l.k}item`]); const todoPaise = todo.reduce((t, l) => t + (l.billPaise ?? 0), 0);
+              return html`${todo.length && todoPaise ? html`<div style="color:var(--warn)"><span>+ ${plural(todo.length, 'line')} to pick</span><span>${rs(todoPaise)}</span></div>` : ''}
+              ${billTotal != null ? html`<div><span>= Bill total (read)</span><span>${rs(billTotal)}</span></div>
+                ${Math.abs(billTotal - lineTotal - todoPaise) >= 100 ? html`<div style="color:var(--bad)"><span>Still differs</span><span>${rs(billTotal - lineTotal - todoPaise)}</span></div>` : ''}` : ''}`; })()}</div></div>
         <div><button class="btn pri" type="submit" data-act="stReceive" data-submit>${ui.rcOpening ? 'Save opening stock' : 'Receive'}</button></div></form>`;
     }
     else if (tab === 'transfer') body = html`<form class="panel"><h2>Move stock between stores</h2>${errorBox()}<div class="grid3">${storeSel('trFrom', 'From')}${storeSel('trTo', 'To')}${itemSel('trItem')}
@@ -6140,7 +6142,7 @@ actions.mkAsk = async (d) => {
 actions.stHandover = async () => { ui.handovers = await api('GET', `${B()}/stock/handovers?from=${ui.hFrom}&to=${ui.hTo}&storeId=${ui.hStore}`); rerender(); };
 actions.stReceive = async () => {
   const n = (v) => (String(v ?? '').trim() === '' ? 0 : int(v));
-  const lines = ui.rcLines.map((l) => ({ itemId: ui[`rcl${l.k}item`], packs: n(ui[`rcl${l.k}packs`]), loose: n(ui[`rcl${l.k}loose`]), costPerPack: (ui[`rcl${l.k}cost`] ?? '').trim() || undefined }));
+  const lines = ui.rcLines.map((l) => ({ itemId: ui[`rcl${l.k}item`], packs: n(ui[`rcl${l.k}packs`]), loose: n(ui[`rcl${l.k}loose`]), costPerPack: (ui[`rcl${l.k}cost`] ?? '').trim() || undefined, descs: l.descs }));
   if (!lines.length) throw new Error('Add what was received.');
   if (lines.some((l) => !l.itemId)) throw new Error('Choose the stock item on every line, or remove the line.');
   if (lines.some((l) => !Number.isInteger(l.packs) || !Number.isInteger(l.loose) || l.packs < 0 || l.loose < 0)) throw new Error('Packs and loose pieces are whole numbers.');
@@ -6212,13 +6214,13 @@ function fillFromBill(billId, read, error) {
         if (units && l.lineTotalRupees != null && price != null && Math.abs((units / ps) * price - l.lineTotalRupees) > 1) { price = Math.round((l.lineTotalRupees * ps * 100) / units) / 100; fixed = true; }
         const same = it && units != null && merged.find((m) => m.item === it.id && m.units != null && m.price === price);
         if (same) { same.units += units; same.total = l.lineTotalRupees != null && same.total != null ? same.total + l.lineTotalRupees : null; same.descs.push(l.description); same.fixed ||= fixed; }
-        else merged.push({ item: l.stockItemId ?? '', ps, units, price, total: l.lineTotalRupees, descs: [l.description], fixed });
+        else merged.push({ item: l.stockItemId ?? '', ps, units, price, total: l.lineTotalRupees, descs: [l.description], fixed, remembered: !!l.remembered });
       }
       ui.rcLines = merged.map((m, i) => {
         const k = i + 1;
         ui[`rcl${k}item`] = m.item; ui[`rcl${k}cost`] = m.price != null ? String(m.price) : '';
         ui[`rcl${k}packs`] = m.units != null ? String(Math.floor(m.units / m.ps)) : ''; ui[`rcl${k}loose`] = m.units != null && m.units % m.ps ? String(m.units % m.ps) : '';
-        return { k, desc: `${m.descs.join(' + ')}${m.total != null ? ' · ' + rs(Math.round(m.total * 100)) : ''}`, billPaise: m.total != null ? Math.round(m.total * 100) : null, fixed: m.fixed };
+        return { k, desc: `${m.descs.join(' + ')}${m.total != null ? ' · ' + rs(Math.round(m.total * 100)) : ''}${m.remembered && m.item ? ' · as last time' : ''}`, descs: m.descs, billPaise: m.total != null ? Math.round(m.total * 100) : null, fixed: m.fixed };
       });
       if (!ui.rcLines.length) ui.rcLines = [{ k: 1, desc: '' }];
       ui.rcUnmatched = r.read.lines.filter((l) => !l.stockItemId).length;
@@ -9344,7 +9346,7 @@ actions.puHome = async () => { const sv = ui.sv; sv.screen = 'pu'; sv.pu.msg = n
 /** The read bill as lines to check: each with its stock item (if matched), packs, price a pack and the line as printed. */
 function puFromRead(billId, read, error) {
   const items = ui.sv.pu.data?.items ?? [];
-  const lines = (read?.lines ?? []).map((l) => ({ desc: l.description, itemId: items.some((i) => i.id === l.stockItemId) ? l.stockItemId : '', packs: l.packs == null ? '' : String(l.packs),
+  const lines = (read?.lines ?? []).map((l) => ({ desc: l.description, remembered: !!l.remembered, itemId: items.some((i) => i.id === l.stockItemId) ? l.stockItemId : '', packs: l.packs == null ? '' : String(l.packs),
     cost: l.pricePerPackRupees == null ? '' : String(l.pricePerPackRupees), printed: l.lineTotalRupees, out: false }));
   Object.assign(ui.sv.pu, { billId, error, vendor: read?.vendor ?? '', invoice: read?.invoiceNo ?? '', billTotal: read?.totalRupees ?? null, billDate: /^\d{4}-\d{2}-\d{2}$/.test(read?.billDate ?? '') ? read.billDate : '', billDateRead: !!read?.billDate, lines: lines.length ? lines : [{ desc: '', itemId: '', packs: '', cost: '', out: false }] });
 }
@@ -9381,15 +9383,21 @@ function puLine(l) {
 function puTotals() {
   const pu = ui.sv.pu; const used = pu.lines.filter((l) => !l.out);
   const sum = used.reduce((t, l) => t + puLine(l).amount, 0);
-  const bad = used.filter((l) => !puLine(l).ok).length;
-  return { sum, bad, n: used.length };
+  const badLines = used.filter((l) => !puLine(l).ok);
+  // Lines still to pick, at their amount as printed (owner, 3 Dec 2026: so the gap to the bill total is plain).
+  const todo = badLines.reduce((t, l) => t + Math.round((Number(l.printed) || 0) * 100), 0);
+  const out = pu.lines.filter((l) => l.out).reduce((t, l) => t + Math.round((Number(l.printed) || 0) * 100), 0);
+  return { sum, bad: badLines.length, n: used.length, todo, out, outN: pu.lines.length - used.length };
 }
 function puTotalsHtml() {
   const pu = ui.sv.pu; const t = puTotals(); const bill = pu.billTotal == null ? null : Math.round(pu.billTotal * 100);
   const agrees = bill !== null && Math.abs(bill - t.sum) <= 100;
-  return html`<div class="row between"><span>Lines</span><b>${rs(t.sum)}</b></div>${bill !== null ? html`<div class="row between"><span>Bill total (read)</span><b>${rs(bill)}</b></div>
-    <div class="small" style="color:${agrees ? 'var(--go)' : 'var(--warn)'}">${agrees ? '✓ Agrees' : `Differs by ${rs(Math.abs(bill - t.sum))}: check the lines`}</div>` : ''}
-    ${t.bad ? html`<div class="small" style="color:var(--warn)">${plural(t.bad, 'line')} need${t.bad === 1 ? 's' : ''} a stock item and packs, or Leave out.</div>` : ''}`;
+  const gap = bill === null ? 0 : bill - t.sum - t.todo - t.out;
+  return html`<div class="row between"><span>Ready to receive</span><b>${rs(t.sum)}</b></div>
+    ${t.bad ? html`<div class="row between" style="color:var(--warn)"><span>+ ${plural(t.bad, 'line')} to pick</span><b>${t.todo ? rs(t.todo) : ''}</b></div>` : ''}
+    ${t.outN ? html`<div class="row between quiet"><span>+ ${plural(t.outN, 'line')} left out</span><b>${rs(t.out)}</b></div>` : ''}
+    ${bill !== null ? html`<div class="row between" style="border-top:1px solid var(--line);padding-top:4px"><span>= Bill total (read)</span><b>${rs(bill)}</b></div>
+    <div class="small" style="color:${agrees ? 'var(--go)' : 'var(--warn)'}">${agrees ? '✓ Agrees' : t.bad ? `Pick a stock item on the ${plural(t.bad, 'line')} marked, or Leave out.` : Math.abs(gap) >= 100 ? `Lines and bill differ by ${rs(Math.abs(gap))}: check packs and prices.` : `${rs(Math.abs(bill - t.sum))} left out.`}</div>` : ''}`;
 }
 function paintPurchase(top) {
   const sv = ui.sv; const pu = sv.pu ?? {}; const d = pu.data;
@@ -9411,7 +9419,7 @@ function paintPurchase(top) {
       <label class="f">Bill date${pu.billDateRead ? ' (read from the bill)' : ' · type it from the bill'}<input class="in" type="date" data-pu="billDate" value="${pu.billDate ?? ''}" max="${me?.business?.shiftDay ?? ''}"></label>
       ${cameField('phone', pu.came)}<p class="small quiet" style="margin:-4px 0 0">Change it only for a bill entered late: the stock is placed when the goods came, before that night's count.</p>
       ${pu.lines.map((l, i) => { const x = puLine(l);
-        return html`<div class="pu-ln${l.out ? ' out' : !x.ok ? ' bad' : ''}">${l.desc ? html`<div class="small quiet">"${l.desc}"${l.printed != null ? ` · ₹${l.printed}` : ''}</div>` : ''}
+        return html`<div class="pu-ln${l.out ? ' out' : !x.ok ? ' bad' : ''}">${l.desc ? html`<div class="small quiet">"${l.desc}"${l.printed != null ? ` · ₹${l.printed}` : ''}${l.remembered && l.itemId ? html` <span class="status ok">as last time</span>` : ''}</div>` : ''}
           ${l.out ? html`<div class="row between"><span class="small">Left out</span><button type="button" class="pf-link" data-act="puOut" data-i="${i}">Put back</button></div>` : html`
           <select class="in" data-pu="itemId" data-i="${i}" aria-label="Stock item">${opts(l.itemId)}</select>
           <div class="row" style="gap:8px"><label class="f" style="flex:1">Packs${x.it ? ` (${x.it.packName})` : ''}<input class="in" inputmode="decimal" data-pu="packs" data-i="${i}" value="${l.packs}"></label>
@@ -9456,7 +9464,7 @@ actions.puReceive = async () => {
   if (used.some((u) => !u.x.ok)) { pu.msg = 'Each line needs a stock item and packs, or Leave out.'; paintCount(); return; }
   try {
     await serveCall('POST', '/serve/purchase/receive', { billId: pu.billId ?? null, vendor: pu.vendor.trim(), invoiceNo: (pu.invoice ?? '').trim() || undefined, cameAt: cameAtOf(pu.came), counted: pu.counted, billDate: pu.billDate,
-      lines: used.map(({ x }) => ({ itemId: x.it.id, packs: x.whole, loose: x.loose, costPerPack: x.cost === null ? undefined : String(x.cost) })) });
+      lines: used.map(({ l, x }) => ({ itemId: x.it.id, packs: x.whole, loose: x.loose, costPerPack: x.cost === null ? undefined : String(x.cost), desc: l.desc || undefined })) });
     const left = pu.lines.filter((l) => l.out).length;
     pu.doneText = `${pu.vendor}${pu.invoice ? ` · invoice ${pu.invoice}` : ''} · ${rs(puTotals().sum)} · ${plural(used.length, 'line')}${left ? ` · ${left} left out` : ''}`;
     sv.screen = 'pudone'; pu.msg = null;

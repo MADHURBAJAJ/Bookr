@@ -438,10 +438,19 @@ export async function receivePurchase(db: DB, bid: string, storeId: string, data
         by.staffId, by.serverId, k.shift_day, k.at, billId));
     }
     if (cost !== null) statements.push(stmt(db, 'UPDATE stock_items SET cost_per_pack_paise = ? WHERE id = ?', cost, i.id));
+    // Remember what was picked for each line as printed (3 Dec 2026), so the next bill from this supplier picks it.
+    const descs = (Array.isArray(r.descs) ? r.descs : [r.desc]).filter((x): x is string => typeof x === 'string' && x.trim() !== '').slice(0, 10);
+    const vk = vendorKey(vendor);
+    if (!opening && vk) for (const d of descs) { const lk = lineKey(d); if (lk) statements.push(stmt(db, `INSERT INTO bill_line_matches (business_id, vendor_key, line_key, stock_item_id, updated_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (business_id, vendor_key, line_key) DO UPDATE SET stock_item_id = excluded.stock_item_id, updated_at = excluded.updated_at`, bid, vk, lk.slice(0, 120), i.id, now.t)); }
   }
   await db.batch(statements);
   return { billId, vendor, invoice, lines: data.lines.length };
 }
+
+/** Keys for remembered matches: the supplier by its letters (a year like "26-27" left out), a line by letters and digits. */
+const vendorKey = (v: string | null | undefined) => String(v ?? '').toLowerCase().replace(/[^a-z]/g, '');
+const lineKey = (d: string | null | undefined) => String(d ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
 /** The first time any of these items was counted in this store from `from` up to `to`: a count saved or approved (its
  *  moves), or a count made and not yet approved (its lines). Dropped counts do not count. */
@@ -531,6 +540,13 @@ export async function readBillPhoto(env: AppEnv['Bindings'], bid: string, type: 
       // Keep only matches to this business's own items.
       const ids = new Set(items.map((i) => i.id));
       for (const l of read.lines) if (l.stockItemId && !ids.has(l.stockItemId)) l.stockItemId = null;
+      // A line picked before for this supplier (3 Dec 2026) takes that pick, over the reader's guess.
+      const vk = vendorKey(read.vendor);
+      if (vk) {
+        const known = new Map((await all<{ line_key: string; stock_item_id: string }>(db, 'SELECT line_key, stock_item_id FROM bill_line_matches WHERE business_id = ? AND vendor_key = ?', bid, vk))
+          .map((m) => [m.line_key, m.stock_item_id]));
+        for (const l of read.lines) { const hit = known.get(lineKey(l.description)); if (hit && ids.has(hit)) { l.stockItemId = hit; (l as Record<string, unknown>).remembered = true; } }
+      }
     } catch (e) {
       if (!(e instanceof OcrError)) throw e;
       error = e.message;
