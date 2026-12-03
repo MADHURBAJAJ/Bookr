@@ -14,7 +14,7 @@ const SECTIONS = [
 ];
 
 describe('hostel', () => {
-  it('keeps tables in sections; NC is for managers and closes complimentary; a dorm is sold by bed or whole', async () => {
+  it('keeps tables in sections; NC: any cashier orders, closing it is approved; a dorm is sold by bed or whole', async () => {
     const s = await setupBusiness();
     const { B, owner, counter, ok } = s;
     const t = await ok(owner.put(`${B}/tables`, { sections: SECTIONS }));
@@ -23,15 +23,13 @@ describe('hostel', () => {
     const board = await ok(counter.get(`${B}/orders`));
     expect(board.sections.map((x: any) => [x.name, x.kind])).toEqual([['Private Rooms', 'rooms'], ['Dorms', 'dorms'], ['Out House', 'outhouse'], ['NC', 'nc']]);
 
-    // NC: a cashier may not open or add to it; a manager closes its bill as complimentary in the person's name.
-    expect((await counter.post(`${B}/orders`, { kind: 'table', place: 'Sample Partner' })).status).toBe(403);
-    const nc = (await ok(owner.post(`${B}/orders`, { kind: 'table', place: 'Sample Partner' }))).id;
-    expect((await counter.post(`${B}/orders/${nc}/items`, { itemId: s.items['Masala Chai'], delta: 1 })).status).toBe(403);
-    await ok(owner.post(`${B}/orders/${nc}/items`, { itemId: s.items['Masala Chai'], delta: 2 }));
-    await ok(owner.post(`${B}/orders/${nc}/kot`));
-    const bill = (await ok(owner.post(`${B}/orders/${nc}/bill`, { entityId: s.company }))).bill;
-    expect((await counter.post(`${B}/settlements`, { billIds: [bill.id], nc: true })).status).toBe(403);
-    await ok(owner.post(`${B}/settlements`, { billIds: [bill.id], nc: true }));
+    // NC (owner, 3 Dec 2026): a cashier opens it, orders and bills; closing it as complimentary needs a manager's approval.
+    const nc = (await ok(counter.post(`${B}/orders`, { kind: 'table', place: 'Sample Partner' }))).id;
+    await ok(counter.post(`${B}/orders/${nc}/items`, { itemId: s.items['Masala Chai'], delta: 2 }));
+    await ok(counter.post(`${B}/orders/${nc}/kot`));
+    const bill = (await ok(counter.post(`${B}/orders/${nc}/bill`, { entityId: s.company }))).bill;
+    expect((await counter.post(`${B}/settlements`, { billIds: [bill.id], nc: true })).json.code).toBe('approval');
+    await ok(counter.post(`${B}/settlements`, { billIds: [bill.id], nc: true, ...s.mgr }));
     expect(await q("SELECT mode, comp_guest, comp_reason FROM payments WHERE business_id = ?", s.businessId)).toEqual([{ mode: 'comp', comp_guest: 'Sample Partner', comp_reason: 'NC (non-chargeable)' }]);
     // A bill from an ordinary table cannot be closed as NC.
     const plain = await billed(s, [['Masala Chai', 1]], {}, 'OH 1');

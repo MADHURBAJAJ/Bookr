@@ -960,7 +960,7 @@ function tableGrid() {
         : html`<p class="empty">No table, room or bed has an order right now. Choose Private rooms, Dorms, Out House or NC to start one.</p>`}`;
   }
   const body = (x) => (x.kind === 'dorms' ? html`<div class="dormcards">${(x.dorms ?? []).map(dormCard)}</div>`
-    : html`<div class="tgrid ${x.kind === 'rooms' ? 'roomgrid' : ''}">${x.tables.map((t) => cell(t, x.kind, x.kind === 'nc' && !isMgr() ? 'Managers only' : null))}</div>`);
+    : html`<div class="tgrid ${x.kind === 'rooms' ? 'roomgrid' : ''}">${x.tables.map((t) => cell(t, x.kind, null))}</div>`);
   return html`<div class="sect"><h2>Tables <span class="small quiet" style="font-weight:500">· ${free} free of ${total}</span></h2>
       <div class="legend" aria-hidden="true"><span><i class="free"></i>Free</span>${roomList.length || bedList.length ? html`<span><i class="stay"></i>Guest staying, no order</span>` : ''}<span><i class="new"></i>Not sent</span><span><i class="open"></i>With kitchen</span><span><i class="billed"></i>To pay</span><span><i class="tab"></i>Tab</span></div></div>
     ${ui.tablesFixed ? '' : html`<p class="small quiet" style="margin:-4px 0 10px">Showing tables used lately. Set your own tables, in sections, in Settings, Rooms and tables.</p>`}
@@ -1078,7 +1078,7 @@ function moveBox(o) {
 actions.mvAsk = async () => {
   const [{ orders, sections }] = await Promise.all([api('GET', B() + '/orders'), load('stays')]);
   const guestOf = (name) => (cache.stays ?? []).find((st) => roomKeyOf(roomShow(st.room)) === roomKeyOf(name))?.guestName ?? null;
-  ui.mvPlaces = (sections ?? []).filter((x) => x.kind !== 'nc' || isMgr()).flatMap((x) => (x.tables ?? []).map((t) => ({ name: t, guest: x.kind === 'rooms' || x.kind === 'dorms' ? guestOf(t) : null })));
+  ui.mvPlaces = (sections ?? []).flatMap((x) => (x.tables ?? []).map((t) => ({ name: t, guest: x.kind === 'rooms' || x.kind === 'dorms' ? guestOf(t) : null })));
   ui.mvBusy = (orders ?? []).filter((x) => x.kind === 'table' && x.id !== ui.order.id).map((x) => x.place);
   ui.mvOpen = true; ui.mvQ = ''; rerender();
 };
@@ -1660,7 +1660,7 @@ async function settleScreen(billId) {
       ${ui.folio && !ui.together.length && !ui.pays.length ? html`<div class="msg ok ncclose"><span><strong>${/^\d/.test(ui.folio.room) ? 'Room ' : ''}${ui.folio.room} · ${ui.folio.guestName}</strong> is staying: this bill goes on their folio, paid at check-out.</span>
         <button class="btn pri" type="button" data-act="folioPost">Post ${rs(ui.bill.totalPaise)} to their folio</button></div>` : ''}
       ${ui.ncPlace ? html`<div class="msg warn ncclose"><span><span class="ncbadge">NC</span> <strong>${ui.ncPlace}</strong> is an NC table: this bill closes as complimentary in that name, with no payment.</span>
-        ${isMgr() ? html`<button class="btn pri" type="button" data-act="ncClose">Close as NC · ${rs(ui.bill.totalPaise)}</button>` : html`<span class="small">A manager or owner closes NC bills.</span>`}</div>` : ''}
+        <button class="btn pri" type="button" data-act="ncClose">Close as NC · ${rs(ui.bill.totalPaise)}</button>${isMgr() ? '' : html`<span class="small">A manager approves with their PIN.</span>`}</div>` : ''}
       <div class="two">
       <section class="panel">
         <div class="preview">
