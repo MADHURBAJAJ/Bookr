@@ -5562,7 +5562,7 @@ const stockPicks = {};
 actions.puGo = () => { Object.assign(stockPicks, { puFrom: ui.puFrom, puTo: ui.puTo }); route(); };
 function useTab(storeSel) {
   const u = ui.use;
-  const unitQty = (q, i) => (i.packSize > 1 && i.unit !== 'pcs' && Math.abs(q) >= i.packSize ? `${q} ${i.unit} (${(q / i.packSize).toFixed(1)})` : `${q} ${i.unit}`);
+  const unitQty = (q, i) => (i.packSize > 1 && i.unit !== 'pcs' && Math.abs(q) >= i.packSize ? `${q} ${unitsWord(i.unit, q)} (${(q / i.packSize).toFixed(1)})` : `${q} ${unitsWord(i.unit, q)}`);
   return html`<section class="panel"><h2>Consumption</h2>${errorBox()}
     <form class="row" style="align-items:end"><label class="f">Store<select class="in" data-model="uStore"><option value="">All stores</option>${ui.st.stores.map((x) => html`<option value="${x.id}" ${ui.uStore === x.id ? 'selected' : ''}>${x.name}</option>`)}</select></label>
       <label class="f">From<input class="in" type="date" data-model="uFrom" value="${ui.uFrom}"></label><label class="f">To<input class="in" type="date" data-model="uTo" value="${ui.uTo}"></label>
@@ -5625,7 +5625,7 @@ async function stockScreen(tab = 'hand') {
   const items = st.items.filter((i) => i.active);
   const storeSel = (model, label) => html`<label class="f">${label}<select class="in" data-model="${model}"><option value="">Choose</option>${st.stores.map((x) => html`<option value="${x.id}" ${ui[model] === x.id ? 'selected' : ''}>${x.name}</option>`)}</select></label>`;
   const itemSel = (model) => html`<label class="f">Item<select class="in" data-model="${model}"><option value="">Choose</option>${items.map((i) => html`<option value="${i.id}" ${ui[model] === i.id ? 'selected' : ''}>${i.name} (${i.unit})</option>`)}</select></label>`;
-  const qtyText = (q, i) => i.unit === 'ml' || i.unit === 'g' ? `${q} ${i.unit}${i.packSize > 1 && Math.abs(q) >= i.packSize ? ` (${(q / i.packSize).toFixed(1)} ${i.packName})` : ''}` : `${q} ${i.unit}`;
+  const qtyText = (q, i) => i.unit !== 'pcs' ? `${q} ${unitsWord(i.unit, q)}${i.packSize > 1 && Math.abs(q) >= i.packSize ? ` (${(q / i.packSize).toFixed(1)} ${i.packName})` : ''}` : `${q} ${i.unit}`;
   if (tab === 'report') { ui.rFrom ??= me.business.shiftDay; ui.rTo ??= me.business.shiftDay; ui.rStore ??= st.stores.find((x) => x.kind === 'bar')?.id ?? st.stores[0]?.id; }
   if (tab === 'handover') { ui.hFrom ??= me.business.shiftDay; ui.hTo ??= me.business.shiftDay; ui.hStore ??= st.stores.find((x) => x.kind === 'bar')?.id ?? st.stores[0]?.id; }
   if (tab === 'count') await countLoad();
@@ -5687,7 +5687,7 @@ async function stockScreen(tab = 'hand') {
             return html`<tr><td><select class="in" data-model="rcl${l.k}item" aria-label="Stock item" style="${it ? '' : 'border-color:var(--warn-line)'}"><option value="">Choose</option>${items.map((i) => html`<option value="${i.id}" ${it?.id === i.id ? 'selected' : ''}>${i.name} (${i.packName} of ${i.packSize} ${i.unit})</option>`)}</select>
                 ${l.desc ? html`<div class="small quiet">On the bill: ${l.desc}</div>` : ''}</td>
               <td class="num"><input class="in" style="max-width:90px;min-width:60px" inputmode="numeric" data-live data-model="rcl${l.k}packs" value="${ui[`rcl${l.k}packs`] ?? ''}" aria-label="Packs">${it ? html`<div class="small quiet">${packPlural(it.packName)}</div>` : ''}</td>
-              <td class="num">${it && it.packSize > 1 ? html`<input class="in" style="max-width:90px;min-width:60px" inputmode="numeric" data-live data-model="rcl${l.k}loose" value="${ui[`rcl${l.k}loose`] ?? ''}" aria-label="Loose ${it.unit}"><div class="small quiet">${it.unit === 'pcs' ? 'pieces' : it.unit}</div>` : ''}</td>
+              <td class="num">${it && it.packSize > 1 ? html`<input class="in" style="max-width:90px;min-width:60px" inputmode="numeric" data-live data-model="rcl${l.k}loose" value="${ui[`rcl${l.k}loose`] ?? ''}" aria-label="Loose ${it.unit}"><div class="small quiet">${it.unit === 'pcs' ? 'pieces' : unitsWord(it.unit, 2)}</div>` : ''}</td>
               <td class="num"><input class="in" style="max-width:120px" inputmode="decimal" data-live data-model="rcl${l.k}cost" value="${ui[`rcl${l.k}cost`] ?? ''}" aria-label="Price per pack">
                 ${(() => { const c = toPaise(ui[`rcl${l.k}cost`] ?? ''); const was = lastCost(it); return it && c && was && c > was * 1.05 ? html`<div class="small" style="color:var(--bad)">${Math.round(((c - was) * 100) / was)}% more than last time (${rs(was)})</div>` : ''; })()}</td>
               <td class="num">${amt ? rs(amt) : ''}${off ? html`<div class="small" style="color:var(--bad)">Bill line says ${rs(l.billPaise)}: check the price is per ${it?.packName ?? 'pack'}</div>` : l.fixed && amt ? html`<div class="small quiet">Price worked out from the bill line</div>` : ''}</td>
@@ -5758,11 +5758,11 @@ function stockItemsTab() {
   return html`${st.stores.some((x) => x.kind === 'bar') ? '' : html`<div class="msg warn" role="status">No Bar store yet: bar sales take stock out of the Bar store, so add one under Stores below first.</div>`}
     <section class="panel"><h2>Stock items <span class="small quiet">· ${plural(st.items.filter((i) => i.active).length, 'item')}</span></h2>${errorBox()}
       <div class="toolbar"><input class="in" type="search" data-model="siQ" data-live value="${ui.siQ}" placeholder="Search stock items" aria-label="Search stock items">
-        <select class="in" data-model="siU" aria-label="Counted in"><option value="">All units</option>${['ml', 'g', 'pcs'].map((u) => html`<option value="${u}" ${ui.siU === u ? 'selected' : ''}>Counted in ${u}</option>`)}</select>
+        <select class="in" data-model="siU" aria-label="Counted in"><option value="">All units</option>${stockUnits().map((u) => html`<option value="${u}" ${ui.siU === u ? 'selected' : ''}>Counted in ${u}</option>`)}</select>
         <button class="btn" type="button" data-act="siNew" style="margin-left:auto">+ Add stock item</button></div>
       ${formOpen ? html`<form class="grid3 rowform"><h2 style="grid-column:1/-1">${ui.siEditId ? 'Edit stock item' : 'Add stock item'}</h2>
         <label class="f">Name<input class="in" data-model="siName" value="${ui.siName ?? ''}" placeholder="e.g. Sample Whisky" autofocus></label>
-        <label class="f">Counted in<select class="in" data-model="siUnit"><option value="ml">ml</option><option value="pcs" ${ui.siUnit === 'pcs' ? 'selected' : ''}>pieces</option><option value="g" ${ui.siUnit === 'g' ? 'selected' : ''}>g</option></select></label>
+        <label class="f">Counted in<input class="in" data-model="siUnit" list="siUnits" value="${ui.siUnit ?? ''}" placeholder="ml, g, pcs, packet…" aria-describedby="siUnitHelp"><datalist id="siUnits">${stockUnits().map((u) => html`<option value="${u}"></option>`)}</datalist><span class="small quiet" id="siUnitHelp">Pick one or type your own, such as packet</span></label>
         <label class="f">Bought as<input class="in" data-model="siPack" value="${ui.siPack ?? ''}" placeholder="bottle, case, kg"></label>
         <label class="f">Units in one (e.g. 750)<input class="in" inputmode="numeric" data-model="siSize" value="${ui.siSize ?? ''}"></label>
         <label class="f">Price per pack (₹)<input class="in" inputmode="decimal" data-model="siCost" value="${ui.siCost ?? ''}"></label>
@@ -5770,8 +5770,8 @@ function stockItemsTab() {
         <label class="f">Category (for count sheets)<input class="in" data-model="siCat" list="siCats" value="${ui.siCat ?? ''}" placeholder="e.g. Whisky, Beer, Cigarettes"><datalist id="siCats">${[...new Set(ui.st.items.map((x) => x.category).filter(Boolean))].sort().map((x) => html`<option value="${x}"></option>`)}</datalist></label>
         <div class="row" style="grid-column:1/-1"><button class="btn pri" type="submit" data-act="stItem" data-submit>${ui.siEditId ? 'Save stock item' : 'Add stock item'}</button><button class="btn ghost" type="button" data-act="siCancel">Cancel</button></div></form>` : ''}
       ${list.length ? html`<div class="scroll"><table class="t cards"><thead><tr><th>Item</th><th>Counted in</th><th>Bought as</th><th class="num">Price per pack</th><th class="num">Reorder at</th><th>Used in</th><th></th></tr></thead><tbody>
-        ${list.map((i) => html`<tr class="${i.active ? '' : 'mksaved'}"><td data-label="Item"><strong>${i.name}</strong>${i.active ? '' : html` <span class="small quiet">(not used)</span>`}</td><td data-label="Counted in">${unitName[i.unit]}</td>
-          <td data-label="Bought as">${i.packName} of ${i.packSize.toLocaleString('en-IN')}${i.unit === 'pcs' ? '' : ` ${i.unit}`}</td>
+        ${list.map((i) => html`<tr class="${i.active ? '' : 'mksaved'}"><td data-label="Item"><strong>${i.name}</strong>${i.active ? '' : html` <span class="small quiet">(not used)</span>`}</td><td data-label="Counted in">${unitName[i.unit] ?? i.unit}</td>
+          <td data-label="Bought as">${i.packName} of ${i.packSize.toLocaleString('en-IN')}${i.unit === 'pcs' ? '' : ` ${unitsWord(i.unit, i.packSize)}`}</td>
           <td data-label="Price per pack" class="num">${i.costPerPackPaise ? rs(i.costPerPackPaise) : html`<span class="quiet">add price</span>`}</td>
           <td data-label="Reorder at" class="num">${i.reorderLevel ? `${i.reorderLevel.toLocaleString('en-IN')} ${i.unit}` : '—'}</td>
           <td data-label="Used in" class="small">${used(i.id) ? plural(used(i.id), 'recipe') : html`<span class="quiet">none</span>`}</td>
@@ -6253,9 +6253,10 @@ function packText(q, i) {
   if (q == null) return '';
   const neg = q < 0; let n = Math.abs(q);
   const short = (x) => ({ bottle: 'btl', packet: 'pkt' }[x] ?? x);
-  if (!(i.packSize > 1)) return `${neg ? '−' : ''}${n} ${i.unit}`;
+  if (!(i.packSize > 1)) return `${neg ? '−' : ''}${n} ${unitsWord(i.unit, n)}`;
   const f = Math.floor(n / i.packSize); const l = n - f * i.packSize;
-  const t = [f ? `${f} ${short(i.packName)}` : '', l ? `${l} ${i.unit}` : ''].filter(Boolean).join(' + ') || '0';
+  const own = !['ml', 'g', 'pcs'].includes(i.unit);
+  const t = [f ? `${f} ${own ? unitsWord(i.packName, f) : short(i.packName)}` : '', l ? `${l} ${unitsWord(i.unit, l)}` : ''].filter(Boolean).join(' + ') || '0';
   return `${neg ? '−' : ''}${t}`;
 }
 const ckKey = (p, k, id) => `ck${p}${k}_${id}`;
@@ -8491,7 +8492,7 @@ function rpDayClose(x, today) {
 }
 /** The bar's counts, each item's difference over the day, under its stock category; most money missing first. */
 function rpBarLines(lines) {
-  const q = (n, u) => `${n > 0 ? '+' : '−'}${Math.abs(n).toLocaleString('en-IN')} ${u === 'ml' ? 'ml' : u === 'g' ? 'g' : 'pcs'}`;
+  const q = (n, u) => `${n > 0 ? '+' : '−'}${Math.abs(n).toLocaleString('en-IN')} ${unitsWord(u ?? 'pcs', Math.abs(n))}`;
   const items = new Map();
   for (const l of lines) {
     const x = items.get(l.name) ?? { name: l.name, unit: l.unit, cat: l.category || 'Other', qty: 0, cost: 0, noCost: false, parts: [] };
@@ -9186,11 +9187,12 @@ const caQueueOf = (id) => { try { return JSON.parse(localStorage.getItem(CA_QUEU
 const caQueueSave = (id, q) => { try { if (Object.keys(q).length) localStorage.setItem(CA_QUEUE(id), JSON.stringify(q)); else localStorage.removeItem(CA_QUEUE(id)); } catch { /* this visit only */ } };
 /**
  * How an item is counted on the phone (owner, 28 Nov 2026): spirits and wine as full bottles plus loose ml; cigarettes as
- * whole packets (no loose sticks); beer, soft drinks and the rest as bottles or pieces.
+ * whole packets (no loose sticks); beer, soft drinks and the rest as bottles or pieces. A unit the business named itself
+ * (cigarettes counted in packets, a box of 20; 3 Dec 2026) is counted as boxes and loose packets, saved as typed.
  */
 function caWay(r) {
-  if (r.unit !== 'pcs' && r.packSize > 1) return { kind: 'pack', label: ({ bottle: 'Bottles', can: 'Cans' })[r.packName] ?? `${r.packName[0].toUpperCase()}${r.packName.slice(1)}s`, loose: `Loose ${r.unit}` };
-  if (r.unit === 'pcs' && r.packSize > 1 && (/^(packet|pack|pkt)s?$/i.test(r.packName) || /cigar/i.test(r.category ?? ''))) return { kind: 'packets', label: 'Packets' };
+  if (r.unit !== 'pcs' && r.packSize > 1) return { kind: 'pack', label: ({ bottle: 'Bottles', can: 'Cans' })[r.packName] ?? cap(unitsWord(r.packName, 2)), loose: `Loose ${unitsWord(r.unit, 2)}` };
+  if (r.unit === 'pcs' && r.packSize > 1 && /^(packet|pack|pkt)s?$/i.test(r.packName)) return { kind: 'packets', label: 'Packets' };
   return { kind: 'pieces', label: /beer|soft|water|mixer|soda|juice/i.test(r.category ?? '') ? 'Bottles' : r.unit === 'pcs' ? 'Pieces' : r.unit };
 }
 /** The four boxes of a row (bar counter and store, whole and loose) from units, and back. */
@@ -9521,12 +9523,19 @@ const rsWhole = (p) => `₹${Math.round(Math.abs(p) / 100).toLocaleString('en-IN
 function caParts(n, r, sign = false) {
   const s = n < 0 ? '−' : sign && n > 0 ? '+' : ''; const a = Math.abs(n);
   const short = ({ bottle: 'btl', packet: 'pkt' }[r.packName] ?? r.packName);
-  if (!((r.unit === 'ml' || r.packName === 'bottle') && r.packSize > 1)) return [`${s}${a.toLocaleString('en-IN')} ${r.unit}`];
+  // A unit of the business's own (packet in a box of 20) shows boxes and loose packets too (owner, 3 Dec 2026).
+  const own = !['ml', 'g', 'pcs'].includes(r.unit);
+  if (!((r.unit === 'ml' || r.packName === 'bottle' || own) && r.packSize > 1)) return [`${s}${a.toLocaleString('en-IN')} ${unitsWord(r.unit, a)}`];
   const b = Math.floor(a / r.packSize); const l = a - b * r.packSize;
-  const xs = [b ? `${s}${b} ${short}` : '', l ? `${s}${l} ${r.unit}` : ''].filter(Boolean);
+  const xs = [b ? `${s}${b} ${own ? unitsWord(short, b) : short}` : '', l ? `${s}${l} ${unitsWord(r.unit, l)}` : ''].filter(Boolean);
   return xs.length ? xs : ['0'];
 }
 
+/** A unit as said with a number: ml, g and pcs as they are; a unit the business named itself in the plural (2 packets). */
+function unitsWord(u, n) { if (['ml', 'g', 'pcs'].includes(u) || Math.abs(n) === 1) return u; return /(s|x|ch|sh)$/.test(u) ? `${u}es` : `${u}s`; }
+const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : w);
+/** Counted-in choices: ml, g, pcs and every unit already on a stock item. */
+const stockUnits = () => [...new Set(['ml', 'g', 'pcs', ...(ui.st?.items ?? []).map((i) => i.unit)])];
 /** A business day as "Sat 28 Nov". */
 const caDay = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d ?? '') ? new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(',', '') : '');
 /** What a row's typed boxes add up to (units), null when nothing is typed, NaN when a box is not a whole number. */

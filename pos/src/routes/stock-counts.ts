@@ -38,7 +38,7 @@ export async function listOf(db: DB, bid: string, id: unknown) {
   return l;
 }
 export async function itemsAll(db: DB, bid: string) {
-  return all<Item>(db, `SELECT id, name, unit, pack_name AS packName, pack_size AS packSize, category, cost_per_pack_paise AS costPerPackPaise
+  return all<Item>(db, `SELECT id, name, coalesce(unit_name, unit) AS unit, pack_name AS packName, pack_size AS packSize, category, cost_per_pack_paise AS costPerPackPaise
     FROM stock_items WHERE business_id = ? AND active = 1 ORDER BY lower(name)`, bid);
 }
 /** The items on a list, grouped by category in the list's order (A to Z inside), single items under their own category. */
