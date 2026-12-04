@@ -69,5 +69,8 @@ attentionRoutes.get(`${B}/attention`, async (c) => {
     ];
     if (items.length) groups.push({ name: 'Bookr', items });
   }
-  return c.json({ groups, count: groups.reduce((n, g) => n + g.items.length, 0) });
+  // Counts on the top menu (front mock): running orders on Tables, Bookr problems on Money, approvals on Back office.
+  const running = may('pos.view') ? (await one<{ n: number }>(db, `SELECT count(*) AS n FROM orders WHERE business_id = ? AND status IN ('open', 'billed')`, bid))?.n ?? 0 : 0;
+  const n = (name: string) => groups.find((g) => g.name === name)?.items.length ?? 0;
+  return c.json({ groups, count: groups.reduce((t, g) => t + g.items.length, 0), menu: { tables: running, money: n('Bookr'), back: n('Approvals') } });
 });

@@ -1834,3 +1834,48 @@ tr.rowsel.on td { background: var(--pri-tint); }
 .orow small { display: block; color: var(--quiet); }
 .orow-tags { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 @media (max-width: 760px) { .orow { grid-template-columns: minmax(0, 1fr) auto; } .orow-tags { grid-column: 1 / -1; justify-content: flex-start; order: 3; } }
+/* ---------- Pages pass, 4 Dec 2026: top bar parts, cards with a header ---------- */
+.brandbox { flex-direction: row; align-items: center; gap: 10px; }
+.brandbox .logo { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 8px; background: var(--pri); color: var(--on-pri); display: grid; place-items: center; font-weight: 800; font-size: 14px; }
+:root[data-theme="night"] .brandbox .logo { background: #5fd0c8; color: #062221; }
+.brandbox .brand { font-size: 14.5px; max-width: 170px; }
+.mcnt { background: #e8a33d; color: #2a1a00; border-radius: 999px; font-size: 11px; font-weight: 800; padding: 0 7px; line-height: 18px; margin-left: 6px; }
+.mcnt[hidden] { display: none; }
+.hfind { position: relative; display: flex; align-items: center; }
+.hfind-ic { position: absolute; left: 10px; width: 16px; height: 16px; color: var(--top-quiet); pointer-events: none; }
+.hfind-in { padding-left: 34px !important; padding-right: 34px !important; min-height: 36px !important; }
+.hfind-k { position: absolute; right: 8px; font: 600 11px/1 var(--font, inherit); border: 1px solid var(--top-line); border-radius: 5px; padding: 2px 6px; color: var(--top-quiet); pointer-events: none; }
+.drawerchip .dot { width: 7px; height: 7px; border-radius: 50%; background: #6fdc9a; display: inline-block; margin-right: 2px; }
+.drawerchip.none .dot { background: var(--top-quiet); }
+.phead .acts, .card > header .acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.phead .acts kbd { font-size: 11px; opacity: .7; margin-left: 4px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
+.card > header { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.card > header h2 { font-size: 15px; margin: 0; }
+.card > header small { color: var(--quiet); font-weight: 600; }
+.card > .cbody { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.ctrcard .kpis { margin-bottom: 0; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ctrcard .tgrid { margin-bottom: 0; }
+.ctrcard .sect { margin: 6px 0 0; }
+@media (max-width: 1280px) { .brandbox .brand { max-width: 120px; } }
+.ctrroom { font-size: 13px; padding: 5px 8px; }
+.ctrroom small { color: var(--quiet); font-weight: 500; }
+.ctrroom.c-inh { background: var(--pri-tint); border-color: var(--pri-line); }
+.ctrroom.c-arr { background: var(--warn-tint); border-color: var(--warn-line); }
+.ctrroom.c-out { background: var(--soft); border-color: var(--line); }
+.ctrroom.c-free { border-style: dashed; }
+.ctrroom.c-dirty { border-color: var(--bad-line); border-style: dashed; }
+.ctrdorms { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+.ctrdorm { border: 0; padding: 0; }
+.ctrbed { width: 14px; height: 14px; }
+/* Rooms Today (front mock) */
+.dcol.attn { border-color: var(--bad-line); }
+.dcol.attn .dch { background: var(--bad-tint); }
+.dcol.attn .dch h2 { color: var(--ink); }
+.nak { display: block; font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+.nak.t-bad { color: var(--bad); } .nak.t-warn { color: var(--warn); } .nak.t-mute { color: var(--quiet); }
+.dcol .drow .btn.sm { pointer-events: none; }
+.dcol .dtile { margin: 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
+.dcol .dtile.grp { border-left: 4px solid var(--pri); }
+.roomtabs { margin-top: 4px; }
+.phead .acts kbd { background: none; border: 0; padding: 0; box-shadow: none; }

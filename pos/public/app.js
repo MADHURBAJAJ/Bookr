@@ -176,8 +176,10 @@ async function refreshBell() {
   try {
     const r = await api('GET', `${B()}/attention`);
     const changed = r.count !== bell.count || JSON.stringify(r.groups) !== JSON.stringify(bell.groups);
+    const menuChanged = JSON.stringify(r.menu ?? {}) !== JSON.stringify(bell.menu ?? {});
     bell = r;
     if (changed) for (const el of document.querySelectorAll('[data-bell]')) el.outerHTML = asHtml(bellBox(el.dataset.bell));
+    if (menuChanged) for (const el of document.querySelectorAll('[data-mcnt]')) { const n = bell.menu?.[el.dataset.mcnt] ?? 0; el.textContent = n || ''; el.hidden = !n; }
   } catch { /* the bell stays as it was */ }
 }
 setInterval(refreshBell, 2 * 60 * 1000);
@@ -188,9 +190,11 @@ const bellBox = (where = 'top') => html`<details class="topdd bell" data-bell="$
     ${bell.groups.length ? bell.groups.map((g) => html`<div class="bg"><span>${g.name}</span><span>${g.items.length}</span></div>${g.items.map((x) => html`<a class="bi" href="${x.href}"><span class="sev ${x.tone}"></span><span><b>${x.title.replace(/\d{4}-\d{2}-\d{2}/g, (d) => dayName(d))}</b><small>${x.sub.replace(/\d{4}-\d{2}-\d{2}/g, (d) => dayName(d))}</small></span><span class="go">${x.go} ›</span></a>`)}`)
       : html`<p class="quiet small" style="padding:14px">Nothing needs you right now.</p>`}
     <footer>Red: do it now. Amber: today. Blue: for information. You see only what your role can act on.</footer></div></details>`;
-const navDd = (label, items, active) => {
+/** A count on a top menu item (front mock): kept up to date by the bell's check every 2 minutes. */
+const mCnt = (k) => html`<span class="mcnt" data-mcnt="${k}" ${bell.menu?.[k] ? '' : 'hidden'}>${bell.menu?.[k] || ''}</span>`;
+const navDd = (label, items, active, cntKey) => {
   const on = items.find(([h]) => h === active);
-  return items.length ? html`<details class="topdd navdd"><summary class="tl" ${on ? html`aria-current="page"` : ''}>${label}${on ? html`<span class="tl-sub">· ${on[1]}</span>` : ''}${DOWN_ICON}</summary>
+  return items.length ? html`<details class="topdd navdd"><summary class="tl" ${on ? html`aria-current="page"` : ''}>${label}${on ? html`<span class="tl-sub">· ${on[1]}</span>` : ''}${cntKey ? mCnt(cntKey) : ''}${DOWN_ICON}</summary>
     <nav class="tmenu" aria-label="${label}">${items.map(([h, t]) => html`<a href="${h}" ${h === active ? html`aria-current="page"` : ''}>${t}</a>`)}</nav></details>` : '';
 };
 function shell(active, body) {
@@ -198,12 +202,12 @@ function shell(active, body) {
   const inMoney = money.some(([h]) => h === active), inBack = back.some(([h]) => h === active);
   const home = main[0]?.[0] ?? '#/';
   return html`<header class="top"><div class="top-in">
-    <div class="brandbox"><span class="product">Bookr POS</span>${(me.restaurants ?? []).length > 1
+    <div class="brandbox"><span class="logo" aria-hidden="true">${String(me.business.name ?? 'B').trim().charAt(0).toUpperCase()}</span>${(me.restaurants ?? []).length > 1
       ? html`<select class="switcher" data-act-change="switchRestaurant" aria-label="Restaurant">${me.restaurants.map((r) => html`<option value="${r.id}" ${r.id === me.business.id ? 'selected' : ''}>${r.name}</option>`)}</select>`
       : html`<a class="brand" href="${home}" title="${me.business.name}">${me.business.name}</a>`}</div>
-    <nav class="mainnav" aria-label="Main">${main.map(([h, t]) => html`<a class="tl" href="${h}" ${active === h ? html`aria-current="page"` : ''}>${t}</a>`)}${navDd('Money', money, active)}${navDd('Back office', back, active)}</nav>
+    <nav class="mainnav" aria-label="Main">${main.map(([h, t]) => html`<a class="tl" href="${h}" ${active === h ? html`aria-current="page"` : ''}>${t}${h === '#/' ? mCnt('tables') : ''}</a>`)}${navDd('Money', money, active, 'money')}${navDd('Back office', back, active, 'back')}</nav>
     ${can('pos.view') ? findBox() : ''}
-    <div class="who">${netChip()}${drawerChip()}<span class="shiftchip" title="Shift of ${dayName(me.business.shiftDay)}: a shift runs ${me.business.shift_start_hour ?? 8} am to ${me.business.shift_start_hour ?? 8} am">${dayName(me.business.shiftDay)}</span>
+    <div class="who">${netChip()}${drawerChip()}
       ${bellBox('top')}
       <details class="topdd mine"><summary class="av" aria-label="${me.staff.name}: menu">${initials(String(me.staff.name ?? ''))}</summary>
         <div class="tmenu right"><div class="mine-h"><b>${me.staff.name}</b><span class="small quiet">${me.staff.role === 'owner' ? 'Owner' : me.staff.role === 'manager' ? 'Manager' : 'Cashier'} · ${me.business.name}</span></div>
@@ -228,7 +232,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') for (const
 const pageHead = (title, sub, right) => html`<div class="phead"><div><h1>${title}</h1>${sub ? html`<p class="sub">${sub}</p>` : ''}</div>${right ?? ''}</div>`;
 /** Tabs that are links (each tab has its own address). */
 /** Who holds the cash drawer (24 Nov 2026), with the way to hand it over. */
-const drawerChip = () => (can('shift.close') ? html`<a class="drawerchip ${me.drawer ? '' : 'none'}" href="#/cashbook" title="${me.drawer ? `Cash drawer: ${me.drawer.holder} since ${time(me.drawer.since)}. Tap to hand it over.` : 'Nobody holds the cash drawer yet: the next person to take cash starts it.'}">${me.drawer ? html`Drawer: <b>${me.drawer.holder}</b> · ${time(me.drawer.since)}` : 'Drawer: nobody yet'}</a>` : '');
+const drawerChip = () => (can('shift.close') ? html`<a class="drawerchip ${me.drawer ? '' : 'none'}" href="#/cashbook" title="${me.drawer ? `Cash drawer: ${me.drawer.holder} since ${time(me.drawer.since)}. Tap to hand it over.` : 'Nobody holds the cash drawer yet: the next person to take cash starts it.'}"><i class="dot" aria-hidden="true"></i>${me.drawer ? html`Drawer: <b>${me.drawer.holder}</b>` : 'Drawer: nobody yet'} · ${dayName(me.business.shiftDay)}</a>` : html`<span class="drawerchip">${dayName(me.business.shiftDay)}</span>`);
 /** A side list in groups (4 Dec 2026, from the Back office mock): Stock, Reports and Settings. On a phone it is a row
  *  of chips that scrolls sideways. groups: [[group name, [[href, text, key, count?], ...]], ...]; empty groups drop out. */
 const railNav = (label, groups, current) => html`<nav class="rail" aria-label="${label}">${groups.filter(([, it]) => it.length).map(([g, it]) => html`<div class="rg">${g}</div>
@@ -759,36 +763,31 @@ async function counterScreen() {
       ...(f?.nightsNotCharged ?? []).map((x) => ({ tone: 'bad', text: `Nights not charged: ${x.room} · ${x.guestName} (rent till ${dayName(x.coveredTo)})`, href: '#/rooms' })),
     ];
     if (PHONE.matches) { paint(shell('#/counter', phoneToday(alerts, toPay, rest))); return; }
+    const onFloor = ui.orders.filter((o) => o.status !== 'billed').reduce((t, o) => t + o.itemsPaise, 0) + toPay;
+    const h0 = me.business.shift_start_hour ?? 8;
+    // The Counter (front mock, 4 Dec 2026): one page head with Check in and + New order ▾; the restaurant's running
+    // tables only (free ones are on Tables), and the front desk.
     paint(shell('#/counter', html`
-      <div class="ctrtop">
-        ${can('bills.print') ? html`<form class="findbill ctrfind" role="search"><label class="vh" for="findNo">Search</label>
-          <input class="in" id="findNo" type="search" data-model="findNo" placeholder="Search: guest, phone, room, table or bill no.   /" value="${ui.findNo ?? ''}" autocomplete="off">
-          <button class="btn" type="submit" data-act="findBill" data-submit>Search</button></form>` : ''}
-        ${alerts.length ? html`<div class="ctralerts">${alerts.map((a) => html`<a class="status ${a.tone}" href="${a.href}">${a.text}</a>`)}</div>` : ''}
-      </div>
+      ${pageHead('Counter', `${dayName(today)} · shift ${h0} am to ${h0} am`, html`<div class="acts">${can('stays.edit') ? html`<a class="btn" href="#/rooms/checkin">Check in <kbd>C</kbd></a>` : ''}${can('orders.edit') ? newOrderDd() : ''}</div>`)}
+      ${alerts.length ? html`<div class="ctralerts">${alerts.map((a) => html`<a class="status ${a.tone}" href="${a.href}">${a.text}</a>`)}</div>` : ''}
       ${errorBox()}
-      ${ui.found ? searchResults(ui.found) : ''}
+      ${ui.picking ? newOrderForm() : ''}
+      ${ui.advForm ? advanceTakeForm() : ''}
       <div class="ctr">
-        <section class="panel ctrcol" aria-label="Restaurant">
-          <div class="row"><h2 class="grow" style="margin:0">Restaurant</h2>
-            ${can('orders.edit') ? html`<button class="btn pri sm" type="button" data-act="newOrder" data-kind="table">New table · T</button>
-              <button class="btn sm" type="button" data-act="newOrder" data-kind="room">Room service · R</button>
-              <button class="btn sm" type="button" data-act="newOrder" data-kind="takeaway">Takeaway · K</button>` : ''}
-            ${can('debtors.receive') ? html`<button class="btn sm" type="button" data-act="partyAdv">Party advance · A</button>` : ''}</div>
-          ${ui.picking ? newOrderForm() : ''}
-          ${ui.advForm ? advanceTakeForm() : ''}
-          <div class="kpis">${kpi('Running', String(ui.orders.length))}${kpi('To pay', rs(toPay), plural(orderN('billed'), 'bill'))}${kpi('With kitchen', String(orderN('open')))}
-            ${kpi('Not sent', String(orderN('new')), '', orderN('new') ? 'warn' : '')}${kpi('Carried over', String(carried.length), overdue.length ? `${overdue.length} overdue` : '', overdue.length ? 'bad' : '')}</div>
+        <section class="card ctrcard" aria-label="Restaurant"><header><h2>Restaurant</h2><small>Running total ${rs(onFloor)}</small></header><div class="cbody">
+          <div class="kpis">${kpi('Running', String(ui.orders.filter((o) => orderState(o) !== 'empty').length))}${kpi('To pay', rs(toPay), plural(orderN('billed'), 'bill'))}
+            ${kpi('Not sent', String(orderN('new')), '', orderN('new') ? 'warn' : '')}${kpi('Carried over', String(carried.length), overdue.length ? `${overdue.length} overdue` : carried.length ? 'from an earlier day' : '', overdue.length ? 'bad' : '')}</div>
           ${lateKotsBox()}
-          ${can('orders.edit') && ui.tables.length ? tableGrid() : ''}
+          ${ui.tables.length ? tableGrid({ only: 'running' }) : ''}
           ${(ui.radv ?? []).length ? advancesHeldList() : ''}
           <div class="sect"><h3 style="margin:0">Room service, takeaway and tabs</h3><span class="small quiet">${rest.length}</span></div>
-          ${rest.length ? html`<div class="ctrlist">${rest.map((o) => { const st = orderState(o); return html`<a class="drow" href="${orderHref(o)}"><span class="grow"><strong>${o.place}</strong>
-            <small>${KIND_TEXT[o.kind] ?? o.kind}${o.guestName ? ` · ${o.guestName}` : ''} · ${since(o.openedAt)}</small></span>
-            <span class="dright">${carriedTag(o)}<span class="num">${rs(st === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span> <span class="badge ${st}">${st === 'billed' ? 'To pay' : st === 'tab' ? 'Tab' : STATE_TEXT[st]}</span></span></a>`; })}</div>`
+          ${rest.length ? html`<div class="olist2">${rest.map((o) => { const [tone, tag] = ORDER_TAG(o); const st = orderState(o); return html`<a class="orow" href="${orderHref(o)}"><span class="grow"><strong>${KIND_TEXT[o.kind] && o.place !== KIND_TEXT[o.kind] ? `${KIND_TEXT[o.kind]} · ` : ''}${o.place}</strong>
+            <small>${o.guestName ? `${o.guestName} · ` : ''}${plural(o.lines.reduce((t, l) => t + l.qty, 0), 'item')} · ${since(o.openedAt)}</small></span>
+            <span class="orow-tags">${carriedTag(o)}<span class="status ${tone}">${tag}</span></span><strong class="num">${rs(st === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</strong></a>`; })}</div>`
             : html`<p class="empty">No room service, takeaway or tab open.</p>`}
-        </section>
-        <section class="panel ctrcol" aria-label="Front desk">${f ? counterDesk(f) : html`<p class="empty">Could not load the front desk.</p>`}</section>
+        </div></section>
+        <section class="card ctrcard" aria-label="Front desk"><header><h2>Front desk</h2><span class="acts">${can('stays.edit') ? html`<a class="btn sm" href="#/rooms/new">New reservation</a>` : ''}<button class="btn sm" type="button" data-act="counterAdv">Take advance</button></span></header>
+          <div class="cbody">${f ? counterDesk(f) : html`<p class="empty">Could not load the front desk.</p>`}</div></section>
       </div>
       <p class="small quiet ctrkeys"><kbd>/</kbd> search · <kbd>T</kbd> new table · <kbd>R</kbd> room service · <kbd>K</kbd> takeaway · <kbd>C</kbd> check in · <kbd>N</kbd> new reservation · <kbd>Esc</kbd> close · the keys work on Tables and Rooms too</p>`));
   };
@@ -852,10 +851,7 @@ function counterDesk(f) {
   const group = (title, n, href, rows, empty) => html`<div class="ctrgroup"><div class="sect"><h3 style="margin:0">${title}</h3><a class="small" href="${href}">${n > rows.length ? `All ${n}` : 'Open'}</a></div>${rows.length ? rows : html`<p class="empty">${empty}</p>`}</div>`;
   const dormOf = new Map(dormSecs.flatMap((x) => (x.rooms ?? []).map((b) => [b, b.replace(/\s*[A-Z]$|\s*·\s*Bed \d+$/, '')])));
   const dorms = [...new Set(beds.map((b) => dormOf.get(b)))];
-  return html`<div class="row"><h2 class="grow" style="margin:0">Front desk</h2>
-      <a class="btn pri sm" href="#/rooms/checkin">Check in · C</a><a class="btn sm" href="#/rooms/new">New reservation · N</a>
-      <button class="btn sm" type="button" data-act="counterAdv">Take advance</button></div>
-    <div class="kpis">${kpi('Arriving', String(f.stats.arriving), f.stats.toCollectPaise ? `${rs(f.stats.toCollectPaise)} to collect today` : '')}${kpi('In house', String(f.stats.inHouse))}
+  return html`<div class="kpis">${kpi('Arriving', String(f.stats.arriving), f.stats.toCollectPaise ? `${rs(f.stats.toCollectPaise)} to collect today` : '')}${kpi('In house', String(f.stats.inHouse))}
       ${kpi('Leaving', String(f.stats.leaving), '', f.leaving.some((x) => x.balancePaise > 0) ? 'warn' : '')}${kpi('Free tonight', String(f.stats.freeTonight), 'rooms and beds')}</div>
     ${roomSecs.length ? html`<div class="sect"><h3 style="margin:0">Tonight · ${plural(roomSecs.reduce((n, x) => n + x.rooms.length, 0), 'room')}</h3><a class="small" href="#/rooms/chart">Room chart</a></div>
       <div class="ctrrooms">${roomSecs.flatMap((x) => x.rooms).map((r) => { const [k, t] = tonight(r); return html`<span class="ctrroom c-${k}" title="${r}: ${t}"><strong>${r}</strong><small>${t}</small></span>`; })}</div>` : ''}
@@ -906,12 +902,7 @@ async function tablesScreen() {
         <div><h1>Tables</h1><p class="sub quiet" style="margin-top:4px">Tap a free table to start an order. Tap a busy one to add dishes or take payment.</p></div>
         ${can('orders.edit') ? html`<div class="startbar" role="group" aria-label="Start an order">
           ${can('serve.manage') ? html`<a class="btn ghost" href="#/serving">Serving times</a>` : ''}
-          <details class="topdd newdd"><summary class="btn pri">+ New order${ui.picking ? html` · ${{ table: 'Table', room: 'Room service', takeaway: 'Takeaway' }[ui.picking]}` : ''} ▾</summary>
-            <div class="tmenu right" role="menu">
-              <button type="button" role="menuitem" data-act="newOrder" data-kind="table">Table</button>
-              <button type="button" role="menuitem" data-act="newOrder" data-kind="room">Room service</button>
-              <button type="button" role="menuitem" data-act="newOrder" data-kind="takeaway">Takeaway</button>
-              ${can('debtors.receive') ? html`<button type="button" role="menuitem" data-act="partyAdv">Party advance</button>` : ''}</div></details></div>` : can('serve.manage') ? html`<a class="btn" href="#/serving">Serving times</a>` : ''}
+          ${newOrderDd()}</div>` : can('serve.manage') ? html`<a class="btn" href="#/serving">Serving times</a>` : ''}
       </div>
       ${errorBox()}
       ${lateKotsBox()}
@@ -920,8 +911,7 @@ async function tablesScreen() {
       ${ui.advForm ? advanceTakeForm() : ''}
       <div class="row between" style="margin-bottom:14px;align-items:center">
         <span class="small quiet">Running total <strong>${rs(onFloor)}</strong> · ${plural(n('tab'), 'tab')} open</span>
-        ${can('bills.print') ? html`<form class="findbill" role="search"><label class="vh" for="findNo">Search</label><input class="in" id="findNo" data-model="findNo" placeholder="Search: bill no., guest name, phone, table or room" value="${ui.findNo ?? ''}" inputmode="search" autocomplete="off">
-          <button class="btn" type="submit" data-act="findBill" data-submit>Search</button></form>` : ''}
+
       </div>
       ${ui.found ? searchResults(ui.found) : ''}
       ${showGrid ? tableGrid() : ''}
@@ -932,6 +922,13 @@ async function tablesScreen() {
   };
   rerender();
 }
+/** One + New order ▾ button (front mock): Table, Room service, Takeaway and Party advance, with the T / R / K / A keys. */
+const newOrderDd = () => html`<details class="topdd newdd"><summary class="btn pri">+ New order${ui.picking ? html` · ${{ table: 'Table', room: 'Room service', takeaway: 'Takeaway' }[ui.picking]}` : ''} ▾</summary>
+            <div class="tmenu right" role="menu">
+              <button type="button" role="menuitem" data-act="newOrder" data-kind="table">Table</button>
+              <button type="button" role="menuitem" data-act="newOrder" data-kind="room">Room service</button>
+              <button type="button" role="menuitem" data-act="newOrder" data-kind="takeaway">Takeaway</button>
+              ${can('debtors.receive') ? html`<button type="button" role="menuitem" data-act="partyAdv">Party advance</button>` : ''}</div></details>`;
 /** The tables, by section (Private Rooms, Dorms, Out House, NC…): a busy one opens its order or bill, a free one starts an order. */
 const roomKeyOf = (x) => String(x).toLowerCase().replace(/\broom\b/g, '').replace(/[^a-z0-9]/g, '');
 const isMgr = () => ['owner', 'manager'].includes(me?.staff.role);
@@ -947,7 +944,7 @@ const carriedTag = (o) => (o.status === 'tab' ? ''
   : o.openedShiftDay < addDays(me.business.shiftDay, -1) ? html`<span class="ctag over">From ${dayName(o.openedShiftDay)} · overdue</span>`
   : o.openedShiftDay < me.business.shiftDay ? html`<span class="ctag day">From ${dayName(o.openedShiftDay)}</span>`
   : o.handedFrom ? html`<span class="ctag who">From ${o.handedFrom}</span>` : '');
-function tableGrid() {
+function tableGrid(opt = {}) {
   const busy = new Map(ui.orders.filter((o) => o.kind === 'table').map((o) => [o.place.toLowerCase(), o]));
   // Every order at a table, oldest first (2 Dec 2026): a bill printed but not paid stays on show when a new order is
   // started at the same table, instead of the new one hiding it.
@@ -997,7 +994,7 @@ function tableGrid() {
   const bedTaken = (t) => used(t) || busy.has(`${dormOfBed.get(t.toLowerCase()) ?? t} · whole`.toLowerCase());
   // Filter chips (front mock): All, Running, To pay, Not sent, Free, each with its count.
   ui.tF ??= tSecMemo;
-  const f = ui.tF;
+  const f = opt.only ?? ui.tF;
   const places = all.flatMap((x) => x.tables.filter((t) => !/ · whole$/.test(t) || busy.has(t.toLowerCase())));
   const hasState = (t, st) => ordersAt(t).some((o) => orderState(o) === st);
   const match = (t) => (f === 'all' ? true : f === 'free' ? !busy.has(t.toLowerCase()) && !/ · whole$/.test(t) : f === 'running' ? busy.has(t.toLowerCase()) : hasState(t, f === 'pay' ? 'billed' : 'new'));
@@ -1037,6 +1034,10 @@ function tableGrid() {
     return list.length ? html`<div class="tgrid ${x.kind === 'rooms' || x.kind === 'dorms' ? 'roomgrid' : ''}">${list.map((t) => cell(t, x.kind, null))}</div>` : '';
   };
   const shownGroups = groups.map((x) => [x, body(x)]).filter(([, b]) => b);
+  if (opt.only) {
+    const list = [...carried.map(([t, k]) => [t, k]), ...groups.flatMap((x) => x.tables.filter((t) => match(t) && !carriedSet.has(t)).map((t) => [t, x.kind]))];
+    return list.length ? html`<div class="tgrid">${list.map(([t, k]) => cell(t, k, null))}</div>` : html`<p class="empty">No table has an order. Tap + New order, or a table on Tables.</p>`;
+  }
   return html`${chips}
     ${ui.tablesFixed ? '' : html`<p class="small quiet" style="margin:-4px 0 10px">Showing tables used lately. Set your own tables, in sections, in Settings, Rooms and tables.</p>`}
     ${carried.length ? html`<div class="grouph"><h3>Carried over</h3><span class="small quiet">${plural(carried.length, 'table')} from an earlier day or cashier: settle these first</span></div>
@@ -2126,7 +2127,7 @@ const roomsNav = (v) => {
   const onMore = more.find(([k]) => k === v);
   return html`<nav class="tabs roomtabs" aria-label="Rooms">${[['today', 'Today'], ['chart', 'Room chart'], ['list', 'Reservations'], ['house', 'Housekeeping']].map(([k, t]) => html`<a href="${href(k)}" ${k === v ? html`aria-current="page"` : ''}>${t}${k === 'list' && inboxCount(ui.bk) ? html` <span class="status warn" title="Waiting for you">${inboxCount(ui.bk)}</span>` : ''}</a>`)}
     <details class="topdd moredd"><summary ${onMore ? html`aria-current="page"` : ''}>${onMore ? onMore[1] : 'More'} ▾</summary><div class="tmenu">${more.map(([k, t]) => html`<a href="${href(k)}" ${k === v ? html`aria-current="page"` : ''}>${t}</a>`)}</div></details>
-    <span class="grow"></span><a class="btn pri sm" href="#/rooms/new" ${v === 'new' ? html`aria-current="page"` : ''}>+ New reservation</a></nav>`;
+</nav>`;
 };
 let pendingEdit = null;   // a reservation to change, opened in the reservation form
 async function roomsScreen(view) {
@@ -2187,7 +2188,7 @@ async function roomsScreen(view) {
   }
   reopenStay = null; pendingOut = false;
   if (pendingAdv) { pendingAdv = false; actions.advNew(); }
-  rerender = () => paint(shell('#/rooms', html`${pageHead('Rooms', '')}
+  rerender = () => paint(shell('#/rooms', html`${pageHead('Rooms', dayName(me.business.shiftDay), can('stays.edit') ? html`<div class="acts"><a class="btn" href="#/rooms/checkin">Check in</a><a class="btn pri" href="#/rooms/new">+ New reservation</a></div>` : '')}
     ${can('stays.edit') ? roomsNav(v) : ''}
     ${drawerOpen() ? html`<aside class="drawer" aria-label="Details">${moneyForms()}${ui.roomBill ? roomBillPanel(ui.roomBill) : ui.chartSel ? chartSelPanel() : ui.drawer ? ui.drawer() : ''}</aside>` : moneyForms()}
     ${!can('stays.edit') ? inHouseTable() : v === 'today' ? todayView() : v === 'chart' ? chartView() : v === 'list' ? listView() : v === 'new' ? newResView()
@@ -2284,6 +2285,7 @@ function todayView() {
     ...(a?.noDate ?? []).map((x) => ({ tone: 'mute', icon: '?', title: `No check-out date: ${roomShow(x.room)} · ${x.guestName}`, sub: 'Set it with Extend stay', act: 'roomBill', id: x.id })),
     ...(a?.dirty?.length ? [{ tone: 'mute', icon: '◆', title: `${plural(a.dirty.length, 'room')} not ready`, sub: a.dirty.slice(0, 6).map((x) => `${x.room} ${x.status}`).join(' · '), act: 'goTo', href: '#/rooms/house' }] : []),
   ];
+  const ATTN_GO = (x) => (/^Past check-out/.test(x.title) ? 'Check out' : x.act === 'roomBill' ? 'Room bill' : /^Did not arrive/.test(x.title) || x.act === 'djNoShow' ? 'Check in or no-show' : x.act === 'giveRoom' ? 'Give room' : x.act === 'upLink' ? 'Link' : 'Open');
   const row = (attrs, left, right) => html`<button type="button" class="drow" ${attrs}><span class="grow">${left}</span><span class="dright">${right}</span></button>`;
   // One tile per party, closed each time the screen opens (27 Nov 2026).
   // Search (27 Nov 2026): by guest name or room, over arriving, in-house and leaving.
@@ -2301,7 +2303,7 @@ function todayView() {
     const first = t.bills[0].head;
     const dj = all.reduce((n, x) => n + (x.djuboPaise ?? 0), 0);
     const bal = all.reduce((n, x) => n + x.balancePaise, 0);
-    const right = kind === 'out' ? (bal === 0 ? html`<span class="status ok">Ready to check out</span>` : owes(bal))
+    const right = kind === 'out' ? html`${bal === 0 ? html`<span class="status ok">Ready</span>` : owes(bal)}<span class="btn sm">Check out</span>`
       : html`${dupTag(all.some((x) => twiceStay.has(x.id)))}${dj ? html`<span class="status info">Paid in Djubo ${rs(dj)}</span> ` : ''}${owes(bal - dj)}`;
     // A guest who left the room with the bill open (27 Nov 2026): still in house, tagged, until checked out.
     const left = all.some((x) => String(x.room).endsWith(' (left room)'));
@@ -2331,13 +2333,14 @@ function todayView() {
       ${rq ? html`<button class="btn sm" type="button" data-act="rmQClear">Clear</button>` : ''}</div>
     <div class="today4">
       <section class="dcol attn"><div class="dch"><h2>Needs attention</h2>${items.length ? html`<span class="status ${items.some((x) => x.tone === 'bad') ? 'bad' : 'warn'}">${items.length}</span>` : html`<span class="status ok">All clear</span>`}</div>
-        ${items.length ? items.map((x) => row(html`data-act="${x.act}" data-id="${x.id ?? ''}" data-href="${x.href ?? ''}" data-o="${x.o ?? ''}"`,
-          html`<span class="ico t-${x.tone}" aria-hidden="true">${x.icon}</span><span><strong>${x.title}</strong><small>${x.sub}</small></span>`, '')) : html`<p class="empty">Nothing needs you right now.</p>`}
+        ${items.length ? items.map((x) => { const m = /^([^:]{3,40}):\s(.+)$/.exec(x.title); return row(html`data-act="${x.act}" data-id="${x.id ?? ''}" data-href="${x.href ?? ''}" data-o="${x.o ?? ''}"`,
+          html`<span class="ico t-${x.tone}" aria-hidden="true">${x.icon}</span><span>${m ? html`<span class="nak t-${x.tone}">${m[1]}</span><strong>${m[2]}</strong>` : html`<strong>${x.title}</strong>`}<small>${x.sub}</small></span>`,
+          html`<span class="btn sm">${ATTN_GO(x)}</span>`); }) : html`<p class="empty">Nothing needs you right now.</p>`}
         <div class="dfoot"><button class="btn sm" type="button" data-act="advNew">Take advance (no booking yet)</button></div></section>
       <section class="dcol"><div class="dch"><h2>Arriving</h2><span class="faint">${arrivals.length}</span></div>
         ${arrivals.length ? arrivals.map((x) => row(html`data-act="todayArrival" data-kind="${x.kind}" data-id="${x.id}"`,
           html`<strong>${x.guestName ?? 'No name'}</strong><small>${x.kind === 'reservation' ? x.rooms : `${x.roomType ?? '?'}${x.roomLabels ? ` ${x.roomLabels}` : ''}`} · till ${dayName(x.checkOut)} · ${x.kind === 'reservation' ? `${x.source}, not in Djubo` : x.channel ?? (x.source === 'mmt' ? 'MakeMyTrip' : 'Djubo')}${(() => { const c = (ui.arrivals ?? []).find((y) => y.id === x.id)?.continues; return c ? ` · already in ${c.map((y) => y.room).join(', ')}: extension` : ''; })()}</small>`,
-          html`${dupTag(twiceBk.has(x.id))}${x.djuboPaise ? html`<span class="status info">Paid in Djubo ${rs(x.djuboPaise)}</span> ` : ''}${due(x.duePaise)}`)) : html`<p class="empty">${rq ? 'No arrival matches.' : 'No more arrivals today.'}</p>`}</section>
+          html`${dupTag(twiceBk.has(x.id))}${x.djuboPaise ? html`<span class="status info">Paid in Djubo ${rs(x.djuboPaise)}</span> ` : ''}${due(x.duePaise)}<span class="btn sm">Check in</span>`)) : html`<p class="empty">${rq ? 'No arrival matches.' : 'No more arrivals today.'}</p>`}</section>
       <section class="dcol"><div class="dch"><h2>In house</h2><span class="faint">${inTiles.length}${!rq && inTiles.length !== fd.inHouse.length ? ` · ${fd.inHouse.length} rooms and beds` : ''}</span></div>
         ${inTiles.length ? inTiles.map((t) => tile(t, 'in')) : html`<p class="empty">${rq ? 'No guest in house matches.' : 'No guests in house.'}</p>`}</section>
       <section class="dcol"><div class="dch"><h2>Leaving today</h2><span class="faint">${outTiles.length}</span></div>
@@ -3867,8 +3870,8 @@ actions.speedCopy = async () => { const t = speed.copyText(ui.speedDay); try { a
 actions.speedCsv = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([speed.csv(ui.speedDay)], { type: 'text/csv' })); a.download = `pos-slow-taps-${ui.speedDay ?? 'today'}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
 actions.speedClear = () => { if (!confirm('Clear the slow-taps log on this device?')) return; speed.clear(); rerender(); };
 /** The top bar's search (30 Nov 2026): any part of a bill, receipt, room invoice or credit note number; Enter finds it. */
-const findBox = () => html`<form class="hfind" role="search"><input type="search" class="hfind-in" data-model="findQ" value="${ui.findQ ?? ''}" placeholder="Bill or receipt no."
-  aria-label="Find a bill, receipt, invoice or credit note number" autocomplete="off" enterkeyhint="search"><button type="button" data-act="findGo" data-submit hidden>Find</button></form>`;
+const findBox = () => html`<form class="hfind" role="search"><svg class="hfind-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" class="hfind-in" data-model="findQ" value="${ui.findQ ?? ''}" placeholder="Search"
+  aria-label="Search: guest, phone, room, table, or a bill, receipt or invoice number" autocomplete="off" enterkeyhint="search"><kbd class="hfind-k" aria-hidden="true">/</kbd><button type="button" data-act="findGo" data-submit hidden>Find</button></form>`;
 actions.findGo = () => {
   const q = String(ui.findQ ?? '').trim();
   if (q.length < 2) return;
@@ -3877,17 +3880,23 @@ actions.findGo = () => {
 };
 const HIST_KIND = { bill: 'Food bill', receipt: 'Receipt', invoice: 'Room invoice' };
 async function findScreen(q) {
-  const r = await api('GET', `${B()}/history/search?q=${encodeURIComponent(q)}`);
+  // One search (front mock, 4 Dec 2026): numbers of bills, receipts and invoices, and also guests, phones, rooms and
+  // tables with what is open or paid for them.
+  const [r, s] = await Promise.all([api('GET', `${B()}/history/search?q=${encodeURIComponent(q)}`),
+    can('bills.print') ? api('GET', `${B()}/search?q=${encodeURIComponent(q)}`).catch(() => null) : null]);
   const hits = r.hits;
+  const others = s ? s.open.length + s.bills.length : 0;
   const up = q.toUpperCase().replace(/\s+/g, '');
   const exact = hits.filter((x) => x.no === up || x.via === up);
   // One answer, or the one number typed in full: open it at once.
-  if (hits.length === 1 || exact.length === 1) { const h = exact[0] ?? hits[0]; location.replace(`#/history/${h.kind}/${h.id}`); return; }
-  ui.findQ = q;
-  paint(shell('#/find', html`${pageHead(`Find “${q}”`, hits.length ? `${plural(hits.length, 'number')} found` : null)}
-    ${hits.length ? html`<div class="card"><table class="t"><tbody>${hits.map((x) => html`<tr><td><a href="#/history/${x.kind}/${x.id}"><b>${x.no}</b></a></td>
+  if (exact.length === 1 || (hits.length === 1 && !others)) { const h = exact[0] ?? hits[0]; location.replace(`#/history/${h.kind}/${h.id}`); return; }
+  ui.findQ = q; ui.found = others ? s : null;
+  rerender = () => paint(shell('#/find', html`${pageHead(`Search “${q}”`, hits.length || others ? `${plural(hits.length + others, 'result')}` : null)}
+    ${ui.found ? searchResults(ui.found) : ''}
+    ${hits.length ? html`<h2 style="margin-top:16px">Numbers</h2><div class="card"><table class="t"><tbody>${hits.map((x) => html`<tr><td><a href="#/history/${x.kind}/${x.id}"><b>${x.no}</b></a></td>
       <td>${x.via ? `Credit note ${x.via}` : HIST_KIND[x.kind]}</td><td>${x.via ? '' : x.label ?? ''}</td><td class="small quiet">${dateTime(x.at)}</td><td class="num">${x.totalPaise ? rs(x.totalPaise) : ''}</td></tr>`)}</tbody></table></div>`
-      : html`<div class="msg">No bill, receipt, invoice or credit note has “${q}” in its number.</div>`}`));
+      : others ? '' : html`<div class="msg">Nothing found for “${q}”: no guest, phone, room or table, and no bill, receipt, invoice or credit note number.</div>`}`));
+  rerender();
 }
 const HIST_TONE = (state) => (/void|cancel|credit note/i.test(state) ? 'bad' : /not paid|held/i.test(state) ? 'warn' : 'ok');
 function historyView(h) {
