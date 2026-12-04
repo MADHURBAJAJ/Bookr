@@ -9421,6 +9421,24 @@ function proofAdvances(sv, d) {
     ${pfNoteBox(sv, 'Back to advances')}</div>`;
   }
   const dot = (xs) => (pfThreads() && xs.some((x) => x.unread) ? html` <span class="pf-dot"></span>` : '');
+  // Needs you opens a "Why ₹X less?" screen, as on Payment proof (owner, 4 Dec 2026). An advance is put right in Djubo
+  // (Bookr checks it again by itself) or by a new screenshot; Bookr takes no other reason for an advance.
+  if (sv.screen === 'advwhy') {
+    const g = advs.filter((x) => x.uploadId && x.uploadId === sv.openAdv && isNeeds(x));
+    if (!g.length) { sv.screen = 'list'; return proofAdvances(sv, d); }
+    const x = g[0]; const booked = g.reduce((t, y) => t + y.amountPaise, 0); const read = x.readPaise;
+    const diff = read != null ? read - booked : null; const less = diff != null && diff < 0;
+    return html`<div class="sv-body pf-body"><div class="m"><b>${x.guestName}</b> · ${g.map((y) => `${y.bookingNo} ${rs(y.amountPaise)}`).join(' + ')}</div>
+      <div class="pf-toast warn">In Needs you: ${read != null ? `screenshot ${rs(read)}, ${g.length > 1 ? 'bookings' : 'booking'} ${rs(booked)}` : x.note ?? 'Bookr could not use this screenshot.'}</div>
+      ${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
+      ${pfShots(x)}<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${x.uploadId}">See the screenshot</button>
+      ${diff ? html`<div class="pf-ask">Why ${rs(Math.abs(diff))} ${less ? 'less' : 'more'}?</div>
+      <div class="pf-fix"><b>Amount in Djubo is wrong</b><span>Change the advance in Djubo to ${rs(read)}. It is then confirmed here by itself.</span></div>
+      ${less && ADV_MULTI ? pfAddShot(x.uploadId) : ''}` : ''}
+      <div class="pf-opts"><button class="pf-opt" type="button" data-act="pfAdvWrong" data-id="${x.uploadId}" data-a="${x.id}">Wrong screenshot: upload again</button></div>
+      ${pfAdvThread(x) ? html`<div class="pf-links">${pfAdvThread(x)}</div>` : ''}
+      <button class="pf-opt" type="button" data-act="pfBack">Back</button></div>`;
+  }
   const tab = sv.tab === 'n' || sv.tab === 'd' ? sv.tab : 'w';
   const tabs = html`<div class="pf-tabs"><button type="button" class="${tab === 'w' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${waiting.length}${dot(waiting)}</button>
     ${pfNeedTab(tab === 'n', needs.length, dot(needs))}
@@ -9435,10 +9453,9 @@ function proofAdvances(sv, d) {
     const rows = []; const byShot = new Map();
     for (const x of needs.filter(hit)) { const k = x.uploadId ?? x.id; if (!byShot.has(k)) { byShot.set(k, []); rows.push(byShot.get(k)); } byShot.get(k).push(x); }
     list = rows.length ? rows.map((g) => { const x = g[0]; const many = g.length > 1;
-      return html`<div class="pf-row pf-needrow" style="display:grid;gap:4px"><span>${many ? html`<b>${x.guestName}</b> · ${g.length} bookings<br><span class="m">${g.map((y) => `${y.bookingNo} ${rs(y.amountPaise)}`).join(' · ')}</span>` : head(x)}${pfNoteLine(x)}<br><span class="m warn pf-why">${x.note ?? 'Pending: correct the amount in Djubo'}</span></span>
+      return html`<div class="pf-row pf-needrow" style="display:grid;gap:4px;cursor:pointer" data-act="pfAdvOpen" data-id="${x.uploadId ?? ''}"><span>${many ? html`<b>${x.guestName}</b> · ${g.length} bookings<br><span class="m">${g.map((y) => `${y.bookingNo} ${rs(y.amountPaise)}`).join(' · ')}</span>` : head(x)}${pfNoteLine(x)}<br><span class="m warn pf-why">${x.note ?? 'Pending: correct the amount in Djubo'}</span></span>
       <span class="amt" style="justify-self:end">${rs(g.reduce((t, y) => t + y.amountPaise, 0))}</span>${pfShots(x)}${links(x, Array.isArray(x.shots) && x.shots.length > 1 ? 'See the screenshots' : undefined)}
-      ${ADV_MULTI && x.uploadId ? pfAddShot(x.uploadId) : ''}
-      ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvWrong" data-id="${x.uploadId}" data-a="${x.id}">Wrong screenshot: upload again</button>` : ''}</div>`; }) : none('Nothing needs you.');
+      ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvOpen" data-id="${x.uploadId}">${x.readPaise != null && x.readPaise !== g.reduce((t, y) => t + y.amountPaise, 0) ? `Why ${rs(Math.abs(x.readPaise - g.reduce((t, y) => t + y.amountPaise, 0)))} ${x.readPaise < g.reduce((t, y) => t + y.amountPaise, 0) ? 'less' : 'more'}? Open` : 'Open'}</button>` : ''}</div>`; }) : none('Nothing needs you.');
   } else if (tab === 'd') {
     const xs = done.filter(hit);
     list = xs.length ? xs.map((x) => html`<div class="pf-row" style="display:grid;gap:4px"><span>${head(x)}<br><span class="m">${x.mode === 'bank' ? 'bank transfer' : 'UPI'} · confirmed${x.receiptNo ? ` · ${x.receiptNo}` : ''}</span>${pfNoteLine(x)}</span>
@@ -9597,12 +9614,18 @@ actions.pfWhy = async (d) => {
   await proofLoad(); paintProof();
 };
 // A wrong screenshot on an advance (1 Dec 2026): back to Waiting, picked, to upload the right one.
+actions.pfAdvOpen = (d, el, ev) => {
+  if (ev?.target?.closest?.('[data-act]') && ev.target.closest('[data-act]') !== el) return;
+  if (!d.id) return;
+  Object.assign(ui.sv, { screen: 'advwhy', openAdv: d.id, msg: null }); paintProof();
+};
 actions.pfAdvWrong = async (d) => {
   const sv = ui.sv;
   if (!confirm('Mark this screenshot wrong?\n\nIt is removed, and the advance goes back to Waiting to upload the right one.')) return;
   await serveCall('POST', `/serve/proof/uploads/${d.id}/reason`, { reason: 'wrong' });
   const x = (sv.d?.advances ?? []).find((y) => y.id === d.a);
-  Object.assign(sv, { tab: 'w', pick: d.a ?? null, msgOk: true, msg: `Marked wrong.${x ? ` ${x.guestName} is back in Waiting:` : ''} upload the right screenshot.` });
+  sv.sel.clear(); if (d.a) sv.sel.add(`a:${d.a}`);
+  Object.assign(sv, { screen: 'list', tab: 'w', pick: d.a ?? null, msgOk: true, msg: `Marked wrong.${x ? ` ${x.guestName} is back in Waiting:` : ''} upload the right screenshot.` });
   await proofLoad(); paintProof();
 };
 /** The photo, made smaller (about 1600 px) before it is sent; a PDF goes as it is. */
