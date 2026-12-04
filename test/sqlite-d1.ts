@@ -40,7 +40,11 @@ export function sqliteD1(path: string): { db: D1Database; close: () => void } {
   const cache = new Map<string, StatementSync>();
   const compiled = (q: string) => {
     let st = cache.get(q);
-    if (!st) { st = sqlite.prepare(q); cache.set(q, st); }
+    if (!st) {
+      // D1 allows at most 5 terms in a compound SELECT (UNION, INTERSECT, EXCEPT); SQLite allows 500. Found on real D1, 4 Dec 2026.
+      if ((q.match(/\b(UNION|INTERSECT|EXCEPT)\b/gi) ?? []).length > 4) throw new Error('D1_ERROR: too many terms in compound SELECT: SQLITE_ERROR');
+      st = sqlite.prepare(q); cache.set(q, st);
+    }
     return st;
   };
   const counters = sqlite.prepare('SELECT total_changes() AS t, changes() AS c, last_insert_rowid() AS r');
