@@ -37,7 +37,7 @@ describe('old booking mails brought in', () => {
     const day = (await s.ok(s.owner.get('/me'))).business.shiftDay;
     const line = `Booking DJ-1 | Asha Rao | 9800010001 | Deluxe | ${plus(day, 3)} | ${plus(day, 5)} | 5000 | 1000 | 2026-10-04 11:24`;
     // No key, a wrong key, or imports closed: turned away.
-    expect((await send(mailEnv(s.businessId), raw(BOX, 'Fwd: x', 'n1', line))).rejected).toMatch(/only reads booking mails.*no import line/);
+    expect((await send(mailEnv(s.businessId), raw(BOX, 'Fwd: x', 'n1', line))).rejected).toMatch(/only reads booking.*no import line/);
     expect((await send(mailEnv(s.businessId), forward('a1b2c3d4e5', '2026-10-04T05:54:51Z', line, 'wrong-key-wrong-key-wrong-key-00'))).rejected).toMatch(/wrong key/);
     expect((await send(mailEnv(s.businessId, ''), forward('a1b2c3d4e5', '2026-10-04T05:54:51Z', line))).rejected).toMatch(/imports are closed/);
     expect(await q('SELECT 1 FROM bookings WHERE business_id = ?', s.businessId)).toEqual([]);

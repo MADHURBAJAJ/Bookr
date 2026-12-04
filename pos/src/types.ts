@@ -15,6 +15,7 @@ export interface Env {
   BOOKR_CASH?: string;
   /** Room invoices, room credit notes and no-invoice check-outs (4 Dec 2026) wait in the outbox until Bookr stores them: '1' once it does. */
   BOOKR_ROOMS?: string;
+  BOOKR_CARDS?: string;   // '1' once Bookr stores card_report (ICICI card statements)
   BOOKR_KEYS?: string;
   ASSETS?: { fetch: typeof fetch };
   /** R2 bucket for photos of supplier bills. Served only through the Worker after a role check. */

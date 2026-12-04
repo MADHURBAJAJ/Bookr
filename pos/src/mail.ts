@@ -12,7 +12,14 @@ import { followBookingDates, linkWalkIn, recomputeDesk, syncStay, syncStayRent }
 import { linkReservation } from './routes/frontdesk';
 import { CLOSED_TO, clock, tableLayout, type Business } from './util';
 import { isPayoutMail, queuePayout } from './ota-payouts';
+import { isCardReport, queueCardReport } from './card-reports';
 
+/** An ICICI card statement (5 Dec 2026): its card_report message to Bookr. */
+async function readCardMail(env: Env, businessId: string, mailId: string, mail: Email, messageId: string, receivedAt: number) {
+  let r: { status: string; note: string };
+  try { r = await queueCardReport(env, businessId, mailId, mail, messageId, receivedAt); } catch (e) { r = { status: 'failed', note: `Could not keep this statement: ${(e as Error).message}`.slice(0, 300) }; }
+  await stmt(env.DB, 'UPDATE inbound_mails SET status = ?, note = ? WHERE id = ?', r.status, r.note, mailId).run();
+}
 /** A MakeMyTrip payout mail (5 Dec 2026): its ota_payout messages to Bookr. */
 async function readPayoutMail(env: Env, businessId: string, mailId: string, mail: Email) {
   let r: { status: string; note: string };
@@ -37,8 +44,8 @@ export function sourceOf(env: Env, from: string): MailSource | null {
   let map: Record<string, string> = {};
   try { map = JSON.parse(env.BOOKING_MAIL_FROM ?? '{}'); } catch { /* not set */ }
   for (const [src, list] of Object.entries(map)) {
-    if (src !== 'mmt' && src !== 'djubo' && src !== 'payout') continue;
-    if (list.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean).some((x) => (x.startsWith('@') ? f.endsWith(x) : f === x))) return src === 'payout' ? 'other' : src;
+    if (src !== 'mmt' && src !== 'djubo' && src !== 'payout' && src !== 'card') continue;
+    if (list.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean).some((x) => (x.startsWith('@') ? f.endsWith(x) : f === x))) return src === 'payout' || src === 'card' ? 'other' : src;
   }
   return null;
 }
@@ -53,10 +60,10 @@ export async function receiveMail(message: ForwardableEmailMessage, env: Env) {
   const mail = await PostalMime.parse(raw);
   const from = addressOf(mail.from);
   const imp = await importOf(env, from, mail);
-  if (typeof imp === 'string') { message.setReject(`Bookr POS only reads booking mails from Djubo and MakeMyTrip: ${imp.slice(8).replace(/[()]/g, '').trim()}.`); return; }
+  if (typeof imp === 'string') { message.setReject(`Bookr POS only reads booking, payout and card statement mails it knows: ${imp.slice(8).replace(/[()]/g, '').trim()}.`); return; }
   if (imp) { await storeMail(env, businessId, raw, imp.source, imp.mail, imp); return; }
   const source = sourceOf(env, from);
-  if (!source) { message.setReject('Bookr POS only reads booking mails from Djubo and MakeMyTrip.'); return; }
+  if (!source) { message.setReject('Bookr POS only reads booking, payout and card statement mails it knows.'); return; }
   await storeMail(env, businessId, raw, source, mail);
 }
 
@@ -134,6 +141,7 @@ export async function storeMail(env: Env, businessId: string, raw: Uint8Array, s
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', 'Not read yet.', ?) ON CONFLICT (business_id, message_id) DO NOTHING`,
     id, businessId, messageId, addressOf(mail.from), (mail.subject ?? '').slice(0, 300), source, receivedAt, key, t).run();
   if (source === 'other' && isPayoutMail(mail)) await readPayoutMail(env, businessId, id, mail);
+  else if (source === 'other' && isCardReport(mail)) await readCardMail(env, businessId, id, mail, messageId, receivedAt);
   else await readMail(db, businessId, id, source, mail, imp ? receivedAt : null);
   return id;
 }
@@ -180,6 +188,7 @@ export async function readAgain(env: Env, businessId: string, mailId: string) {
   const imported = m.message_id.startsWith('import:');
   const inner = imported ? await innerOf(mail) : mail;
   if (m.source === 'other' && isPayoutMail(inner)) await readPayoutMail(env, businessId, mailId, inner);
+  else if (m.source === 'other' && isCardReport(inner)) await readCardMail(env, businessId, mailId, inner, m.message_id, m.received_at);
   else await readMail(env.DB, businessId, mailId, m.source, inner, imported ? m.received_at : null);
   return true;
 }

@@ -128,3 +128,34 @@ describe('the opening for Bookr', () => {
     expect(openingTotals(lines).booking_team).toEqual({ count: 2, paise: 170_000, plus: 170_000, minus: 0 });
   });
 });
+
+describe('card statements to Bookr', () => {
+  it('keeps each statement\'s files as one card_report, once, held until Bookr is ready', async () => {
+    const s = await setupBusiness();
+    const e = { ...env, MAIL_ROUTES: JSON.stringify({ 'bookings@mail.example.test': s.businessId }), BOOKING_MAIL_FROM: JSON.stringify({ card: 'statements@bank.example.test' }) };
+    const zip = 'UEsDBBQAAAAIAAAAIQBTYW1wbGU=';   // invented bytes
+    const raw = (id: string) => [`From: Sample Bank <statements@bank.example.test>`, 'To: bookings@mail.example.test', 'Subject: MerchantStatement-07-DEC-2026',
+      `Message-ID: <${id}@bank.example.test>`, 'Date: Mon, 07 Dec 2026 09:15:00 +0530', 'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary="b1"', '',
+      '--b1', 'Content-Type: text/plain', '', 'Please find attached the statement.', '--b1',
+      'Content-Type: application/zip; name="000000000001_SAMPLE_07122026_POS.zip"', 'Content-Disposition: attachment; filename="000000000001_SAMPLE_07122026_POS.zip"',
+      'Content-Transfer-Encoding: base64', '', zip, '--b1--', ''].join('\r\n');
+    const send = (id: string) => receiveMail({ to: 'bookings@mail.example.test', raw: new Response(raw(id)).body!,
+      setReject: (r: string) => { throw new Error(r); } } as unknown as ForwardableEmailMessage, e as never);
+    await send('c1');
+    await send('c1');   // the same mail again: kept once
+    const ms = (await q("SELECT body FROM outbox WHERE business_id = ? AND kind = 'card_report'", s.businessId)).map((r) => JSON.parse(r.body));
+    expect(ms).toEqual([expect.objectContaining({ v: 1, ref: 'c1@bank.example.test', subject: 'MerchantStatement-07-DEC-2026', receivedAt: Date.parse('2026-12-07T09:15:00+05:30'),
+      files: [{ name: '000000000001_SAMPLE_07122026_POS.zip', contentType: 'application/zip', base64: zip }] })]);
+    const seen: string[] = [];
+    const bookr = async (_u: unknown, init?: RequestInit) => {
+      const b = JSON.parse(String(init?.body));
+      seen.push(...b.messages.map((m: any) => m.kind));
+      return new Response(JSON.stringify({ results: b.messages.map((m: any) => ({ id: m.id, result: 'stored' })) }));
+    };
+    const link = { ...e, BOOKR_URL: 'https://bookr.example.test', BOOKR_KEYS: JSON.stringify({ [s.businessId]: 'k' }) };
+    while ((await sendOutbox(link as never, s.businessId, bookr as never)).sent) { /* until only held ones are left */ }
+    expect(seen).not.toContain('card_report');
+    while ((await sendOutbox({ ...link, BOOKR_CARDS: '1' } as never, s.businessId, bookr as never)).sent) { /* now it goes */ }
+    expect(seen).toContain('card_report');
+  });
+});
