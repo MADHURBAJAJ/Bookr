@@ -124,8 +124,10 @@ type AcctLine = Obj & { kind?: string; amountPaise?: number };
 type Part = { role: 'ota' | 'team' | 'adv' | 'desk' | 'food' | 'moved' | 'other'; label: string; paise: number; ledger: string | null; party: string | null };
 
 /** How a room bill was settled, line by line, and where each line books (null: booked from the POS already). */
-async function settleParts(db: DB, bid: string, lines: AcctLine[], bk: Books): Promise<Part[]> {
+async function settleParts(db: DB, bid: string, lines: AcctLine[], bk: Books, bookings: Obj[] = []): Promise<Part[]> {
   const sys = bk.sys;
+  // v 3: each booking names its OTA and the OTA's booking id (NH…/GH…), the party the OTA payout clears.
+  const byNo = new Map(bookings.filter((b) => typeof b.bookingNo === 'string').map((b) => [b.bookingNo as string, b]));
   const pids = lines.map((l) => l.paymentId).filter((x): x is string => typeof x === 'string');
   const kinds = new Map((pids.length ? await all<{ payment_id: string; kind: string }>(db,
     `SELECT payment_id, min(kind) AS kind FROM pos_payment_lines WHERE business_id = ? AND bill_id IS NULL AND payment_id IN (SELECT value FROM json_each(?)) GROUP BY payment_id`,
@@ -140,8 +142,11 @@ async function settleParts(db: DB, bid: string, lines: AcctLine[], bk: Books): P
     if (k === 'bill' || k === 'bill_credit_note') { out.push({ role: 'food', label: 'Food bills on the room', paise: a, ledger: null, party: null }); continue; }
     if (k === 'receipt' || k === 'refund' || k === 'advance_used') { out.push({ role: 'desk', label: 'Paid at the desk', paise: -a, ledger: null, party: null }); continue; }
     if (k === 'paid_to_ota') {
-      const key = otaKey(String(l.ota ?? ''));
-      out.push({ role: 'ota', label: key ? OTA_NAME[key] : `Paid to ${String(l.ota ?? 'an OTA')}`, paise: -a, ledger: key ? sys[key] : sys.suspense, party: bookingNo });
+      const b = bookingNo ? byNo.get(bookingNo) : undefined;
+      const name = l.ota ?? b?.ota;
+      const key = otaKey(String(name ?? ''));
+      const otaId = typeof b?.otaBookingId === 'string' && b.otaBookingId ? b.otaBookingId : null;
+      out.push({ role: 'ota', label: key ? OTA_NAME[key] : `Paid to ${String(name ?? 'an OTA')}`, paise: -a, ledger: key ? sys[key] : sys.suspense, party: otaId ?? bookingNo });
       continue;
     }
     if (k === 'booking_team_before') { out.push({ role: 'team', label: 'Booking team · before 1 Dec', paise: -a, ledger: sys.advances, party: bookingNo }); continue; }
@@ -189,7 +194,7 @@ export async function postRoomInvoice(db: DB, bid: string, invoiceId: string, bk
   const odd = r.total_paise - r.taxable_paise - r.cgst_paise - r.sgst_paise;
   if (odd) L.push(cr(sys.round_off, odd));
   const acct = (body.account && typeof body.account === 'object' ? body.account : {}) as Obj;
-  for (const p of await settleParts(db, bid, arr(acct, 'lines') as AcctLine[], bk)) {
+  for (const p of await settleParts(db, bid, arr(acct, 'lines') as AcctLine[], bk, arr(body, 'bookings'))) {
     if (!p.ledger || !p.paise) continue;
     L.push(dr(p.ledger, p.paise, { party: p.party, ...(p.role === 'other' ? { note: p.label } : {}) }), cr(sys.debtors_room, p.paise, { party, note: 'settled on the invoice' }));
   }
@@ -267,7 +272,7 @@ export async function roomDay(db: DB, bid: string, day: string) {
   for (const r of invs) {
     const body = JSON.parse(r.body) as Obj;
     const acct = (body.account && typeof body.account === 'object' ? body.account : {}) as Obj;
-    const parts = await settleParts(db, bid, arr(acct, 'lines') as AcctLine[], bk);
+    const parts = await settleParts(db, bid, arr(acct, 'lines') as AcctLine[], bk, arr(body, 'bookings'));
     const join = new Map<string, { role: string; label: string; paise: number }>();
     for (const p of parts) { const k = `${p.role}|${p.label}`; const j = join.get(k); if (j) j.paise += p.paise; else join.set(k, { role: p.role, label: p.label, paise: p.paise }); }
     const hand = handOf(body);

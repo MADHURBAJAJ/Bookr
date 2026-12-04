@@ -80,6 +80,17 @@ describe('room invoices', () => {
     expect(v.asks).toBe(0);
   });
 
+  it('v 3: the booking names its OTA and the OTA booking id, which becomes the party on the OTA debtor', async () => {
+    const body = { ...invoice({ id: 'i3v', no: 'CR9-0031', day: '2026-12-03', total: 2000, lines: [
+      { kind: 'rent', amountPaise: 200000, bookingNo: 'DJ-5' },
+      { kind: 'paid_to_ota', amountPaise: -120000, bookingNo: 'DJ-5' },
+      { kind: 'paid_to_ota', amountPaise: -80000, ota: 'Cleartrip', bookingNo: 'DJ-6' },
+    ] }), v: 3, bookings: [{ bookingNo: 'DJ-5', ota: 'Goibibo', otaBookingId: 'GH77' }, { bookingNo: 'DJ-6', ota: 'Cleartrip', otaBookingId: null }] };
+    expect((await send('room_invoice', body)).result).toBe('stored');
+    const ls = (await entry('room:i3v')).filter((r) => r.dr && r.name !== 'room accounts').map((r) => [r.name, r.dr, r.party]);
+    expect(ls).toEqual([['goibibo', 120000, 'GH77'], ['cleartrip', 80000, 'DJ-6']]);
+  });
+
   it('lists rent changed by hand, a line Bookr does not know, and a moved bill; Seen clears them', async () => {
     await send('room_invoice', invoice({ id: 'i2', no: 'CR9-0002', day: '2026-12-02', total: 2000, lines: [
       { kind: 'rent', amountPaise: 300000, bookingNo: 'B2' },
