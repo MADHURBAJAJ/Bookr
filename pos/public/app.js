@@ -1053,7 +1053,7 @@ const ORDER_TAG = (o) => {
   if (svWorst(o.id)?.state === 'late') return ['bad', 'Slow'];
   return { billed: ['ok', 'To pay'], new: ['warn', 'Not sent'], open: ['info', 'With kitchen'], tab: ['mute', `Tab since ${dayName(o.openedShiftDay)}`], empty: ['mute', 'Empty'] }[s] ?? ['mute', STATE_TEXT[s] ?? s];
 };
-let tSecMemo = 'all';   // the Tables filter last chosen, kept while moving between screens
+let tSecMemo = 'running';   // the Tables filter last chosen, kept while moving between screens
 actions.tSec = (d) => { ui.tF = tSecMemo = d.name; rerender(); };
 actions.quickTable = async (d) => { const r = await api('POST', B() + '/orders', { kind: 'table', place: d.place }); go(`#/order/${r.id}`); };
 /** In-house guests, found by name, room or phone (21 Nov 2026): for room service and for putting a bill on a room. */
