@@ -81,7 +81,7 @@ describe('room invoices to Bookr', () => {
     const invId = (await q('SELECT id FROM room_invoices WHERE stay_id = ?', st1))[0].id;
     const cn = await ok(counter.post(`${B}/room-invoices/${invId}/credit-note`, { amount: '210', reason: 'AC not working', refundMode: 'cash', ...mgr }));
     expect(await msgs(businessId, 'room_credit_note')).toMatchObject([{ cnNo: cn.cnNo, invoiceId: invId, invoiceNo: invNo, stayId: st1, shiftDay: day, reason: 'AC not working',
-      gstRateBp: 500, taxablePaise: 20_000, cgstPaise: 500, sgstPaise: 500, totalPaise: 21_000, refundMode: 'cash' }]);
+      gstRateBp: 500, taxablePaise: 20_000, cgstPaise: 500, sgstPaise: 500, totalPaise: 21_000, refundMode: 'cash', creditTo: 'guest_refund', movedTo: [] }]);
 
     // 4. A walk-in with no rent on the bill (a manager approves): no invoice, so a room_no_invoice message, source desk.
     const st3 = (await ok(counter.post(`${B}/stays`, { room: 'XV', guestName: 'Sample Walk In' }))).id;
@@ -105,6 +105,23 @@ describe('room invoices to Bookr', () => {
     expect(seen.filter((k) => k.startsWith('room_'))).toEqual([]);
     while ((await sendOutbox({ ...link, BOOKR_ROOMS: '1' } as never, businessId, bookr as never)).sent) { /* now they go */ }
     expect(seen.filter((k) => k.startsWith('room_')).sort()).toEqual(['room_credit_note', 'room_invoice', 'room_invoice', 'room_no_invoice']);
+  });
+
+  it('a credit note with no money back after the bill went to a company: credit to nobody, the company named', async () => {
+    const s = await setupBusiness();
+    const { B, owner, counter, ok, mgr, businessId } = s;
+    await ok(owner.call('PUT', `${B}/tables`, { sections: [{ name: 'Deluxe', kind: 'rooms', tables: ['X'] }] }));
+    const st = (await ok(counter.post(`${B}/stays`, { room: 'X', guestName: 'Sample Company Guest' }))).id;
+    await ok(counter.post(`${B}/stays/${st}/charges`, { amount: '2100', note: 'Room rent' }));
+    await ok(counter.post(`${B}/stays/${st}/transfer`, { to: 'credit', newCredit: { name: 'Sample Travels', phone: '9800070707' }, ...mgr }));
+    await ok(counter.post(`${B}/stays/${st}/check-out`));
+    const travels = (await q("SELECT id FROM debtor_accounts WHERE business_id = ? AND name = 'Sample Travels'", businessId))[0].id;
+    expect((await msgs(businessId, 'room_invoice'))[0].account.lines.at(-1)).toMatchObject({ kind: 'moved', amountPaise: -210_000,
+      account: { id: travels, name: 'Sample Travels', kind: 'credit' } });
+    const invId = (await q('SELECT id FROM room_invoices WHERE stay_id = ?', st))[0].id;
+    await ok(counter.post(`${B}/room-invoices/${invId}/credit-note`, { amount: '210', reason: 'Rate agreed lower', refundMode: 'none', ...mgr }));
+    expect(await msgs(businessId, 'room_credit_note')).toMatchObject([{ refundMode: 'none', creditTo: 'nobody',
+      movedTo: [{ id: travels, name: 'Sample Travels', kind: 'credit', amountPaise: 210_000 }] }]);
   });
 
   it('queues invoices made before (the backfill) once', async () => {

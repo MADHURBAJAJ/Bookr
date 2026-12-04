@@ -20,7 +20,7 @@
 //   deposit              a refundable deposit taken at the hotel (paymentId, receiptNo)
 //   refund               money given back
 //   advance_used         a credit account's advance used on the room
-//   moved                moved to (negative) or from (positive) another account, e.g. a company's credit account
+//   moved                moved to (negative) or from (positive) another account (account: {id, name, kind credit|room})
 //   other                anything else (kind: the POS's own word)
 // A line from a cancelled receipt, and the line that undoes it, carry cancelled: true.
 import { all, newId, now, one, stmt, type DB } from '../../src/db';
@@ -35,7 +35,7 @@ const BEFORE_NOTE = 'Advance paid before arrival (booking team)';
 
 type Entry = { id: string; kind: string; amount_paise: number; at: number; note: string | null; bill_id: string | null; bill_no: string | null; bill_day: string | null;
   payment_id: string | null; mode: string | null; via: string | null; receipt_no: string | null; advance_id: string | null; booking_id: string | null;
-  booking_no: string | null; room: string; cancelled: number };
+  booking_no: string | null; room: string; cancelled: number; other_id: string | null; other_name: string | null; other_kind: string | null };
 
 /** The stay's bookings (and its group's), as Bookr knows them: number, source, channel. */
 export async function stayBookingsOf(db: DB, stayId: string) {
@@ -55,10 +55,14 @@ export async function stayBookingsOf(db: DB, stayId: string) {
 export async function roomAccountLines(db: DB, stayId: string) {
   const es = await all<Entry>(db, `SELECT e.id, e.kind, e.amount_paise, e.at, e.note, e.bill_id, b.bill_no, b.shift_day AS bill_day, e.payment_id, p.mode, p.via,
       st.receipt_no, st.advance_id, e.booking_id, k.ext_ref AS booking_no, s.room,
-      EXISTS (SELECT 1 FROM receipt_cancels rc WHERE rc.settlement_id = st.id) AS cancelled
+      EXISTS (SELECT 1 FROM receipt_cancels rc WHERE rc.settlement_id = st.id) AS cancelled,
+      o.id AS other_id, o.name AS other_name, o.kind AS other_kind
     FROM debtor_entries e JOIN debtor_accounts d ON d.id = e.account_id JOIN stays s ON s.id = d.stay_id
     LEFT JOIN bills b ON b.id = e.bill_id LEFT JOIN payments p ON p.id = e.payment_id LEFT JOIN settlements st ON st.id = p.settlement_id
     LEFT JOIN bookings k ON k.id = e.booking_id
+    -- A move's other side: the same moment, the opposite amount, on another account.
+    LEFT JOIN debtor_accounts o ON e.kind = 'transfer' AND o.id = (SELECT x.account_id FROM debtor_entries x WHERE x.business_id = e.business_id AND x.kind = 'transfer'
+      AND x.at = e.at AND x.amount_paise = -e.amount_paise AND x.account_id <> e.account_id LIMIT 1)
     WHERE s.id = ?1 OR s.group_stay_id = ?1 ORDER BY e.at, e.kind <> 'room_rent', e.id`, stayId);
   const lines: Record<string, unknown>[] = [];
   // Paid before arrival: one net line per booking (and one for pending booking team advances), where its first entry was.
@@ -88,7 +92,7 @@ export async function roomAccountLines(db: DB, stayId: string) {
       case 'deposit': lines.push({ kind: 'deposit', ...base, ...pay, note: e.note }); break;
       case 'refund': lines.push({ kind: 'refund', ...base, ...pay, note: e.note }); break;
       case 'advance_used': lines.push({ kind: 'advance_used', ...base, ...pay, note: e.note }); break;
-      case 'transfer': lines.push({ kind: 'moved', ...base, note: e.note }); break;
+      case 'transfer': lines.push({ kind: 'moved', ...base, account: e.other_id ? { id: e.other_id, name: e.other_name, kind: e.other_kind } : null, note: e.note }); break;
       default: lines.push({ kind: 'other', posKind: e.kind, ...base, ...pay, note: e.note });
     }
   }
@@ -102,6 +106,20 @@ export async function roomAccountLines(db: DB, stayId: string) {
   }
   const kept = lines.filter((l) => l.amountPaise !== 0);
   return { lines: kept, balancePaise: es.reduce((t, e) => t + e.amount_paise, 0) };
+}
+
+/**
+ * Where a room credit note's amount went (Bookr, 4 Dec 2026). The stay is settled when its invoice is made, and the POS puts
+ * the credit note on no account: with refundMode cash or upi it was paid back to the guest from the drawer; with 'none'
+ * nobody was given anything (the invoice is only reduced). movedTo names the credit accounts the stay's bill was moved to
+ * (e.g. a company), which the POS did not credit.
+ */
+async function creditGoesTo(db: DB, stayId: string, mode: string) {
+  const moved = (await roomAccountLines(db, stayId)).lines.filter((l) => l.kind === 'moved' && (l.amountPaise as number) < 0 && (l.account as { kind?: string } | null)?.kind === 'credit');
+  return {
+    creditTo: mode === 'cash' || mode === 'upi' ? 'guest_refund' : 'nobody',
+    movedTo: moved.map((l) => ({ ...(l.account as object), amountPaise: -(l.amountPaise as number) })),
+  };
 }
 
 type Inv = { id: string; invoice_no: string; shift_day: string; at: number; stay_id: string; entity_id: string; guest_name: string; phone: string | null; room: string;
@@ -150,7 +168,7 @@ export async function queueRoomMessages(db: DB, bid: string, limit = 50): Promis
     refund_mode: string; invoice_id: string; invoice_no: string; stay_id: string; gst_rate_bp: number }>(db,
     `SELECT n.id, n.cn_no, n.shift_day, n.at, n.reason, n.taxable_paise, n.cgst_paise, n.sgst_paise, n.total_paise, n.refund_mode, i.id AS invoice_id, i.invoice_no, i.stay_id, i.gst_rate_bp
      FROM room_credit_notes n JOIN room_invoices i ON i.id = n.invoice_id WHERE n.business_id = ? ORDER BY n.at, n.seq`, bid)).filter((n) => !cnDone.has(n.id)).slice(0, limit);
-  for (const n of cns) stmts.push(put(db, bid, 'room_credit_note', { ref: n.id, cnId: n.id, cnNo: n.cn_no, invoiceId: n.invoice_id, invoiceNo: n.invoice_no, stayId: n.stay_id,
+  for (const n of cns) stmts.push(put(db, bid, 'room_credit_note', { ...await creditGoesTo(db, n.stay_id, n.refund_mode), ref: n.id, cnId: n.id, cnNo: n.cn_no, invoiceId: n.invoice_id, invoiceNo: n.invoice_no, stayId: n.stay_id,
     shiftDay: n.shift_day, at: n.at, reason: n.reason, gstRateBp: n.gst_rate_bp, taxablePaise: n.taxable_paise, cgstPaise: n.cgst_paise, sgstPaise: n.sgst_paise, totalPaise: n.total_paise,
     refundMode: n.refund_mode }, t));
 
