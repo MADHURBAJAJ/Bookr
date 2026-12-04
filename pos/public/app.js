@@ -9374,9 +9374,19 @@ function proofAdvances(sv, d) {
   const hit = (x) => q.length < 2 || [x.guestName, x.bookingNo, x.by, x.staffNote, x.note].filter(Boolean).join(' ').toLowerCase().includes(q)
     || (!!num && num === sv.q.replace(/[\s₹,.]/g, '') && String(Math.round(x.amountPaise / 100)).startsWith(num));
   const waiting = advs.filter((x) => !isDone(x) && !isNeeds(x)); const needs = advs.filter(isNeeds); const done = advs.filter(isDone);
-  const a = waiting.find((x) => x.id === sv.pick && x.status !== 'reading');
-  if (sv.screen === 'sent') return html`<div class="pf-tot"><span>${sv.sentAdv.guestName} · ${sv.sentAdv.bookingNo}</span><span class="big">${rs(sv.sentAdv.amountPaise)}</span></div>
-    <div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? 'Photo taken' : 'Screenshot uploaded'}. Carry on.</div>${pfNoteBox(sv, 'Back to advances')}</div>`;
+  // Several bookings on one screenshot, several screenshots on one payment (owner, 4 Dec 2026), as in Payment proof.
+  const ticked = waiting.filter((x) => sv.sel.has(`a:${x.id}`) && x.status !== 'reading');
+  const tickedPaise = ticked.reduce((t, x) => t + x.amountPaise, 0);
+  if (sv.screen === 'sent') {
+    const sa = sv.sentAdvs ?? [];
+    return html`<div class="pf-tot"><span>${sa.length === 1 ? `${sa[0].guestName} · ${sa[0].bookingNo}` : `${sa.length} bookings`}</span><span class="big">${rs(sa.reduce((t, x) => t + x.amountPaise, 0))}</span></div>
+    <div class="sv-body pf-body"><div class="pf-toast">${sv.how === 'camera' ? 'Photo taken' : (sv.added ?? 1) > 1 ? `${sv.added} screenshots uploaded` : 'Screenshot uploaded'}. Carry on.</div>
+    <div class="pf-chk">${sa.map((x) => html`<span class="y">✓ ${x.bookingNo} · ${rs(x.amountPaise)}</span>`)}</div>
+    ${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
+    ${pfShots(sv.sentRes, sv.added)}
+    ${sv.sentRes?.id ? pfAddShot(sv.sentRes.id) : ''}
+    ${pfNoteBox(sv, 'Back to advances')}</div>`;
+  }
   const dot = (xs) => (pfThreads() && xs.some((x) => x.unread) ? html` <span class="pf-dot"></span>` : '');
   const tab = sv.tab === 'n' || sv.tab === 'd' ? sv.tab : 'w';
   const tabs = html`<div class="pf-tabs"><button type="button" class="${tab === 'w' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${waiting.length}${dot(waiting)}</button>
@@ -9388,10 +9398,14 @@ function proofAdvances(sv, d) {
   const none = (t) => html`<div class="pf-quiet">${q.length >= 2 ? 'Nothing found.' : t}</div>`;
   let list;
   if (tab === 'n') {
-    const xs = needs.filter(hit);
-    list = xs.length ? xs.map((x) => html`<div class="pf-row pf-needrow" style="display:grid;gap:4px"><span>${head(x)}${pfNoteLine(x)}<br><span class="m warn pf-why">${x.note ?? 'Pending: correct the amount in Djubo'}</span></span>
-      <span class="amt" style="justify-self:end">${rs(x.amountPaise)}</span>${links(x)}
-      ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvWrong" data-id="${x.uploadId}" data-a="${x.id}">Wrong screenshot: upload again</button>` : ''}</div>`) : none('Nothing needs you.');
+    // The bookings on one screenshot wait together, as one row.
+    const rows = []; const byShot = new Map();
+    for (const x of needs.filter(hit)) { const k = x.uploadId ?? x.id; if (!byShot.has(k)) { byShot.set(k, []); rows.push(byShot.get(k)); } byShot.get(k).push(x); }
+    list = rows.length ? rows.map((g) => { const x = g[0]; const many = g.length > 1;
+      return html`<div class="pf-row pf-needrow" style="display:grid;gap:4px"><span>${many ? html`<b>${x.guestName}</b> · ${g.length} bookings<br><span class="m">${g.map((y) => `${y.bookingNo} ${rs(y.amountPaise)}`).join(' · ')}</span>` : head(x)}${pfNoteLine(x)}<br><span class="m warn pf-why">${x.note ?? 'Pending: correct the amount in Djubo'}</span></span>
+      <span class="amt" style="justify-self:end">${rs(g.reduce((t, y) => t + y.amountPaise, 0))}</span>${pfShots(x)}${links(x, Array.isArray(x.shots) && x.shots.length > 1 ? 'See the screenshots' : undefined)}
+      ${x.uploadId ? pfAddShot(x.uploadId) : ''}
+      ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvWrong" data-id="${x.uploadId}" data-a="${x.id}">Wrong screenshot: upload again</button>` : ''}</div>`; }) : none('Nothing needs you.');
   } else if (tab === 'd') {
     const xs = done.filter(hit);
     list = xs.length ? xs.map((x) => html`<div class="pf-row" style="display:grid;gap:4px"><span>${head(x)}<br><span class="m">${x.mode === 'bank' ? 'bank transfer' : 'UPI'} · confirmed${x.receiptNo ? ` · ${x.receiptNo}` : ''}</span>${pfNoteLine(x)}</span>
@@ -9399,17 +9413,25 @@ function proofAdvances(sv, d) {
   } else {
     const xs = waiting.filter(hit).sort((x, y) => (y.at ?? 0) - (x.at ?? 0));
     const top = sv.showOlder ? xs : xs.slice(0, PF_SHOW); const more = xs.length - top.length;
-    list = html`${top.map((x) => x.status === 'reading'
+    // The same guest's bookings together, with "Tick both", as the same table on Payment proof.
+    const row = (x) => x.status === 'reading'
       ? html`<div class="pf-row" style="display:grid;gap:4px"><span><span class="pf-spin"></span> Reading… ${head(x)}${pfNoteLine(x)}</span><span class="amt" style="justify-self:end">${rs(x.amountPaise)}</span>${links(x)}</div>`
-      : html`<label class="pf-it"><input type="radio" name="pfav" data-act-change="pfPick" data-id="${x.id}" ${sv.pick === x.id ? 'checked' : ''}>
+      : html`<label class="pf-it"><input type="checkbox" data-act-change="pfTick" data-ref="a:${x.id}" ${sv.sel.has(`a:${x.id}`) ? 'checked' : ''}>
         <span class="grow">${head(x)}${x.wrongUploadId ? html`<br><span class="m">earlier screenshot marked wrong</span>` : ''}</span><span class="amt">${rs(x.amountPaise)}</span></label>
-        ${x.wrongUploadId ? html`<div class="pf-links">${shot({ uploadId: x.wrongUploadId }, 'See the old screenshot')}${pfAdvThread(x)}</div>` : pfThreads() && x.threadCount ? html`<div class="pf-links">${pfAdvThread(x)}</div>` : ''}`)}
+        ${x.wrongUploadId ? html`<div class="pf-links">${shot({ uploadId: x.wrongUploadId }, 'See the old screenshot')}${pfAdvThread(x)}</div>` : pfThreads() && x.threadCount ? html`<div class="pf-links">${pfAdvThread(x)}</div>` : ''}`;
+    const keys = []; const byGuest = new Map();
+    for (const x of top) { const k = String(x.guestName ?? '').trim().toLowerCase(); if (!byGuest.has(k)) { byGuest.set(k, []); keys.push(k); } byGuest.get(k).push(x); }
+    list = html`${keys.map((k) => { const g = byGuest.get(k); const can = g.filter((x) => x.status !== 'reading');
+      if (can.length < 2) return html`${g.map(row)}`;
+      const on = can.every((x) => sv.sel.has(`a:${x.id}`));
+      return html`<div class="pf-gh"><span>${g[0].guestName} · ${can.length} bookings · ${rs(can.reduce((t, x) => t + x.amountPaise, 0))}</span>
+        <button type="button" class="pf-link" data-act="pfTickAll" data-refs="${can.map((x) => `a:${x.id}`).join(',')}" data-on="${on ? '' : '1'}">${can.length === 2 ? (on ? 'Untick both' : 'Tick both') : on ? 'Untick all' : 'Tick all'}</button></div>${g.map(row)}`; })}
       ${more > 0 ? html`<button type="button" class="pf-fold" data-act="pfOlder">Earlier · ${more} more ▾</button>` : ''}
       ${xs.length ? '' : none('No advance waiting.')}`;
   }
   const srch = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="Guest, booking no. or amount" aria-label="Search">`;
-  return html`<div class="sv-body pf-body${a && tab === 'w' ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast ${sv.msgOk ? '' : 'bad'}">${sv.msg}</div>` : ''}${srch}${tabs}${tab === 'n' ? '' : pfNeedStrip(needs.length, 'advance', 'Bookr could not confirm')}${list}</div>
-    ${a && tab === 'w' ? pfAct(`${a.guestName} · ${a.bookingNo}`, a.amountPaise) : ''}`;
+  return html`<div class="sv-body pf-body${ticked.length && tab === 'w' ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast ${sv.msgOk ? '' : 'bad'}">${sv.msg}</div>` : ''}${srch}${tabs}${tab === 'n' ? '' : pfNeedStrip(needs.length, 'advance', 'Bookr could not confirm')}${list}</div>
+    ${ticked.length && tab === 'w' ? pfAct(ticked.length === 1 ? `${ticked[0].guestName} · ${ticked[0].bookingNo}` : `${ticked.length} bookings ticked${new Set(ticked.map((x) => x.guestName)).size === 1 ? ` · ${ticked[0].guestName}` : ''}`, tickedPaise) : ''}`;
 }
 actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; ui.sv.msgOk = false; paintProof(); if (d.t === 'w' && ui.sv.job !== 'advances' && ui.sv.q.trim().length >= 2 && ui.sv.groups === null) { ui.pfQ = ui.sv.q; LIVE_CHECKS.pfQ(); } };
 actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.delete(d.ref); paintProof(); };
@@ -9564,14 +9586,14 @@ async function pfShrink(file) {
 // to a payment already sent (after it, or from Needs you). Bookr adds them up against what was ticked.
 async function pfMore(id, files, how) {
   let res = null;
-  for (const f of files) { const { blob, type } = await pfShrink(f); res = await serveCall('POST', `/serve/proof/uploads/${encodeURIComponent(id)}/shots?how=${how}`, blob, type); }
+  for (const f of files) { const { blob, type } = await pfShrink(f); res = await serveCall('POST', `/serve/proof/uploads/${encodeURIComponent(id)}/shots?how=${how}&job=${ui.sv?.job === 'advances' ? 'booking' : 'desk'}`, blob, type); }
   return res;
 }
 actions.pfShot = (d) => {
   const sv = ui.sv;
   const input = Object.assign(document.createElement('input'), { type: 'file', accept: d.how === 'camera' ? 'image/*' : 'image/*,application/pdf' });
   if (d.how === 'camera') input.setAttribute('capture', 'environment');
-  else if (sv.job === 'proof') input.multiple = true;
+  else input.multiple = true;
   input.addEventListener('change', async () => {
     const f = input.files?.[0]; if (!f) return;
     const rest = [...input.files].slice(1, 6);
@@ -9588,17 +9610,17 @@ actions.pfShot = (d) => {
     try {
       const desk = sv.job === 'proof';
       const all = [...(sv.d.waiting ?? []), ...(sv.groups ?? []).flatMap((g) => g.items ?? [])];
-      const items = desk ? [...sv.sel] : [`a:${sv.pick}`];
+      const items = [...sv.sel].filter((r) => r.startsWith('a:') !== desk);
       const { blob, type } = await pfShrink(f);
       let res = await serveCall('POST', `/serve/proof/uploads?items=${encodeURIComponent(items.join(','))}&how=${d.how}`, blob, type);
       sv.added = 1;
-      if (desk && rest.length && res?.id) {
+      if (rest.length && res?.id) {
         try { res = { ...res, ...(await pfMore(res.id, rest, d.how)), id: res.id }; sv.added += rest.length; } catch (e) { sv.msg = e.message; }
       }
       sv.sentRes = res ?? null; sv.sentMode = desk && items.some(pfCardRef) ? 'card' : 'upi';
       Object.assign(sv, { noteOpen: false, noteSaved: null }); ui.pfNote = '';
       if (desk) sv.sent = items.map((r) => all.find((it) => pfRef(it) === r)).filter((x, i, a) => x && a.indexOf(x) === i);
-      else sv.sentAdv = (sv.d.advances ?? []).find((x) => x.id === sv.pick);
+      else sv.sentAdvs = items.map((r) => (sv.d.advances ?? []).find((x) => `a:${x.id}` === r)).filter(Boolean);
       Object.assign(sv, { screen: 'sent', how: d.how, pick: null, q: '', groups: null }); sv.sel.clear();
       paintProof(); proofLoad();
     } catch (e) { sv.msg = e.message; paintProof(); }
