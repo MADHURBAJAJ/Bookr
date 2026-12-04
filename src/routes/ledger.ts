@@ -4,6 +4,7 @@ import type { AppEnv } from '../types';
 import { all, one } from '../db';
 import { body, fail, text } from '../http';
 import { addDays, istDay } from '../time';
+import { CashBookError, bookCash, cashToBook, doneCash, skipCash, undoCash } from '../cashToBook';
 import { BookError, bookLines, doneLines, skipLine, toBook, undoLine } from '../bankBook';
 import { GROUPS, LEDGER_START, LedgerError, addLedger, books, editLedger, dayBook, deleteLedger, ledgerEntries, ledgerList, moveLines, mapSection, openingSaved, openingSuggest, saveOpening, sections, type Group } from '../ledger';
 
@@ -145,5 +146,39 @@ ledgerRoutes.post(`${P}/bank/undo`, requireRole('ledger.post'), async (c) => {
   const data = await body(c);
   const rowId = text(data, 'rowId', 'Bank line')!;
   try { await undoLine(c.env.DB, c.get('businessId'), rowId); } catch (e) { if (e instanceof BookError) fail(400, e.message); throw e; }
+  return c.json({ ok: true });
+});
+
+/** Cash to book (4 Dec 2026): cash paid out of the POS drawer from the books start, each with Bookr's suggestion. */
+ledgerRoutes.get(`${P}/cash`, requireRole('ledger.view'), async (c) => {
+  const db = c.env.DB, bid = c.get('businessId');
+  return c.json({ ...(await cashToBook(db, bid)), done: await doneCash(db, bid) });
+});
+
+ledgerRoutes.post(`${P}/cash/book`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const items = Array.isArray(data.items) ? data.items.slice(0, 200) : [];
+  const results: { rowIds: string[]; voucherId?: string; error?: string }[] = [];
+  for (const x of items as { rowIds?: unknown; lines?: unknown; remember?: unknown }[]) {
+    const rowIds = Array.isArray(x?.rowIds) ? x.rowIds.filter((i): i is string => typeof i === 'string') : [];
+    const lines = Array.isArray(x?.lines) ? (x.lines as { ledgerId?: unknown; paise?: unknown }[]).map((l) => ({ ledgerId: String(l?.ledgerId ?? ''), paise: Number(l?.paise) })) : [];
+    try { results.push({ rowIds, voucherId: await bookCash(c.env.DB, c.get('businessId'), c.get('user').id, { rowIds, lines, remember: x?.remember === true }) }); }
+    catch (e) { if (e instanceof CashBookError) results.push({ rowIds, error: e.message }); else throw e; }
+  }
+  return c.json({ results });
+});
+
+ledgerRoutes.post(`${P}/cash/skip`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const rowId = text(data, 'rowId', 'Cash line', { max: 100 })!;
+  const note = text(data, 'note', 'Why', { max: 200 })!;
+  try { await skipCash(c.env.DB, c.get('businessId'), c.get('user').id, rowId, note); } catch (e) { if (e instanceof CashBookError) fail(400, e.message); throw e; }
+  return c.json({ ok: true });
+});
+
+ledgerRoutes.post(`${P}/cash/undo`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const rowId = text(data, 'rowId', 'Cash line', { max: 100 })!;
+  try { await undoCash(c.env.DB, c.get('businessId'), rowId); } catch (e) { if (e instanceof CashBookError) fail(400, e.message); throw e; }
   return c.json({ ok: true });
 });

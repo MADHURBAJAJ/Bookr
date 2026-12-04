@@ -87,7 +87,7 @@ const letters = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '');
 const refs = (s: string) => new Set(s.match(/\d{12}/g) ?? []);
 
 /** Words in the UPI remark that point to a ledger (by the old head's name). A guess: always Check. */
-const WORDS: [RegExp, string][] = [
+export const WORDS: [RegExp, string][] = [
   [/salary|salar|wages/, 'salaries'], [/laundry|loundry/, 'loundry'], [/\bgas\b|gasxo|lpg|cylinder/, 'utilities'],
   [/\bac\b|xoac|paint|lock|plumb|repair|electrician|carpenter|ro\b|granite/, 'repair & maintainance'],
   [/groc|mart|blinkit|zepto|swiggy|bigbasket|oil|atta|maida|rice|ice\b|dmart/, 'grocery'], [/veg|sabzi|fruit/, 'vegetable'],
