@@ -1968,3 +1968,28 @@ tr.rowsel.on td { background: var(--pri-tint); }
 .kds-wrap > .prfail { margin: 10px; }
 /* The method a payment was taken in, struck out while choosing the new one (4 Dec 2026). */
 .chip.was { text-decoration: line-through; opacity: .55; }
+
+/* What a person may do (4 Dec 2026). */
+.ap-page { display: grid; gap: 14px; }
+.ap-head { display: flex; gap: 14px; align-items: flex-start; } .ap-head .stav { width: 44px; height: 44px; font-size: 17px; flex: none; }
+.ap-head h2 { margin: 0 0 4px; font-size: 20px; } .ap-head p { margin: 0; max-width: 760px; } .ap-head .grow, .ap-bar .grow { flex: 1; }
+.ap-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+.ap-bar .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.ap-bar .seg button { font: inherit; font-size: 13px; font-weight: 600; padding: 6px 12px; border: 0; background: transparent; color: var(--ink); cursor: pointer; }
+.ap-bar .seg button.on { background: var(--pri); color: var(--on-pri); }
+.ap-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.ap-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.ap-ch { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 16px; border-bottom: 1px solid var(--line); }
+.ap-ch h3 { margin: 0; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--quiet); }
+.ap-ch span { display: flex; gap: 10px; align-items: center; } .ap-ch small { color: var(--quiet); font-weight: 600; }
+.ap-row { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--line); } .ap-row:first-of-type { border-top: 0; }
+.ap-t { flex: 1; min-width: 0; } .ap-t b { display: block; font-weight: 550; } .ap-t small { color: var(--quiet); }
+.ap-row.off .ap-t b { color: var(--quiet); }
+.ap-cap { display: flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--quiet); } .ap-cap .in { width: 90px; min-height: 32px; padding: 4px 8px; font-size: 13px; }
+.ap-row .sw { flex: none; }
+.ap-save { position: sticky; bottom: 0; z-index: 20; display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; box-shadow: 0 -4px 14px rgba(0, 0, 0, .06); }
+.ap-save span { margin-right: auto; }
+@media (max-width: 760px) { .ap-save { bottom: calc(58px + env(safe-area-inset-bottom, 0px)); } }
+.ap-head .btn { white-space: nowrap; }
+@media (max-width: 900px) { .ap-cards { grid-template-columns: 1fr; } .ap-row { flex-wrap: wrap; } .ap-t { flex-basis: 60%; } }

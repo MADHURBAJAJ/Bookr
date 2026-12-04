@@ -10632,6 +10632,7 @@ function staffPage() {
   const group = (title, xs) => (xs.length ? html`<div class="stgrp">${title}</div><div class="stlist">${head}${xs.map(row)}</div>` : '');
   const shown = people.filter((x) => stMatch(x.name, x.role, x.email));
   const by = (roles) => shown.filter((x) => roles.includes(x.role)).sort((a, z) => (z.active - a.active) || a.name.localeCompare(z.name));
+  if (ui.apFor && ui.staff.some((x) => x.id === ui.apFor)) return html`${errorBox()}${apEditor()}`;
   return html`${errorBox()}
     <div class="sttop"><h2>Staff and PINs</h2><span class="grow"></span><input class="in" type="search" data-model="stQ" data-live value="${ui.stQ ?? ''}" placeholder="Search a name, role or job" aria-label="Search people" style="max-width:260px">
       <button class="btn pri" type="button" data-act="stAdd">+ Add person</button></div>
@@ -10651,7 +10652,6 @@ function staffPage() {
       ${group('Owner and managers', by(['owner', 'manager']))}${group('Cashiers and captains', by(['cashier', 'captain']))}
       ${shown.length ? '' : html`<p class="quiet">Nobody matches.</p>`}
       <p class="small quiet">Give credit: puts a bill on a credit account, or opens a new one, with their own PIN, up to the amount if set (empty = no limit). Others need a manager's PIN. Owners and managers always may. The account's own credit limit applies to everyone. Change payment mode: may change a payment from cash to UPI or card (and back) on its bill or receipt page, also after it has gone to Bookr, until that cash is handed over; after the day closes it is changed in Bookr. Cancel receipts: may cancel a receipt taken by mistake, the same day. Both with their own PIN; others need a manager's PIN at the counter. Approve counts: may approve a stock count, or send rows back. May approve: other steps they may approve with their own PIN; each shows on the Daily check.</p>
-      ${ui.apFor ? apEditor() : ''}
       <div class="stcard"><h4>Discount a cashier may give alone</h4><form class="row" style="align-items:end"><label class="f">Discount a cashier may give alone (%)<input class="in" inputmode="numeric" data-model="discLimit" value="${ui.discLimit ?? (me.business.disc_limit_bp ?? 1000) / 100}" style="width:120px"></label>
         <button class="btn" type="submit" data-act="discLimitSave" data-submit>Save</button></form><p class="small quiet">Above this, a manager's PIN is needed (or the cashier's own, if ticked in May approve).</p></div>
       ${ui.supportInfo ? supportPanel() : ''}</section>
@@ -10740,6 +10740,13 @@ function apSummary(st) {
   if (!k.length) return html`<span class="small quiet">nothing</span>`;
   return html`<span class="small">${plural(k.length, 'step')}${st.approves.nightOnly ? ` · ${ui.apNight - 12} pm–${me.business.shift_start_hour} am only` : ''}</span>`;
 }
+/** A step's name, short, with the rest underneath (4 Dec 2026): "Take less than the bill (beyond the discount limit)". */
+const apName = (label) => {
+  const m = label.match(/^([^(:]*?)\s*\(([^)]*)\)((?:,.*)?)$/) ?? label.match(/^([^:(]*?):\s*()(.*)$/);
+  return m ? { main: m[1], sub: [m[2], m[3].replace(/^,\s*/, '')].filter(Boolean).join(' · ') } : { main: label, sub: '' };
+};
+// What a person may do, redone (owner, 4 Dec 2026): the person on top, a switch per step in cards by group side by side,
+// the limit beside its switch, night hours as a choice, Save fixed at the bottom with what is not saved yet.
 function apEditor() {
   const st = ui.staff.find((x) => x.id === ui.apFor);
   if (!st) return '';
@@ -10747,29 +10754,56 @@ function apEditor() {
   const mgr = st.role === 'manager';
   const list = ui.apList.filter((a) => mgr || !a.managerOnly);
   const groups = [...new Set(list.map((a) => a.group))];
-  return html`<section class="panel" style="margin-top:12px;border-color:var(--pri-line)"><h2>${mgr ? `What ${st.name} (manager) may do` : `${st.name} may approve with their own PIN`}</h2>
-    <p class="small quiet">${mgr ? `A manager has everything ticked unless you untick it. Unticked: ${st.name} needs your PIN (or another manager's) for that step, and an unticked manager screen is hidden. Above a limit, you or another manager approve.`
-      : `Ticked steps no longer need a manager's PIN for ${st.name}: they choose "Me" and type their own PIN. Above a limit, a manager's PIN is still needed.`} Leave a limit empty for no limit.</p>
-    ${groups.map((g) => html`<h3 style="margin-top:10px">${g}</h3><div class="ap-grid">${list.filter((a) => a.group === g).map((a) => html`<div class="ap-row">
-      <label class="tickline"><input type="checkbox" data-act-change="apTick" data-k="${a.key}" ${d.keys[a.key] ? 'checked' : ''}> ${a.label}</label>
-      ${a.cap && d.keys[a.key] ? html`<label class="small ap-cap">up to ₹<input class="in" inputmode="decimal" data-model="apCap_${a.key}" value="${ui[`apCap_${a.key}`] ?? ''}" placeholder="no limit" aria-label="Limit for ${a.label}"></label>` : ''}</div>`)}</div>`)}
-    <label class="tickline" style="margin-top:12px"><input type="checkbox" data-act-change="apNightTick" ${d.nightOnly ? 'checked' : ''}> Only at night (${ui.apNight - 12} pm to ${me.business.shift_start_hour} am)</label>
-    <div class="row" style="margin-top:12px"><button class="btn pri" type="button" data-act="apSave">Save</button><button class="btn" type="button" data-act="apCancel">Cancel</button>
-      <button class="btn ghost" type="button" data-act="apNone">Untick all</button>${mgr ? html`<button class="btn ghost" type="button" data-act="apAll">Tick all</button>` : ''}</div></section>`;
+  const onN = list.filter((a) => d.keys[a.key]).length;
+  const changed = apChanges(list);
+  const night = `${ui.apNight - 12} pm – ${me.business.shift_start_hour} am`;
+  const card = (g) => {
+    const xs = list.filter((a) => a.group === g);
+    const n = xs.filter((a) => d.keys[a.key]).length;
+    return html`<section class="ap-card"><div class="ap-ch"><h3>${g}</h3><span><small>${n} of ${xs.length}</small><button type="button" class="linkbtn" data-act="apGrp" data-g="${g}" data-on="${n < xs.length ? '1' : ''}">${n < xs.length ? 'All on' : 'All off'}</button></span></div>
+      ${xs.map((a) => { const on = !!d.keys[a.key]; const nm = apName(a.label);
+        return html`<div class="ap-row${on ? '' : ' off'}"><div class="ap-t"><b>${nm.main}</b>${nm.sub ? html`<small>${nm.sub}</small>` : ''}</div>
+          ${a.cap && on ? html`<label class="ap-cap">up to ₹<input class="in" inputmode="decimal" data-model="apCap_${a.key}" data-live value="${ui[`apCap_${a.key}`] ?? ''}" placeholder="no limit" aria-label="Limit for ${nm.main}"></label>` : ''}
+          <button type="button" class="sw${on ? ' on' : ''}" data-act="apSw" data-k="${a.key}" role="switch" aria-checked="${on}" aria-label="${nm.main}"></button></div>`; })}</section>`;
+  };
+  return html`<div class="ap-page"><div class="ap-head"><span class="stav">${initials(st.name)}</span><div><h2>${st.name} <span class="stpill">${st.role}</span></h2>
+        <p class="small quiet">${mgr ? `Switched off: ${st.name} needs your PIN (or another manager's) for it, and an off screen is hidden. A limit: above it, you or another manager approve.`
+          : `Switched on: ${st.name} does it with their own PIN, no manager needed. A limit: above it, a manager's PIN is still needed.`}</p></div>
+      <span class="grow"></span><button class="btn" type="button" data-act="apCancel">✕ Close</button></div>
+    <div class="ap-bar"><span class="seg" role="group" aria-label="When"><button type="button" class="${d.nightOnly ? '' : 'on'}" data-act="apWhen" data-v="">Any time</button><button type="button" class="${d.nightOnly ? 'on' : ''}" data-act="apWhen" data-v="1">Only ${night}</button></span>
+      <span class="small quiet">${onN} of ${list.length} on</span><span class="grow"></span>
+      <button class="btn sm" type="button" data-act="apAll">All on</button><button class="btn sm" type="button" data-act="apNone">All off</button></div>
+    <div class="ap-cards">${groups.map(card)}</div>
+    <div class="ap-save"><span class="small quiet">${changed ? `${plural(changed, 'change')} not saved` : 'No changes'}</span><button class="btn" type="button" data-act="apCancel">Cancel</button>
+      <button class="btn pri" type="button" data-act="apSave" ${changed ? '' : 'disabled'}>Save</button></div></div>`;
+}
+/** How many steps, limits or the hours differ from what is saved. */
+function apChanges(list) {
+  const d = ui.apDraft, o = ui.apOrig;
+  if (!o) return 0;
+  let n = d.nightOnly !== o.nightOnly ? 1 : 0;
+  for (const a of list) {
+    if (!!d.keys[a.key] !== !!o.keys[a.key]) n++;
+    else if (d.keys[a.key] && (ui[`apCap_${a.key}`] ?? '').trim() !== (o.caps[a.key] ?? '')) n++;
+  }
+  return n;
 }
 actions.apEdit = (d) => {
   const st = ui.staff.find((x) => x.id === d.id);
   ui.apFor = d.id;
-  // A manager with nothing set has everything (1 Dec 2026): the editor starts all ticked.
+  // A manager with nothing set has everything (1 Dec 2026): the editor starts all on.
   const all = st.role === 'manager' && !st.approves?.limited;
   ui.apDraft = { keys: Object.fromEntries((all ? ui.apList.map((a) => a.key) : Object.keys(st.approves?.keys ?? {})).map((k) => [k, true])), nightOnly: !!st.approves?.nightOnly };
-  for (const a of ui.apList) { const c = st.approves?.keys?.[a.key]?.capPaise; ui[`apCap_${a.key}`] = c ? String(c / 100) : ''; }
-  rerender();
+  const caps = {};
+  for (const a of ui.apList) { const c = st.approves?.keys?.[a.key]?.capPaise; ui[`apCap_${a.key}`] = c ? String(c / 100) : ''; caps[a.key] = ui[`apCap_${a.key}`]; }
+  ui.apOrig = { keys: { ...ui.apDraft.keys }, nightOnly: ui.apDraft.nightOnly, caps };
+  scrollTo(0, 0); rerender();
 };
-actions.apTick = (d, el) => { if (el.checked) ui.apDraft.keys[d.k] = true; else delete ui.apDraft.keys[d.k]; rerender(); };
-actions.apNightTick = (_d, el) => { ui.apDraft.nightOnly = el.checked; rerender(); };
+actions.apSw = (d) => { if (ui.apDraft.keys[d.k]) delete ui.apDraft.keys[d.k]; else ui.apDraft.keys[d.k] = true; rerender(); };
+actions.apGrp = (d) => { for (const a of ui.apList.filter((x) => x.group === d.g)) { if (d.on) ui.apDraft.keys[a.key] = true; else delete ui.apDraft.keys[a.key]; } rerender(); };
+actions.apWhen = (d) => { ui.apDraft.nightOnly = !!d.v; rerender(); };
 actions.apNone = () => { ui.apDraft.keys = {}; rerender(); };
-actions.apAll = () => { ui.apDraft.keys = Object.fromEntries(ui.apList.map((a) => [a.key, true])); rerender(); };
+actions.apAll = () => { const st = ui.staff.find((x) => x.id === ui.apFor); ui.apDraft.keys = Object.fromEntries(ui.apList.filter((a) => st?.role === 'manager' || !a.managerOnly).map((a) => [a.key, true])); rerender(); };
 actions.apCancel = () => { ui.apFor = null; rerender(); };
 actions.apSave = async () => {
   const keys = Object.fromEntries(Object.keys(ui.apDraft.keys).map((k) => [k, { cap: (ui[`apCap_${k}`] ?? '').trim() || null }]));
