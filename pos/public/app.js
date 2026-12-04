@@ -2296,8 +2296,9 @@ function todayView() {
   const tileHit = (t) => !rq || t.bills.some((b) => [b.head, ...b.members].some((x) => hit(x.guestName, x.room)));
   const arrivals = fd.arrivals.filter((x) => hit(x.guestName, x.roomLabels, x.rooms, x.roomType));
   const inTiles = partyTiles(fd.inHouse).filter(tileHit);
-  // Overdue first (4 Dec 2026): the earliest check-out date at the top.
-  const outTiles = partyTiles([...fd.leaving].sort((a, b) => String(a.plan ?? '').localeCompare(String(b.plan ?? '')))).filter(tileHit);
+  // Overdue first (4 Dec 2026): partyTiles orders by room, so sort its tiles by the earliest check-out date (room order kept within a date).
+  const tPlan = (t) => t.bills.map((b) => String(b.head.plan ?? '')).sort()[0] ?? '';
+  const outTiles = partyTiles(fd.leaving).sort((a, b) => tPlan(a).localeCompare(tPlan(b))).filter(tileHit);
   const twiceBk = new Set(dup.twice.flatMap((x) => [x.a.id, x.b.id]));
   const twiceStay = new Set(dup.twice.flatMap((x) => [x.a.stayId, x.b.stayId]).filter(Boolean));
   const dupTag = (twice) => (twice ? html`<span class="status bad">Booked twice</span> ` : '');
