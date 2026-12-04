@@ -14,6 +14,7 @@ import { IST_OFFSET_MS, shiftDayOf } from '../time';
 import { addGroup, editGroup, groupsView, InboxError } from '../waInbox';
 import { askLink, LinkError, linkView } from '../waLink';
 import { recheckAdvance } from '../proof';
+import { changePayMethod, changesOf, PayChangeError } from '../payChange';
 import { loadShiftBills, type PosMode, type ProofBill } from '../posProof';
 import { appProofAnswer } from '../appProof';
 import { postBill, postReceipt } from '../ledger';
@@ -337,6 +338,27 @@ async function filePurchase(db: DB, bid: string, id: string, body: Obj | null, t
   }
 }
 
+/** Files one payment_method_changed message. A refused one is kept too, with why. */
+async function filePayChange(db: DB, bid: string, id: string, body: Obj | null, t: number): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    if (!body) throw new Bad('body is missing.');
+    const reason = str(body, 'reason')!.trim();
+    if (!reason) throw new Bad('reason is missing.');
+    const card = (k: string) => str(body, k, true)?.slice(0, 20) ?? null;
+    await changePayMethod(db, bid, {
+      paymentId: str(body, 'paymentId')!, fromMode: str(body, 'fromMode')!, toMode: str(body, 'toMode')!, amountPaise: int(body, 'amountPaise')!,
+      bookrAccountId: await bookrAccount(db, bid, str(body, 'bookrAccountId', true)), payAccountName: str(body, 'payAccountName', true)?.slice(0, 80) ?? null,
+      cardApproval: card('cardApproval'), cardLast4: card('cardLast4'), reason: reason.slice(0, 300), changedBy: str(body, 'changedBy')!.slice(0, 80), at: int(body, 'at')!,
+    }, { source: 'pos', id, userId: null, body: JSON.stringify(body) });
+    return { ok: true };
+  } catch (e) {
+    if (!(e instanceof Bad) && !(e instanceof PayChangeError)) throw e;
+    await stmt(db, `INSERT INTO pos_payment_changes (id, business_id, payment_id, source, outcome, body, note, received_at) VALUES (?, ?, ?, 'pos', 'rejected', ?, ?, ?)`,
+      id, bid, typeof body?.paymentId === 'string' ? body.paymentId : null, JSON.stringify(body ?? {}), e.message, t).run();
+    return { ok: false, error: e.message };
+  }
+}
+
 /** Full accounts (3 Dec 2026): what a filed message changes in the books. Never stops the POS message being filed. */
 async function toBooks(db: DB, bid: string, kind: string, body: Obj) {
   try {
@@ -371,7 +393,7 @@ posRoutes.post('/pos/messages', async (c) => {
     const m = raw && typeof raw === 'object' ? (raw as Obj) : {};
     const id = typeof m.id === 'string' && isUuid(m.id) ? m.id : null;
     if (!id) { results.push({ id: String(m.id ?? ''), result: 'rejected', error: 'Message id must be a UUID.' }); continue; }
-    const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_event_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_advance_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_cash_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_purchase_messages WHERE id = ?', id, id, id, id, id);
+    const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_event_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_advance_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_cash_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_purchase_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_payment_changes WHERE id = ?', id, id, id, id, id, id);
     if (have) { results.push({ id, result: have.business_id === bid ? 'duplicate' : 'rejected', ...(have.business_id === bid ? {} : { error: 'Message id already used.' }) }); continue; }
     const kind = typeof m.kind === 'string' ? m.kind : '';
     const body = m.body && typeof m.body === 'object' ? (m.body as Obj) : null;
@@ -392,6 +414,12 @@ posRoutes.post('/pos/messages', async (c) => {
     if (kind === 'purchase_bill') {
       const r = await filePurchase(db, bid, id, body, t);
       if (r.ok) { try { await postPurchase(db, bid, r.billId); } catch (e) { console.error('purchase to books', e); } }
+      results.push(r.ok ? { id, result: 'stored' } : { id, result: 'rejected', error: r.error });
+      continue;
+    }
+    // A payment's method changed in the POS while its day was open (4 Dec 2026): kept in pos_payment_changes.
+    if (kind === 'payment_method_changed') {
+      const r = await filePayChange(db, bid, id, body, t);
       results.push(r.ok ? { id, result: 'stored' } : { id, result: 'rejected', error: r.error });
       continue;
     }
@@ -471,7 +499,10 @@ posRoutes.get('/businesses/:businessId/pos', requireRole('sales.view'), async (c
       evidence[l.payment_id] = !l.account_id ? 'No Bookr account set for this QR in the POS' : n === 1 ? 'One bank credit of this amount' : n ? `${n} bank credits of this amount` : 'No bank credit yet';
     }
   }
+  // A payment's method changes, newest first (4 Dec 2026).
+  const changes = await changesOf(db, bid, [...new Set(lines.map((l) => l.payment_id))]);
   const lineOut = (l: (typeof lines)[number]) => ({
+    paymentId: l.payment_id, changes: changes.get(l.payment_id) ?? [],
     kind: l.kind, mode: l.mode, amountPaise: l.amount_paise, paymentTotalPaise: l.payment_total_paise, account: l.account_name ?? l.pay_account,
     cardApproval: l.card_approval, cardLast4: l.card_last4, debtor: l.debtor_name, compGuest: l.comp_guest, compReason: l.comp_reason, paidAt: l.paid_at,
     evidence: evidence[l.payment_id] ?? null,

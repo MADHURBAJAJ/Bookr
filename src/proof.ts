@@ -748,3 +748,38 @@ export async function rematch(db: DB, uploadId: string) {
   await stmt(db, `UPDATE proof_uploads SET status = ?, amount_paise = ?, diff_paise = ?, read_note = ?, ticked_paise = ? WHERE id = ? AND status IN ('reading', 'needs', 'pending')`,
     out.status, sum, out.diff, out.note, adv.n ? adv.sum : u.ticked_paise, uploadId).run();
 }
+
+// ----- a payment's method changed (4 Dec 2026)
+
+/**
+ * A bill's or receipt's payment changed away from UPI or card: its screenshot no longer proves it. The link comes off
+ * (or, for a bill still paid partly that way, shrinks to what is left), and the screenshot is checked again against what
+ * it still covers. With nothing left it is removed, and the note says why. A payment changed to UPI or card needs nothing
+ * here: openItems lists it as soon as its line says so.
+ */
+export async function unlinkChanged(db: DB, bid: string, kind: 'bill' | 'receipt', key: string, mode: ProofMode, why: string) {
+  const ups = await all<{ id: string; status: string; amount_paise: number | null; diff_paise: number | null }>(db,
+    `SELECT u.id, u.status, u.amount_paise, u.diff_paise FROM proof_links k JOIN proof_uploads u ON u.id = k.upload_id
+     WHERE k.business_id = ? AND k.target_kind = ? AND k.target_key = ? AND k.mode = ? AND u.status != 'removed'`, bid, kind, key, mode);
+  if (!ups.length) return;
+  const left = kind === 'bill'
+    ? (await one<{ p: number | null }>(db, 'SELECT sum(amount_paise) AS p FROM pos_payment_lines WHERE business_id = ? AND bill_id = ? AND mode = ?', bid, key, mode))?.p ?? 0
+    : (await one<{ p: number | null }>(db, 'SELECT sum(amount_paise) AS p FROM pos_payment_lines WHERE business_id = ? AND payment_id = ? AND bill_id IS NULL AND mode = ?', bid, key, mode))?.p ?? 0;
+  for (const u of ups) {
+    await stmt(db, left > 0
+      ? 'UPDATE proof_links SET amount_paise = ? WHERE upload_id = ? AND target_kind = ? AND target_key = ? AND mode = ?'
+      : 'DELETE FROM proof_links WHERE upload_id = ? AND target_kind = ? AND target_key = ? AND mode = ?', ...(left > 0 ? [left] : []), u.id, kind, key, mode).run();
+    const t = (await one<{ p: number | null; n: number }>(db, 'SELECT sum(amount_paise) AS p, count(*) AS n FROM proof_links WHERE upload_id = ?', u.id))!;
+    if (!t.n) {
+      await stmt(db, `UPDATE proof_uploads SET status = 'removed', ticked_paise = 0, close_note = ?, reason_at = ? WHERE id = ?`, why, now(), u.id).run();
+      continue;
+    }
+    const ticked = t.p ?? 0;
+    // A screenshot read without a problem is decided again on the new total; one still reading or with a read problem waits as it is.
+    const readOk = u.amount_paise != null && !(u.status === 'needs' && u.diff_paise == null) && ['matched', 'roundoff', 'needs', 'explained'].includes(u.status);
+    if (!readOk) { await stmt(db, 'UPDATE proof_uploads SET ticked_paise = ? WHERE id = ?', ticked, u.id).run(); continue; }
+    const out = decide({ amountPaise: u.amount_paise, failed: false, kind: mode === 'card' ? 'card' : 'upi', notes: [] }, ticked, false, mode);
+    await stmt(db, 'UPDATE proof_uploads SET ticked_paise = ?, status = ?, diff_paise = ?, read_note = ? WHERE id = ?',
+      ticked, out.status, out.diff, out.status === 'matched' ? null : why, u.id).run();
+  }
+}
