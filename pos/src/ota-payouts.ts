@@ -9,7 +9,6 @@ import PostalMime, { type Email } from 'postal-mime';
 import { all, newId, now, stmt, type DB } from '../../src/db';
 import { mailRows, paiseOf } from './booking-readers';
 import type { Env } from './types';
-import { openingAfterPayout } from './room-opening';
 
 export const PAYOUT_SUBJECT = /Payment\s*\(Wire\)\s*Confirmation/i;
 export const isPayoutMail = (mail: Pick<Email, 'subject'>) => PAYOUT_SUBJECT.test(mail.subject ?? '');
@@ -93,7 +92,8 @@ export async function voucherOf(env: Env, bid: string, otaBookingId: string): Pr
   return null;
 }
 
-/** Reads a kept payout mail and queues its ota_payout messages (once per payout and brand). Returns the mail's note. */
+/** Reads a kept payout mail and queues its ota_payout messages (once per payout and brand). Returns the mail's note, and the
+ *  payout day when something new was queued (the caller then rebuilds the opening, after writing the note). */
 export async function queuePayout(env: Env, bid: string, mailId: string, mail: Email) {
   const p = readPayout(mail);
   if (!p) return { status: 'failed' as const, note: 'A payout mail the POS could not read.' };
@@ -116,9 +116,8 @@ export async function queuePayout(env: Env, bid: string, mailId: string, mail: E
       newId(), bid, JSON.stringify(body), now()).run();
     queued += r.meta.changes ?? 0;
   }
-  if (queued) await openingAfterPayout(env.DB, bid, p.payoutDay);
   const total = p.rows.reduce((s, r) => s + r.netPaise, 0);
-  return { status: 'read' as const, note: `Payout ${p.utr} of ${p.payoutDay}: ${p.rows.length} lines${brands.length > 1 ? ` (${brands.join(', ')})` : ''}`
+  return { status: 'read' as const, payoutDay: queued ? p.payoutDay : null, note: `Payout ${p.utr} of ${p.payoutDay}: ${p.rows.length} lines${brands.length > 1 ? ` (${brands.join(', ')})` : ''}`
     + `${missing ? `, ${missing} with no voucher here` : ''}${total !== p.amountPaise ? `; lines add to ${total / 100}, the bank ${p.amountPaise / 100}` : ''}; ${queued} to Bookr.` };
 }
 
