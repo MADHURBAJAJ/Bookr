@@ -619,7 +619,7 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
   });
   // Rent maybe counted twice (26 Nov 2026): an extra night added by hand on a stay (or its group) that Djubo also sent as an
   // extension booking. Shown until the hand-added rent is taken off.
-  const rentTwice = await all<{ stayId: string; room: string; guestName: string; handPaise: number; refs: string }>(db, `
+  const rentTwiceP = all<{ stayId: string; room: string; guestName: string; handPaise: number; refs: string }>(db, `
     SELECT s.id AS stayId, s.room, s.guest_name AS guestName,
       (SELECT sum(e.amount_paise) FROM debtor_entries e JOIN debtor_accounts a ON a.id = e.account_id JOIN stays m ON m.id = a.stay_id
         WHERE (m.id = s.id OR m.group_stay_id = s.id) AND e.kind = 'room_rent' AND e.booking_id IS NULL) AS handPaise,
@@ -631,7 +631,12 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
       AND EXISTS (SELECT 1 FROM bookings k JOIN stays m ON m.id = k.stay_id WHERE (m.id = s.id OR m.group_stay_id = s.id)
         AND k.status = 'checked_in' AND k.source = 'djubo' AND k.check_in > s.check_in)`, b.id);
   // Money reception marked in Djubo (26 Nov 2026): already taken, so not to collect; it waits only for how it was paid.
-  const dj = await djuboPays(db, b.id, b.shift_start_hour);
+  // Everything else asked at once (speed, 4 Dec 2026): these were asked one after another, ~0.7 s on the server.
+  const [rentTwice, dj, held, missing, notCharged, dupes, upgrades, clashes, noShows, autoExt, formC] = await Promise.all([rentTwiceP,
+    djuboPays(db, b.id, b.shift_start_hour), heldChanges(db, b.id), missingBeds(db, b.id, today), nightsNotCharged(db, b.id), doubleBookings(db, b, today),
+    recentUpgrades(db, b.id, t), upgradeClashes(db, b.id, today), noShowItems(db, b.id, t),
+    all<{ id: string }>(db, `SELECT DISTINCT row_id AS id FROM audit_log WHERE business_id = ? AND action = 'stay.continue'
+      AND json_extract(after, '$.auto') = 1 AND created_at >= ?`, b.id, t - 86_400_000), formCPending(db, b.id, t)]);
   const djOpen = dj.pays.filter((x) => !x.settlementId);
   const sumBy = (key: 'bookingId' | 'stayId', id: string) => djOpen.filter((x) => x[key] === id).reduce((n, x) => n + x.amountPaise, 0);
   // From Djubo's daily report with no total yet (24 Nov 2026): what the report says is still to collect.
@@ -650,24 +655,23 @@ frontDeskRoutes.get(`${B}/frontdesk/today`, requireAction('stays.edit'), async (
     leaving: stays.filter((s) => s.plan && s.plan <= today).map((s) => ({ ...s, djuboPaise: stayDjubo(s.id) })),
     djubo: { open: djOpen, today: dj.pays.filter((x) => x.day === today), lowered: dj.lowered },
     // Booking changes from Djubo or MakeMyTrip waiting for a person (26 Nov 2026).
-    held: await heldChanges(db, b.id),
+    held,
     // A booking's rooms or beds not all in the POS (26 Nov 2026).
-    missingBeds: await missingBeds(db, b.id, today),
+    missingBeds: missing,
     // Nights a guest stays that no rent covers (26 Nov 2026: extensions are made in Djubo).
-    nightsNotCharged: await nightsNotCharged(db, b.id),
+    nightsNotCharged: notCharged,
     // A room booked twice in Djubo (1 Dec 2026).
-    dupes: await doubleBookings(db, b, today),
+    dupes,
     // Room changes on arrival (2 Dec 2026): the last two days', and any OTA room checked in although the guest moved.
-    upgrades: await recentUpgrades(db, b.id, t),
-    upgradeClashes: await upgradeClashes(db, b.id, today),
+    upgrades,
+    upgradeClashes: clashes,
     // Djubo's No Shows that need a person (2 Dec 2026): confirm "Did not arrive", or a guest in house here.
-    noShows: await noShowItems(db, b.id, t),
+    noShows,
     // Stays extended by themselves from Djubo in the last day (1 Dec 2026): shown on the guest's tile.
-    autoExtended: (await all<{ id: string }>(db, `SELECT DISTINCT row_id AS id FROM audit_log WHERE business_id = ? AND action = 'stay.continue'
-      AND json_extract(after, '$.auto') = 1 AND created_at >= ?`, b.id, t - 86_400_000)).map((x) => x.id),
+    autoExtended: autoExt.map((x) => x.id),
     stats: { arriving: arrivals.length + live.length, inHouse: stays.length, leaving: stays.filter((s) => s.plan && s.plan <= today).length, freeTonight: Math.max(0, rooms - busy), toCollectPaise: toCollect,
       freeNow: split(busyNow), freeAfter: split(busyAfter), freeing },
-    alerts: { notInDjubo: alerts, formC: await formCPending(db, b.id, t), deskToTake: desk.filter((d) => d.status !== 'checked_in').length, unplaced: unplaced?.n ?? 0,
+    alerts: { notInDjubo: alerts, formC, deskToTake: desk.filter((d) => d.status !== 'checked_in').length, unplaced: unplaced?.n ?? 0,
       djuboToMode: djOpen.length, djuboLowered: dj.lowered.length, rentTwice: rentTwice.filter((x) => x.handPaise > 0) },
   });
 });

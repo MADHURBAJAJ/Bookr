@@ -7384,23 +7384,29 @@ async function settingsScreen(tab = '') {
   }
   if (!tabs.some((t) => t[0] === tab)) tab = tabs[0][0];
   for (const k of KEEP) delete cache[k];
-  await load('menu', 'reasons', 'entities', 'payAccounts');
-  if (tab === 'staff') { await load('credit').catch(() => null); const st0 = await api('GET', B() + '/staff'); ui.staff = st0.staff; ui.apList = st0.approvals ?? []; ui.apNight = st0.nightFromHour ?? 22; ui.servers = (await api('GET', B() + '/servers')).servers; if (!me.support) ui.supportInfo = await api('GET', B() + '/support'); }
-  if (tab === 'device') ui.devices = (await api('GET', B() + '/devices')).devices;
-  if (tab === 'whatsapp') { ui.wa = await api('GET', B() + '/whatsapp'); ui.waAdding = null; }
-  // Rooms and bookings (25 Nov 2026): mail approval, reception's Djubo users and room rates, moved here from Rooms.
-  if (tab === 'bookings') {
-    const today = me.business.shiftDay;
-    [ui.bk, { types: ui.free, rates: ui.rates }] = await Promise.all([api('GET', B() + '/bookings'), api('GET', `${B()}/frontdesk/free?from=${today}&to=${addDays(today, 1)}`)]);
-  }
-  if (tab === 'menu' && can('menu.upload')) ui.uploads = (await api('GET', B() + '/menu/uploads')).uploads;
-  if (tab === 'tables') {
-    const t = await api('GET', B() + '/tables');
-    ui.tableList = t.tables;
-    // Editable copy: each section with its tables as text, or its dorms.
-    ui.secs = t.sections.map((x) => ({ name: x.name, kind: x.kind, text: x.kind === 'dorms' || x.kind === 'rooms' ? '' : x.tables.join(', '),
-      rooms: x.kind === 'rooms' ? [...x.tables] : [], dorms: (x.dorms ?? []).map((d) => ({ ...d })), beds: x.dorms?.[0]?.beds ?? 4, letters: !!x.dorms?.[0]?.letters }));
-  }
+  // The page's own data asked together with the shared lists (speed, 4 Dec 2026): they were asked one after another.
+  const tabData = async () => {
+    if (tab === 'staff') {
+      const [, st0, sv, sup] = await Promise.all([load('credit').catch(() => null), api('GET', B() + '/staff'), api('GET', B() + '/servers'), me.support ? null : api('GET', B() + '/support')]);
+      ui.staff = st0.staff; ui.apList = st0.approvals ?? []; ui.apNight = st0.nightFromHour ?? 22; ui.servers = sv.servers; if (!me.support) ui.supportInfo = sup;
+    }
+    if (tab === 'device') ui.devices = (await api('GET', B() + '/devices')).devices;
+    if (tab === 'whatsapp') { ui.wa = await api('GET', B() + '/whatsapp'); ui.waAdding = null; }
+    // Rooms and bookings (25 Nov 2026): mail approval, reception's Djubo users and room rates, moved here from Rooms.
+    if (tab === 'bookings') {
+      const today = me.business.shiftDay;
+      [ui.bk, { types: ui.free, rates: ui.rates }] = await Promise.all([api('GET', B() + '/bookings'), api('GET', `${B()}/frontdesk/free?from=${today}&to=${addDays(today, 1)}`)]);
+    }
+    if (tab === 'menu' && can('menu.upload')) ui.uploads = (await api('GET', B() + '/menu/uploads')).uploads;
+    if (tab === 'tables') {
+      const t = await api('GET', B() + '/tables');
+      ui.tableList = t.tables;
+      // Editable copy: each section with its tables as text, or its dorms.
+      ui.secs = t.sections.map((x) => ({ name: x.name, kind: x.kind, text: x.kind === 'dorms' || x.kind === 'rooms' ? '' : x.tables.join(', '),
+        rooms: x.kind === 'rooms' ? [...x.tables] : [], dorms: (x.dorms ?? []).map((d) => ({ ...d })), beds: x.dorms?.[0]?.beds ?? 4, letters: !!x.dorms?.[0]?.letters }));
+    }
+  };
+  await Promise.all([load('menu', 'reasons', 'entities', 'payAccounts'), tabData()]);
   const head = html`${pageHead('Settings', 'Changes here reach every counter device at once.')}${railNav('Settings', [...SETTINGS_GROUPS.map(([g, it]) => [g, it.map(([k]) => tabs.find((t) => t[0] === k)).filter(Boolean).map(([k, t]) => [`#/settings/${k}`, t, k])]),
     ['', tabs.filter((t) => !SETTINGS_GROUPS.some(([, it]) => it.some(([k]) => k === t[0]))).map(([k, t]) => [`#/settings/${k}`, t, k])]], tab)}`;
   const kinds = { discount: 'Discount', comp: 'Complimentary', void: 'Void', kot_cancel: 'Cancelled KOT line' };
@@ -9570,17 +9576,27 @@ actions.pfBill = async (d, el, ev) => {
 };
 actions.pfSeeShot = (d) => pfView(`/api/serve/proof/uploads/${encodeURIComponent(d.id)}/file${d.n ? `?n=${encodeURIComponent(d.n)}` : ''}`, 'Payment screenshot');
 async function pfView(path, alt) {
-  const r = await fetch(path, { credentials: 'same-origin' });
-  if (!r.ok) throw new ApiError(r.status === 401 ? 'Please sign in with your PIN.' : 'It could not be opened.', r.status);
-  const blob = await r.blob();
-  const url = URL.createObjectURL(blob);
+  // The viewer opens at once with "Opening…", and the photo fills in when it arrives (speed, 4 Dec 2026): a big
+  // screenshot took up to 7 s to download, and the screen looked stuck meanwhile.
   const box = document.createElement('div');
   box.className = 'pf-view';
-  box.innerHTML = asHtml(html`<div class="pf-view-in">${blob.type === 'application/pdf' ? html`<iframe src="${url}" title="Payment proof"></iframe>` : html`<img src="${url}" alt="${alt}">`}</div>
-    <button type="button" class="pf-view-x">Close</button>`);
-  const close = () => { box.remove(); URL.revokeObjectURL(url); };
+  box.innerHTML = asHtml(html`<div class="pf-view-in"><p class="pf-view-wait">Opening…</p></div><button type="button" class="pf-view-x">Close</button>`);
+  let url = null;
+  let closed = false;
+  const close = () => { closed = true; box.remove(); if (url) URL.revokeObjectURL(url); };
   box.addEventListener('click', (ev) => { if (ev.target === box || ev.target.closest('.pf-view-x')) close(); });
   document.body.appendChild(box);
+  const inner = box.querySelector('.pf-view-in');
+  try {
+    const r = await fetch(path, { credentials: 'same-origin' });
+    if (!r.ok) throw new ApiError(r.status === 401 ? 'Please sign in with your PIN.' : 'It could not be opened.', r.status);
+    const blob = await r.blob();
+    if (closed) return;
+    url = URL.createObjectURL(blob);
+    inner.innerHTML = asHtml(blob.type === 'application/pdf' ? html`<iframe src="${url}" title="Payment proof"></iframe>` : html`<img src="${url}" alt="${alt}" decoding="async">`);
+  } catch (e) {
+    if (!closed) inner.innerHTML = asHtml(html`<p class="pf-view-wait">${e.message || 'It could not be opened.'}</p>`);
+  }
 };
 actions.pfTickAll = (d) => {
   const refs = d.refs.split(',').filter(Boolean);

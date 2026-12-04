@@ -1993,3 +1993,5 @@ tr.rowsel.on td { background: var(--pri-tint); }
 @media (max-width: 760px) { .ap-save { bottom: calc(58px + env(safe-area-inset-bottom, 0px)); } }
 .ap-head .btn { white-space: nowrap; }
 @media (max-width: 900px) { .ap-cards { grid-template-columns: 1fr; } .ap-row { flex-wrap: wrap; } .ap-t { flex-basis: 60%; } }
+
+.pf-view-wait { color: #fff; font-weight: 600; padding: 24px; text-align: center; }
