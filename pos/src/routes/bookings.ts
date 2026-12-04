@@ -11,6 +11,7 @@ import type { ReadBooking } from '../booking-readers';
 import { CLOSED_TO, type Business } from '../util';
 import { continuesOf, leadIntoStay, linkStay, nameKey, recomputeDesk, syncStay } from '../rooms';
 import { oldDeskPending } from '../djubo-desk';
+import { OPENING_AS_OF, openingLines, openingTotals, queueOpening } from '../room-opening';
 import { phoneKey } from './settings';
 import type { AppEnv } from '../types';
 
@@ -439,4 +440,16 @@ bookingRoutes.get(`${B}/mails/history-check`, requireAction('stays.edit'), async
     if (diffs.length) out.push({ extRef: k.ext_ref, guestName: k.guest_name, status: k.status, diffs });
   }
   return c.json({ checked: ks.length, differ: out });
+});
+
+// Bookr's opening at 30 Nov (owner, 5 Dec 2026): see it (lines and totals per kind) and send it as room_opening. Sending
+// again replaces one still waiting; once one has gone, a corrected one goes whole (the last one wins). Owner only.
+bookingRoutes.get(`${B}/bookr/room-opening`, requireAction('staff.manage'), async (c) => {
+  const lines = await openingLines(c.env.DB, c.get('businessId'));
+  return c.json({ asOf: OPENING_AS_OF, totals: openingTotals(lines), lines });
+});
+bookingRoutes.post(`${B}/bookr/room-opening`, requireAction('staff.manage'), async (c) => {
+  const r = await queueOpening(c.env.DB, c.get('businessId'));
+  await audit(c.env.DB, c.get('businessId'), c.get('staff').id, 'bookr.room_opening', 'outbox', OPENING_AS_OF, null, { lines: r.lines.length, replaced: r.replaced }).run();
+  return c.json({ asOf: OPENING_AS_OF, totals: r.totals, lines: r.lines.length, replaced: r.replaced });
 });

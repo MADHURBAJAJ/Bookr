@@ -11,6 +11,14 @@ import { phoneKeySoft } from './booking-readers';
 import { followBookingDates, linkWalkIn, recomputeDesk, syncStay, syncStayRent } from './rooms';
 import { linkReservation } from './routes/frontdesk';
 import { CLOSED_TO, clock, tableLayout, type Business } from './util';
+import { isPayoutMail, queuePayout } from './ota-payouts';
+
+/** A MakeMyTrip payout mail (5 Dec 2026): its ota_payout messages to Bookr. */
+async function readPayoutMail(env: Env, businessId: string, mailId: string, mail: Email) {
+  let r: { status: string; note: string };
+  try { r = await queuePayout(env, businessId, mailId, mail); } catch (e) { r = { status: 'failed', note: `Could not read this payout: ${(e as Error).message}`.slice(0, 300) }; }
+  await stmt(env.DB, 'UPDATE inbound_mails SET status = ?, note = ? WHERE id = ?', r.status, r.note, mailId).run();
+}
 
 const GMAIL_CONFIRM = 'forwarding-noreply@google.com';
 export type MailSource = 'mmt' | 'djubo' | 'gmail' | 'other';
@@ -29,8 +37,8 @@ export function sourceOf(env: Env, from: string): MailSource | null {
   let map: Record<string, string> = {};
   try { map = JSON.parse(env.BOOKING_MAIL_FROM ?? '{}'); } catch { /* not set */ }
   for (const [src, list] of Object.entries(map)) {
-    if (src !== 'mmt' && src !== 'djubo') continue;
-    if (list.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean).some((x) => (x.startsWith('@') ? f.endsWith(x) : f === x))) return src;
+    if (src !== 'mmt' && src !== 'djubo' && src !== 'payout') continue;
+    if (list.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean).some((x) => (x.startsWith('@') ? f.endsWith(x) : f === x))) return src === 'payout' ? 'other' : src;
   }
   return null;
 }
@@ -59,7 +67,7 @@ export async function receiveMail(message: ForwardableEmailMessage, env: Env) {
 // MAIL_IMPORT_KEY secret, which is set only while this runs. The forwarded mail is read with its sender's reader and
 // counts as having come when the original did, so it never overrides a newer mail the POS already has.
 
-export interface Imported { source: 'mmt' | 'djubo'; mail: Email; messageId: string; receivedAt: number }
+export interface Imported { source: 'mmt' | 'djubo' | 'other'; mail: Email; messageId: string; receivedAt: number }
 const IMPORT_LINE = /Bookr\s+import\s+([A-Za-z0-9_-]{20,})\s+([0-9a-f]{8,20})\s+(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z|-)\s+([^\s<>"]+@[^\s<>"]+)/;
 /** Gmail's forward header: "---------- Forwarded message ---------" then "Date: Wed, Nov 4, 2026 at 5:54 AM" (the
  *  mailbox's time zone, UTC for this one). */
@@ -86,7 +94,7 @@ export async function importOf(env: Env, from: string, mail: Email): Promise<Imp
   if (!m) return 'refused (no import line)';
   if (!same(m[1], key)) return 'refused (wrong key)';
   const src = sourceOf(env, m[4].toLowerCase());
-  if (src !== 'mmt' && src !== 'djubo') return 'refused (not a booking sender)';
+  if (src !== 'mmt' && src !== 'djubo' && src !== 'other') return 'refused (not a booking sender)';
   const at = m[3] === '-' ? forwardedAt(flat) : Date.parse(m[3]);
   if (at === null || Number.isNaN(at)) return 'refused (no date for the original mail)';
   return { source: src, mail: await innerOf(mail), messageId: `import:${m[2]}`, receivedAt: at };
@@ -125,7 +133,8 @@ export async function storeMail(env: Env, businessId: string, raw: Uint8Array, s
   await stmt(db, `INSERT INTO inbound_mails (id, business_id, message_id, from_addr, subject, source, received_at, r2_key, status, note, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', 'Not read yet.', ?) ON CONFLICT (business_id, message_id) DO NOTHING`,
     id, businessId, messageId, addressOf(mail.from), (mail.subject ?? '').slice(0, 300), source, receivedAt, key, t).run();
-  await readMail(db, businessId, id, source, mail, imp ? receivedAt : null);
+  if (source === 'other' && isPayoutMail(mail)) await readPayoutMail(env, businessId, id, mail);
+  else await readMail(db, businessId, id, source, mail, imp ? receivedAt : null);
   return id;
 }
 
@@ -169,7 +178,9 @@ export async function readAgain(env: Env, businessId: string, mailId: string) {
   if (!obj) return null;
   const mail = await PostalMime.parse(new Uint8Array(await obj.arrayBuffer()));
   const imported = m.message_id.startsWith('import:');
-  await readMail(env.DB, businessId, mailId, m.source, imported ? await innerOf(mail) : mail, imported ? m.received_at : null);
+  const inner = imported ? await innerOf(mail) : mail;
+  if (m.source === 'other' && isPayoutMail(inner)) await readPayoutMail(env, businessId, mailId, inner);
+  else await readMail(env.DB, businessId, mailId, m.source, inner, imported ? m.received_at : null);
   return true;
 }
 
