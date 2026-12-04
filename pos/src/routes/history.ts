@@ -179,6 +179,10 @@ async function receiptHistory(db: DB, bid: string, id: string) {
   const reprints = await all<{ reason: string | null; at: number; who: string | null }>(db,
     `SELECT reason, at, ${staffName('by_staff')} AS who FROM pos_events WHERE business_id = ? AND kind = 'reprint' AND ref = ? ORDER BY at`, bid, s.receipt_no ?? '-');
   for (const r of reprints) steps.push({ at: r.at, what: 'Printed again', detail: r.reason, by: r.who });
+  // Payment mode changed (4 Dec 2026): from the Daily check's events, by the receipt's number.
+  const changes = await all<{ reason: string | null; detail: string | null; at: number; who: string | null }>(db,
+    `SELECT reason, detail, at, ${staffName('by_staff')} AS who FROM pos_events WHERE business_id = ? AND kind = 'pay_change' AND ref = ? ORDER BY at`, bid, s.receipt_no ?? '-');
+  for (const x of changes) steps.push({ at: x.at, what: `Payment mode changed · ${x.detail ?? ''}`, detail: x.reason, by: x.who });
   const cancel = await one<{ reason: string; note: string | null; at: number; who: string | null }>(db,
     `SELECT reason, note, at, ${staffName('by_staff')} AS who FROM receipt_cancels WHERE settlement_id = ?`, s.id);
   if (cancel) steps.push({ at: cancel.at, what: 'Cancelled', detail: [cancel.reason, cancel.note].filter(Boolean).join(' · '), by: cancel.who, tone: 'bad' });
@@ -190,7 +194,9 @@ async function receiptHistory(db: DB, bid: string, id: string) {
   const state = cancel ? 'Cancelled' : adv ? ({ held: 'Held for booking', applied: 'On the room bill', refunded: 'Given back', kept: 'Kept', cancelled: 'Cancelled' } as Record<string, string>)[adv.status] ?? adv.status
     : 'Taken';
   return { kind: 'receipt' as const, id: s.id, no: s.receipt_no ?? 'Receipt', state, guest: forWhom, totalPaise: total, money, by: s.who, steps, links,
-    checkDay: cancel ? null : s.shift_day, stayId };
+    checkDay: cancel ? null : s.shift_day, stayId,
+    // The payments, so the owner can change a payment mode from here (4 Dec 2026); none on a cancelled receipt.
+    payments: cancel ? [] : pays.map((p) => ({ id: p.id, mode: p.mode, amountPaise: p.amount_paise })) };
 }
 
 async function invoiceHistory(db: DB, bid: string, id: string) {

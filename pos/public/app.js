@@ -1940,7 +1940,7 @@ async function doneScreen(billId) {
         <p class="quiet">Bill ${bill.billNo} · ${bill.place} · <strong class="money" style="color:var(--ink)">${rs(bill.totalPaise)}</strong></p></div></div>
       ${bill.status === 'printed' && can('bills.settle') ? html`<a class="btn go big" href="#/settle/${bill.id}">Take payment</a>` : ''}
       ${bill.status === 'settled' && bill.payments.length ? html`<div class="sums"><div><strong>Paid by</strong></div>${bill.payments.map((p) => html`<div><span>${PAY_NAME[p.mode] ?? p.mode}${p.payAccount ? ` · ${p.payAccount}` : ''}${p.cardLast4 ? ` · ****${p.cardLast4}` : ''}
-          ${can('bills.settle') && ['cash', 'upi', 'card'].includes(p.mode) && !ui.pc ? html` <button class="btn ghost" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}">Change</button>` : ''}</span><span>${rs(p.amountPaise)}</span></div>`)}</div>
+          ${can('bills.settle') && ['cash', 'upi', 'card'].includes(p.mode) && !ui.pc ? html` <button class="btn ghost" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}">Change payment mode</button>` : ''}</span><span>${rs(p.amountPaise)}</span></div>`)}</div>
         ${ui.pc ? pcForm(bill.entityId ?? ui.done?.entityId) : ''}` : ''}
       ${bill.creditNotes.length ? html`<div class="sums"><div><strong>Money given back</strong></div>${bill.creditNotes.map((n) => html`<div><span>${n.cnNo} · ${n.reason} · ${n.refundMode}</span><span>${rs(-n.totalPaise)}</span></div>`)}</div>` : ''}
       <p class="quiet">The printed bill cannot be edited. Before payment a mistake is voided and billed again; after payment, money given back is a credit note.</p>
@@ -1970,7 +1970,7 @@ const PAY_NAME = { cash: 'Cash', upi: 'UPI', card: 'Card', room: 'To room', cred
  */
 const pcForm = (entityId) => {
   const pc = ui.pc;
-  return html`<form class="msg warn pcform" style="display:flex;flex-direction:column;gap:10px"><strong>Change how ${rs(pc.amt)} was paid</strong>
+  return html`<form class="msg warn pcform" style="display:flex;flex-direction:column;gap:10px"><strong>Change payment mode · ${rs(pc.amt)}</strong>
     <div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip ${k === pc.was ? 'was' : ''}" aria-pressed="${pc.mode === k}" data-act="pcMode" data-m="${k}" ${k === pc.was ? 'disabled' : ''}>${t}</button>`)}</div>
     ${pc.mode === 'upi' ? html`${upiSet('payAccountId', entityId, pc)}<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${pc.payAccountId === a.id}" data-act="pcAcc" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', entityId, pc)}` : ''}
     ${pc.mode === 'card' ? html`<div class="grid2"><label class="f">Approval code (from the slip)<input class="in" data-model="pcAppr" maxlength="6" autocomplete="off"></label><label class="f">Card last 4<input class="in" inputmode="numeric" data-model="pcLast4" maxlength="4" autocomplete="off"></label></div>` : ''}
@@ -1990,7 +1990,7 @@ actions.pcNo = () => { ui.pc = null; rerender(); };
 actions.pcGo = async () => {
   const p = ui.pc;
   await api('POST', `${B()}/payments/${p.id}/change`, { mode: p.mode, payAccountId: p.payAccountId ?? undefined, cardApproval: ui.pcAppr, cardLast4: ui.pcLast4, reason: ui.pcWhy });
-  ui.pc = null; flash = { kind: 'ok', text: 'Payment method changed. It shows on the Daily check.' }; route();
+  ui.pc = null; flash = { kind: 'ok', text: 'Payment mode changed. It shows on the Daily check.' }; route();
 };
 actions.cnAsk = () => {
   const onAcc = (ui.done.accounts ?? []).filter((a) => a.open && a.leftPaise > 0);
@@ -3948,11 +3948,18 @@ function historyView(h) {
     <ol class="h-tl">${steps}</ol>
     ${h.links.length ? html`<div class="h-links small">See also: ${h.links.map((l, i) => html`${i ? ', ' : ''}${HIST_KIND[l.kind]} ${linkTo(l)}`)}</div>` : ''}
     ${bookrBox}
+    ${h.kind === 'receipt' && me.staff.role === 'owner' ? (h.payments ?? []).filter((p) => ['cash', 'upi', 'card'].includes(p.mode)).map((p) => html`<div class="row between h-pay"><span>${PAY_NAME[p.mode]} ${rs(p.amountPaise)}</span>
+      ${ui.pc?.id === p.id ? '' : html`<button class="btn sm ghost" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}" data-amt="${p.amountPaise}">Change payment mode</button>`}</div>`) : ''}
+    ${h.kind === 'receipt' && ui.pc && (h.payments ?? []).some((p) => p.id === ui.pc.id) ? pcForm(null) : ''}
     ${(h.kind === 'invoice' || h.kind === 'receipt') && h.stayId ? html`<p class="small" style="margin:0"><button type="button" class="linkbtn" data-act="counterBill" data-id="${h.stayId}">Open the room bill</button></p>` : ''}</div>`;
 }
+actions.goBack = () => { if (history.length > 1) history.back(); else location.hash = '#/'; };
 async function historyScreen(kind, id) {
   const h = await api('GET', `${B()}/history/${kind}/${id}?bookr=0`);
-  const draw = (x) => paint(shell('#/find', html`${pageHead('History', html`<a href="javascript:history.back()">Back</a>`)}${historyView(x)}`));
+  // Back as a button (4 Dec 2026): a javascript: link is blocked by the page's security rules, so Back did nothing.
+  let last = null;
+  const draw = (x) => { last = x; paint(shell('#/find', html`${pageHead('History', html`<button type="button" class="btn sm" data-act="goBack">‹ Back</button>`)}${historyView(x)}`)); };
+  rerender = () => draw(last);
   draw({ ...h, bookrLoading: kind !== 'invoice' });
   if (kind === 'invoice') return;
   const here = location.hash;
@@ -4304,7 +4311,7 @@ async function paymentsScreen(tab = '') {
             : html`<div class="sp-proof empty">No screenshot or slip yet. Desk staff upload it in the Staff app, Payment proof.</div>`}
           ${[...sel.differences, ...sel.missing].length ? html`<div class="msg bad" style="display:block;margin:0">${[...sel.differences, ...sel.missing].map((x) => html`<div>${x}</div>`)}</div>` : ''}
           ${me.staff.role === 'owner' ? (sel.pays ?? []).filter((m) => m.paymentId && ['cash', 'upi', 'card'].includes(m.mode)).map((m) => html`<div class="sp-row"><span>${PROOF_MODE[m.mode] ?? m.mode} ${rs(m.totalPaise ?? m.amountPaise)}</span>
-            ${ui.pc?.id === m.paymentId ? '' : html`<button class="btn sm ghost" type="button" data-act="pcAsk" data-id="${m.paymentId}" data-m="${m.mode}" data-amt="${m.totalPaise ?? m.amountPaise}">Change method</button>`}</div>`) : ''}
+            ${ui.pc?.id === m.paymentId ? '' : html`<button class="btn sm ghost" type="button" data-act="pcAsk" data-id="${m.paymentId}" data-m="${m.mode}" data-amt="${m.totalPaise ?? m.amountPaise}">Change payment mode</button>`}</div>`) : ''}
           ${ui.pc && (sel.pays ?? []).some((m) => m.paymentId === ui.pc.id) ? pcForm(null) : ''}
           <div class="row">${sel.billNo && sel.kind !== 'receipt' ? html`<a class="btn" href="#/done/${sel.key}">Open the bill</a>` : sel.kind === 'receipt' ? html`<a class="btn" href="#/history/receipt/${sel.key}">Open the receipt</a>` : ''}</div></div></aside>`;
     })() : '';
