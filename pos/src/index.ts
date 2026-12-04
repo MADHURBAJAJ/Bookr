@@ -3,6 +3,8 @@ import { upgradesAll } from './upgrades';
 import { advancesAll } from './booking-advances';
 import { autoExtendAll } from './auto-extend';
 import { sendAll } from './sync';
+import { roomMessagesAll } from './room-messages';
+import { openingAll } from './room-opening';
 import { buildHistory, receiveMail } from './mail';
 import { autoCloseAll, sendMissedCloses } from './routes/shifts';
 import type { Env } from './types';
@@ -43,7 +45,9 @@ export default {
       // Shifts closed with nothing sent to Bookr (29 Nov 2026), from 27 Nov: sent now, before the outbox goes.
       .then(() => sendMissedCloses(env.DB)).catch((e) => console.error('missed closes', e))
       // Booking team advances (30 Nov 2026): new ones to Bookr, and receipts for those Bookr confirmed.
-      .then(() => advancesAll(env)).catch((e) => console.error('advances', e)).then(() => sendAll(env))
+      .then(() => advancesAll(env)).catch((e) => console.error('advances', e))
+      // Room invoices, credit notes and no-invoice check-outs not yet queued for Bookr (4 Dec 2026; the first runs queue the old ones).
+      .then(() => roomMessagesAll(env)).catch((e) => console.error('room messages', e)).then(() => openingAll(env.DB)).catch((e) => console.error('room opening', e)).then(() => sendAll(env))
       // Extensions for rooms the guest already has join the stay by themselves (1 Dec 2026).
       // Room changes on arrival (2 Dec 2026): Djubo's No Show and the new Direct booking, before extensions are looked at.
       .then(() => upgradesAll(env)).catch((e) => console.error('upgrades', e))

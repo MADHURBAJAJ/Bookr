@@ -14,7 +14,7 @@ export const APPROVALS = [
   { key: 'short_pay', group: 'Restaurant', label: 'Take less than the bill (beyond the discount limit)', cap: true },
   { key: 'bill_refund', group: 'Money back', label: 'Money back on a paid bill (credit note)', cap: true },
   { key: 'refund', group: 'Money back', label: 'Refund an advance, deposit or account balance', cap: true },
-  { key: 'pay_change', group: 'Money back', label: 'Change how a bill was paid (cash, UPI, card)', cap: true },
+  { key: 'pay_change', group: 'Money back', label: 'Change payment mode (cash, UPI, card), also after it has gone to Bookr', cap: true },
   { key: 'receipt_cancel', group: 'Money back', label: 'Cancel a receipt', cap: true },
   { key: 'advance_keep', group: 'Money back', label: "Keep a no-show's restaurant advance", cap: false },
   { key: 'low_rate', group: 'Rooms', label: 'A room rate below the set rate', cap: false },
@@ -35,7 +35,7 @@ export const APPROVALS = [
   { key: 'whatsapp_edit', group: 'Manager screens', label: 'WhatsApp reading on or off for a group', cap: false, managerOnly: true },
 ] as const;
 /** A manager's actions that the owner may take away (1 Dec 2026), and the tick each one follows. */
-export const ACTION_KEY: Record<string, ApprovalKey> = { 'bills.void': 'bill_void', 'receipts.cancel': 'receipt_cancel', 'reports.view': 'reports_view',
+export const ACTION_KEY: Record<string, ApprovalKey> = { 'bills.void': 'bill_void', 'receipts.cancel': 'receipt_cancel', 'payments.change': 'pay_change', 'reports.view': 'reports_view',
   'menu.edit': 'menu_edit', 'stock.edit': 'stock_edit', 'drawer.float': 'drawer_float', 'serve.manage': 'serve_manage', 'whatsapp.edit': 'whatsapp_edit' };
 export const isManagerOnly = (k: string) => APPROVALS.some((a) => a.key === k && 'managerOnly' in a);
 export type ApprovalKey = (typeof APPROVALS)[number]['key'];

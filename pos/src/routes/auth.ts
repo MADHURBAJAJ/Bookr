@@ -114,6 +114,7 @@ authRoutes.get('/me', requireStaff, async (c) => {
   const ticks = await approvesOf(c.env.DB, s.id);
   if (ticks?.keys.bill_void && !actions.includes('bills.void')) actions.push('bills.void');
   if (ticks?.keys.receipt_cancel && !actions.includes('receipts.cancel')) actions.push('receipts.cancel');
+  if (ticks?.keys.pay_change && !actions.includes('payments.change')) actions.push('payments.change');
   // A manager the owner restricted: unticked manager screens and actions are hidden too (the server refuses them).
   const shown = s.role === 'manager' && ticks?.limited ? actions.filter((a) => !ACTION_KEY[a] || ticks.keys[ACTION_KEY[a]]) : actions;
   // The restaurants this person may switch to: only their own login's places (given by a Bookr POS admin), active ones.

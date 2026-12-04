@@ -9,7 +9,7 @@ const { BrowserWindow } = require('electron');
 const LIMIT_MS = 20_000;
 function withinLimit(work) {
   let timer;
-  return Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The printer did not answer in 20 seconds.')), LIMIT_MS); })])
+  return Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The printer did not answer in 20 seconds. It may still print: check before Print again.')), LIMIT_MS); })])
     .finally(() => clearTimeout(timer));
 }
 
@@ -18,10 +18,11 @@ function withinLimit(work) {
  * (80 mm roll) or 48 mm (58 mm roll), so the slip starts at the left and stays 2 mm inside that (23 Nov 2026: with a
  * 4 mm left gap, the last characters fell off the right edge).
  */
-function slipDocument(body, paperMm) {
+function slipDocument(body, paperMm, title = 'Bookr POS slip') {
   const printMm = paperMm === 58 ? 46 : 70;
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<title>${escapeHtml(title)}</title>
 <style>
   @page { margin: 0; }
   html, body { margin: 0; padding: 0; background: #fff; color: #000; }
@@ -35,7 +36,7 @@ function slipDocument(body, paperMm) {
 }
 
 /** Prints `body` (the POS's slip HTML) on `printer`; resolves when Windows has it, rejects with the reason if not. */
-async function printSlip(body, printer, { paperMm = 80, copies = 1 } = {}) {
+async function printSlip(body, printer, { paperMm = 80, copies = 1, title } = {}) {
   // Never focusable (26 Nov 2026): on Windows a hidden print window took the keyboard from the POS window, and typing
   // stopped working until the app was switched away from and back.
   const w = new BrowserWindow({
@@ -44,7 +45,7 @@ async function printSlip(body, printer, { paperMm = 80, copies = 1 } = {}) {
   });
   try {
     await withinLimit((async () => {
-    await w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(slipDocument(body, paperMm))}`);
+    await w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(slipDocument(body, paperMm, title))}`);
     // The slip's own height (not the window's), so the page ends where the slip does.
     const px = await w.webContents.executeJavaScript('Math.ceil(document.body.getBoundingClientRect().height)');
     // As long as the slip, with no extra blank paper (23 Nov 2026: a 40 mm least length left blank space on short KOTs).
@@ -85,6 +86,23 @@ async function printPage(doc, printer) {
   }
 }
 
+// The slip's name in the Windows print queue (4 Dec 2026, print audit): "KOT 520 · XXIV · Kitchen", not the page's address.
+const escapeHtml = (t) => String(t).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+
+/**
+ * What Windows says about a printer (4 Dec 2026, print audit): a printer in error, out of paper, jammed, with its door open
+ * or paused takes the slip into its queue and prints nothing, and the POS used to count it as printed. Windows' printer
+ * status flags; "offline" is left out on purpose, as USB receipt printers often show it while printing fine.
+ */
+const FAULTS = [[0x2, 'shows an error'], [0x8, 'has a paper jam'], [0x10, 'is out of paper'], [0x40, 'has a paper problem'], [0x400000, 'has its cover open'],
+  [0x1000, 'is not available'], [0x100000, 'needs attention'], [0x1, 'is paused']];
+function printerFault(info) {
+  const st = Number(info?.status);
+  if (!Number.isFinite(st) || st <= 0) return null;
+  const f = FAULTS.find(([bit]) => (st & bit) !== 0);
+  return f ? f[1] : null;
+}
+
 /** One slip at a time (4 Dec 2026): each waits for the one before, printed or failed, so prints never pile up at once. */
 let line = Promise.resolve();
 function oneAtATime(job) {
@@ -93,4 +111,4 @@ function oneAtATime(job) {
   return run;
 }
 
-module.exports = { printSlip, printPage, slipDocument, oneAtATime, withinLimit };
+module.exports = { printSlip, printPage, slipDocument, oneAtATime, withinLimit, printerFault };

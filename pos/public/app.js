@@ -1940,14 +1940,8 @@ async function doneScreen(billId) {
         <p class="quiet">Bill ${bill.billNo} · ${bill.place} · <strong class="money" style="color:var(--ink)">${rs(bill.totalPaise)}</strong></p></div></div>
       ${bill.status === 'printed' && can('bills.settle') ? html`<a class="btn go big" href="#/settle/${bill.id}">Take payment</a>` : ''}
       ${bill.status === 'settled' && bill.payments.length ? html`<div class="sums"><div><strong>Paid by</strong></div>${bill.payments.map((p) => html`<div><span>${PAY_NAME[p.mode] ?? p.mode}${p.payAccount ? ` · ${p.payAccount}` : ''}${p.cardLast4 ? ` · ****${p.cardLast4}` : ''}
-          ${can('bills.settle') && ['cash', 'upi', 'card'].includes(p.mode) && !ui.pc ? html` <button class="btn ghost" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}">Change</button>` : ''}</span><span>${rs(p.amountPaise)}</span></div>`)}</div>
-        ${ui.pc ? html`<form class="msg warn" style="display:flex;flex-direction:column;gap:10px"><strong>Change how ${rs(bill.payments.find((p) => p.id === ui.pc.id).amountPaise)} was paid</strong>
-          <div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.pc.mode === k}" data-act="pcMode" data-m="${k}">${t}</button>`)}</div>
-          ${ui.pc.mode === 'upi' ? html`${upiSet('payAccountId', ui.done?.entityId, ui.pc)}<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.pc.payAccountId === a.id}" data-act="pcAcc" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', ui.done?.entityId, ui.pc)}` : ''}
-          ${ui.pc.mode === 'card' ? html`<div class="grid2"><label class="f">Approval code (from the slip)<input class="in" data-model="pcAppr" maxlength="6" autocomplete="off"></label><label class="f">Card last 4<input class="in" inputmode="numeric" data-model="pcLast4" maxlength="4" autocomplete="off"></label></div>` : ''}
-          <label class="f">Reason (required)<input class="in" data-model="pcWhy" value="${ui.pcWhy ?? ''}" placeholder="e.g. Guest paid by UPI, entered as cash"></label>
-          <p class="small quiet">Only while this shift is open. A cashier needs a manager's PIN. It shows on the Daily check.</p>
-          <div class="row"><button class="btn pri" type="submit" data-act="pcGo" data-submit>Save change</button><button class="btn" type="button" data-act="pcNo">Cancel</button></div></form>` : ''}` : ''}
+          ${can('bills.settle') && ['cash', 'upi', 'card'].includes(p.mode) && !ui.pc ? html` <button class="btn ghost" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}">Change payment mode</button>` : ''}</span><span>${rs(p.amountPaise)}</span></div>`)}</div>
+        ${ui.pc ? pcForm(bill.entityId ?? ui.done?.entityId) : ''}` : ''}
       ${bill.creditNotes.length ? html`<div class="sums"><div><strong>Money given back</strong></div>${bill.creditNotes.map((n) => html`<div><span>${n.cnNo} · ${n.reason} · ${n.refundMode}</span><span>${rs(-n.totalPaise)}</span></div>`)}</div>` : ''}
       <p class="quiet">The printed bill cannot be edited. Before payment a mistake is voided and billed again; after payment, money given back is a credit note.</p>
       ${errorBox()}
@@ -1970,14 +1964,33 @@ async function doneScreen(billId) {
   rerender();
 }
 const PAY_NAME = { cash: 'Cash', upi: 'UPI', card: 'Card', room: 'To room', credit: 'On credit', comp: 'Complimentary', advance: 'Advance' };
-actions.pcAsk = (d) => { ui.pc = { id: d.id, mode: d.m === 'cash' ? 'upi' : 'cash', payAccountId: null }; ui.pcWhy = ''; ui.error = null; rerender(); };
+/**
+ * Change how a payment was taken (cash, UPI, card), with a reason; the amount never changes. On a bill's screen, and (owner,
+ * 4 Dec 2026) on Payments for bills and receipts. Once the bill or receipt has gone to Bookr, owner only, and Bookr is told.
+ */
+const pcForm = (entityId) => {
+  const pc = ui.pc;
+  return html`<form class="msg warn pcform" style="display:flex;flex-direction:column;gap:10px"><strong>Change payment mode · ${rs(pc.amt)}</strong>
+    <div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip ${k === pc.was ? 'was' : ''}" aria-pressed="${pc.mode === k}" data-act="pcMode" data-m="${k}" ${k === pc.was ? 'disabled' : ''}>${t}</button>`)}</div>
+    ${pc.mode === 'upi' ? html`${upiSet('payAccountId', entityId, pc)}<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${pc.payAccountId === a.id}" data-act="pcAcc" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', entityId, pc)}` : ''}
+    ${pc.mode === 'card' ? html`<div class="grid2"><label class="f">Approval code (from the slip)<input class="in" data-model="pcAppr" maxlength="6" autocomplete="off"></label><label class="f">Card last 4<input class="in" inputmode="numeric" data-model="pcLast4" maxlength="4" autocomplete="off"></label></div>` : ''}
+    <label class="f">Reason (required)<input class="in" data-model="pcWhy" value="${ui.pcWhy ?? ''}" placeholder="e.g. Guest paid by UPI, entered as cash"></label>
+    <p class="small quiet">${pc.was === 'cash' ? `Cash expected in the drawer goes down ${rs(pc.amt)}. ` : pc.mode === 'cash' ? `Cash expected in the drawer goes up ${rs(pc.amt)}. ` : ''}${pc.mode === 'upi' || pc.mode === 'card' ? 'It joins Payment proof, Waiting. ' : ''}Bookr is told if it has the payment already. Not once that cash is handed over, or after the day is closed (then in Bookr). It shows on the Daily check.</p>
+    ${errorBox()}
+    <div class="row"><button class="btn pri" type="submit" data-act="pcGo" data-submit>Change to ${PAY_NAME[pc.mode]}</button><button class="btn" type="button" data-act="pcNo">Cancel</button></div></form>`;
+};
+actions.pcAsk = async (d) => {
+  await load('payAccounts');
+  const amt = Number(d.amt) || ui.done?.payments?.find((p) => p.id === d.id)?.amountPaise || 0;
+  ui.pc = { id: d.id, was: d.m, amt, mode: d.m === 'cash' ? 'upi' : 'cash', payAccountId: null }; ui.pcWhy = ''; ui.error = null; rerender();
+};
 actions.pcMode = (d) => { ui.pc.mode = d.m; rerender(); };
 actions.pcAcc = (d) => { ui.pc.payAccountId = d.id; rerender(); };
 actions.pcNo = () => { ui.pc = null; rerender(); };
 actions.pcGo = async () => {
   const p = ui.pc;
   await api('POST', `${B()}/payments/${p.id}/change`, { mode: p.mode, payAccountId: p.payAccountId ?? undefined, cardApproval: ui.pcAppr, cardLast4: ui.pcLast4, reason: ui.pcWhy });
-  flash = { kind: 'ok', text: 'Payment changed. It shows on the Daily check.' }; route();
+  ui.pc = null; flash = { kind: 'ok', text: 'Payment mode changed. It shows on the Daily check.' }; route();
 };
 actions.cnAsk = () => {
   const onAcc = (ui.done.accounts ?? []).filter((a) => a.open && a.leftPaise > 0);
@@ -2045,24 +2058,43 @@ function printReceipt(b) { printJobs([{ kind: 'bill', label: `Bill ${b.billNo ??
  * If the app cannot print one (no printer chosen, printer off or not answering), it is kept in a red bar with Print again
  * (4 Dec 2026: the Windows print box opened instead, hidden behind the full-screen POS, and the POS looked stuck).
  */
-let printFails = [];   // [{ id, j, error }] slips the app could not print, until printed again or put away
+// Slips not printed (owner, 4 Dec 2026, print audit): kept on this PC across a reload (they were lost before), noted on the
+// server for looking into later, and, new, a slip Windows took while the printer shows a fault is listed too ("check it came
+// out"), since Windows then keeps it in its queue and nothing prints.
+const PF_KEY = 'bookrPrintFails';
+let printFails = (() => { try { const x = JSON.parse(localStorage.getItem(PF_KEY) ?? '[]'); return Array.isArray(x) ? x.slice(-12) : []; } catch { return []; } })();
+const savePrintFails = () => { try { localStorage.setItem(PF_KEY, JSON.stringify(printFails.slice(-12))); } catch { /* full or blocked: this visit only */ } };
+function notePrintFails(list) {
+  // Only a note for later: never stops or slows printing, and a failure to send it is ignored.
+  if (!list.length || !me?.business?.id) return;
+  fetch(`/api/businesses/${me.business.id}/print-failures`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+    body: JSON.stringify({ items: list.map((f) => ({ kind: f.warn ? 'warn' : f.j.kind, station: f.j.station ?? null, label: slipName(f.j), printer: f.printer ?? null, error: f.error, at: f.at })) }) }).catch(() => {});
+}
 async function printJobs(jobs) {
   if (!jobs.length) return;
   const browserPrint = (list) => { printArea.innerHTML = list.map((j) => Array.from({ length: j.copies ?? 1 }, () => j.html).join('')).join(''); window.print(); };
   if (!window.bookrDesktop?.print) { browserPrint(jobs); return; }
-  let failed = 0;
+  const added = [];
   for (const j of jobs) {
     const r = await window.bookrDesktop.print(j).catch((e) => ({ ok: false, error: String(e?.message ?? e) }));
-    if (!r?.ok) { failed++; printFails = [...printFails, { id: Math.random().toString(36).slice(2), j, error: r?.error ?? 'the printer did not answer' }].slice(-8); }
+    if (r?.ok && r.skipped) continue;   // a station set to "Don't print" on this PC
+    if (!r?.ok || r.warn) added.push({ id: Math.random().toString(36).slice(2), j, error: r?.ok ? r.warn : r?.error ?? 'the printer did not answer', warn: !!r?.ok, printer: r?.printer ?? null, at: Date.now() });
   }
-  if (failed) rerender();
+  if (!added.length) return;
+  printFails = [...printFails, ...added].slice(-12); savePrintFails();
+  notePrintFails(added);
+  rerender();
 }
-const slipName = (j) => j.label ?? (j.kind === 'kot' ? 'A KOT' : 'A slip');
-/** The red bar for slips not printed: on every screen of the POS and on a station's own screen. */
-const printBar = () => printFails.length ? html`<div class="msg bad prfail" role="alert"><div><strong>Not printed.</strong> Check the printer is on and has paper, then Print again. Printers: Ctrl+Shift+P.</div>
-  ${printFails.map((f) => html`<div class="prrow"><span><b>${slipName(f.j)}</b> · ${f.error}</span><span><button type="button" class="btn sm pri" data-act="prAgain" data-i="${f.id}">Print again</button><button type="button" class="btn sm ghost" data-act="prDrop" data-i="${f.id}">Put away</button></span></div>`)}</div>` : '';
-actions.prAgain = async (d) => { const f = printFails.find((x) => x.id === d.i); if (!f) return; printFails = printFails.filter((x) => x !== f); rerender(); await printJobs([f.j]); };
-actions.prDrop = (d) => { printFails = printFails.filter((x) => x.id !== d.i); rerender(); };
+const slipName = (j) => j.label ?? (j.kind === 'kot' ? `A KOT${j.station ? ` · ${j.station}` : ''}` : 'A bill or receipt');
+/** The bar for slips not printed: on every screen of the POS and on a station's own screen. */
+const printBar = () => {
+  if (!printFails.length) return '';
+  const bad = printFails.some((f) => !f.warn);
+  return html`<div class="msg ${bad ? 'bad' : 'warn'} prfail" role="alert"><div><strong>${bad ? 'Not printed.' : 'Check these came out.'}</strong> ${bad ? 'Check the printer is on and has paper, then Print again.' : 'Windows took them, but says the printer has a problem.'} Printers: Ctrl+Shift+P.</div>
+  ${printFails.map((f) => html`<div class="prrow"><span><b>${slipName(f.j)}</b>${f.at ? html` <span class="quiet">· ${time(f.at)}</span>` : ''} · ${f.error}</span><span><button type="button" class="btn sm pri" data-act="prAgain" data-i="${f.id}">Print again</button><button type="button" class="btn sm ghost" data-act="prDrop" data-i="${f.id}">${f.warn ? 'It came out' : 'Put away'}</button></span></div>`)}</div>`;
+};
+actions.prAgain = async (d) => { const f = printFails.find((x) => x.id === d.i); if (!f) return; printFails = printFails.filter((x) => x !== f); savePrintFails(); rerender(); await printJobs([f.j]); };
+actions.prDrop = (d) => { printFails = printFails.filter((x) => x.id !== d.i); savePrintFails(); rerender(); };
 /** One KOT slip (counter or station printer). A cancel KOT says CANCEL in large type. */
 const kotSlip = (k) => {
   const cancel = k.lines.some((l) => l.cancelled);
@@ -3265,9 +3297,9 @@ actions.rcGo = async () => {
   flash = { kind: 'ok', text: `${x.receiptNo ?? 'Receipt'} cancelled: ${rs(x.totalPaise)} is off the bill and off today's money.` };
   route();
 };
-/** A receipt's number, struck through and marked when it was cancelled; a Cancel button for managers otherwise. */
+/** A receipt's number, struck through and marked when it was cancelled; Print, and Open: its page, where it is changed or cancelled (4 Dec 2026). */
 const rcTag = (cancelled) => (cancelled ? html` <span class="status bad">CANCELLED</span>` : '');
-const rcBtn = (sid, cancelled) => html`${sid && can('debtors.receive') ? html` <button class="btn sm ghost" type="button" data-act="rcPrint" data-id="${sid}" title="Print this receipt again (marked COPY)">Print</button>` : ''}${sid && !cancelled && can('receipts.cancel') ? html` <button class="btn sm ghost" type="button" data-act="rcAsk" data-id="${sid}">Cancel</button>` : ''}`;
+const rcBtn = (sid, cancelled) => html`${sid && can('debtors.receive') ? html` <button class="btn sm ghost" type="button" data-act="rcPrint" data-id="${sid}" title="Print this receipt again (marked COPY)">Print</button>` : ''}${sid ? html` <a class="btn sm ghost" href="#/history/receipt/${sid}" title="Change payment mode or cancel it there">Open</a>` : ''}`;
 /** Print a receipt again (28 Nov 2026): marked COPY, and CANCELLED if it was; logged as a reprint. */
 actions.rcPrint = async (d) => {
   const r = await api('GET', `${B()}/receipts/${d.id}/slip`);
@@ -3910,9 +3942,12 @@ async function findScreen(q) {
 }
 const HIST_TONE = (state) => (/void|cancel|credit note/i.test(state) ? 'bad' : /not paid|held/i.test(state) ? 'warn' : 'ok');
 function historyView(h) {
-  const facts = h.kind === 'bill' ? [['Place', `${h.place}${h.guest ? ` · ${h.guest}` : ''}`], ['Items', h.items.join(', ')], ['Total', rs(h.totalPaise)], ['Billed by', h.by]]
-    : h.kind === 'receipt' ? [['For', h.guest], ['Money', h.money], ['Taken by', h.by]]
-    : [['Guest', h.guest], ['Stay', h.stay], ['Total', rs(h.totalPaise)], ['Invoice by', h.by]];
+  // The bill, receipt or invoice page, redone (owner, 4 Dec 2026): number, state and amount on top; details, payments and
+  // the timeline on the left; the Bookr check and what can be done on the right.
+  const shift = h.shiftDay ?? h.checkDay;
+  const facts = h.kind === 'bill' ? [['Place', `${h.place}${h.guest ? ` · ${h.guest}` : ''}`], ['Items', h.items.join(', ')], ['Billed by', h.by]]
+    : h.kind === 'receipt' ? [['For', h.guest], ['Taken by', [h.by, h.at ? dateTime(h.at) : null].filter(Boolean).join(' · ')], ['Shift', shift ? dayName(shift) : null]]
+    : [['Guest', h.guest], ['Stay', h.stay], ['Invoice by', h.by]];
   const linkTo = (l) => html`<a href="#/history/${l.kind}/${l.id}">${l.no}</a>`;
   let lastDay = null;
   const steps = h.steps.map((x) => {
@@ -3921,25 +3956,48 @@ function historyView(h) {
     return html`<li><span class="h-tm">${time(x.at)}${showDay ? html`<br><span class="small quiet">${day}</span>` : ''}</span><span class="h-dot ${x.tone ?? ''}"></span>
       <div class="h-what"><b>${x.what}</b>${x.link ? html` · ${linkTo(x.link)}` : ''}${x.detail || x.by ? html`<div class="small quiet">${[x.detail, x.by].filter(Boolean).join(' · ')}</div>` : ''}</div></li>`;
   });
+  const pays = (h.payments ?? []).filter((p) => ['cash', 'upi', 'card'].includes(p.mode));
+  const mayChange = can('payments.change');
+  const payBox = (p) => html`<div class="h-pay"><div><b><span class="h-mode">${PAY_NAME[p.mode]}</span>${rs(p.amountPaise)}</b>${p.account ? html`<small>${p.account}</small>` : ''}</div>
+    ${!mayChange || ui.pc?.id === p.id ? '' : p.dayClosed ? html`<span class="small quiet">Day closed: change it in Bookr</span>`
+      : p.handedOver ? html`<span class="small quiet">Cash handed over: fix with a cash book entry</span>`
+      : html`<button class="btn sm h-pri" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}" data-amt="${p.amountPaise}">Change payment mode</button>`}</div>`;
   const bk = h.bookr;
-  const bookrBox = h.kind === 'invoice' ? '' : !bk ? html`<div class="h-bookr small quiet">${h.bookrLoading ? 'Asking Bookr…' : 'Bookr check: not asked (voided or cancelled).'}</div>`
-    : !bk.connected ? html`<div class="h-bookr small quiet">Bookr is not linked to this POS.</div>`
-    : bk.error ? html`<div class="h-bookr small quiet">Bookr could not be reached: ${bk.error}</div>`
-    : html`<div class="h-bookr"><b>Bookr check</b> ${(() => { const [tone, label] = PROOF_STATUS[bk.status ?? 'unknown'] ?? PROOF_STATUS.unknown; return tone ? html`<span class="status ${tone}">${label}</span>` : html`<span class="small quiet">${bk.status ? label : 'Not in Bookr’s list'}</span>`; })()}
-      ${(bk.notes ?? []).map((n) => html`<div class="small">${n}</div>`)}
-      ${(bk.roundOff ?? []).map((x) => html`<div class="small quiet">${x.mode.toUpperCase()} ${rs(Math.abs(x.diffPaise))} ${x.diffPaise < 0 ? 'short' : 'over'} · round-off</div>`)}
-      ${(bk.proof ?? []).map((p) => html`<div class="small quiet">Proof: ${p.kind === 'upi' ? 'UPI screenshot' : p.kind === 'card' ? 'card slip' : 'bill photo'}${p.amountPaise ? ` ${rs(p.amountPaise)}` : ''} · posted ${dateTime(p.sentAt)}${p.how ? ` · ${p.how}` : ''}</div>`)}</div>`;
-  return html`<div class="card h-card"><div class="h-head"><h2>${h.no}</h2><span class="status ${HIST_TONE(h.state)}">${h.state}</span></div>
-    <p class="small quiet" style="margin:0">${HIST_KIND[h.kind]}</p>
-    <dl class="h-facts">${facts.filter((f) => f[1]).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
-    <ol class="h-tl">${steps}</ol>
-    ${h.links.length ? html`<div class="h-links small">See also: ${h.links.map((l, i) => html`${i ? ', ' : ''}${HIST_KIND[l.kind]} ${linkTo(l)}`)}</div>` : ''}
-    ${bookrBox}
-    ${(h.kind === 'invoice' || h.kind === 'receipt') && h.stayId ? html`<p class="small" style="margin:0"><button type="button" class="linkbtn" data-act="counterBill" data-id="${h.stayId}">Open the room bill</button></p>` : ''}</div>`;
+  const band = (tone, label) => html`<div class="h-band ${tone || 'mute'}">${label}</div>`;
+  const bookrCard = h.kind === 'invoice' ? '' : html`<section class="card h-side"><h3>Bookr check</h3>${!bk ? html`<p class="small quiet">${h.bookrLoading ? 'Asking Bookr…' : 'Not asked (voided or cancelled).'}</p>`
+    : !bk.connected ? html`<p class="small quiet">Bookr is not linked to this POS.</p>`
+    : bk.error ? html`<p class="small quiet">Bookr could not be reached: ${bk.error}</p>`
+    : html`${(() => { const [tone, label] = PROOF_STATUS[bk.status ?? 'unknown'] ?? PROOF_STATUS.unknown; return band(tone, bk.status ? label : 'Not in Bookr’s list'); })()}
+      ${(bk.notes ?? []).map((n) => html`<p class="small">${n}</p>`)}
+      ${(bk.roundOff ?? []).map((x) => html`<p class="small quiet">${x.mode.toUpperCase()} ${rs(Math.abs(x.diffPaise))} ${x.diffPaise < 0 ? 'short' : 'over'} · round-off</p>`)}
+      ${(bk.proof ?? []).map((p) => html`<p class="small quiet">${p.kind === 'upi' ? 'UPI screenshot' : p.kind === 'card' ? 'Card slip' : 'Bill photo'}${p.amountPaise ? ` ${rs(p.amountPaise)}` : ''} · posted ${dateTime(p.sentAt)}${p.how ? ` · ${p.how}` : ''}</p>`)}`}</section>`;
+  const acts = [
+    h.kind === 'receipt' && can('debtors.receive') ? html`<button class="btn" type="button" data-act="rcPrint" data-id="${h.id}">Print a copy</button>` : '',
+    h.kind === 'bill' ? html`<a class="btn" href="#/done/${h.id}">Open the bill screen</a>` : '',
+    h.kind !== 'bill' && h.stayId ? html`<button class="btn" type="button" data-act="counterBill" data-id="${h.stayId}">Open the room bill${h.room ? ` · ${h.room}` : ''}</button>` : '',
+    h.kind === 'receipt' && h.state !== 'Cancelled' && can('receipts.cancel') ? html`<button class="btn danger" type="button" data-act="rcAsk" data-id="${h.id}">Cancel receipt</button>` : '',
+  ].filter(Boolean);
+  const hint = h.kind === 'bill' ? 'Print a copy or give money back on the bill screen.' : '';
+  const actCard = acts.length || hint ? html`<section class="card h-side"><h3>Actions</h3><div class="h-acts">${acts}</div>${hint ? html`<p class="small quiet">${hint}</p>` : ''}
+    ${pays.length && mayChange ? html`<p class="small quiet">Change payment mode: cash until that cash is handed over; UPI and card until the day closes. After the day closes, in Bookr.</p>` : ''}</section>` : '';
+  return html`<div class="h-page"><div class="h-top"><button type="button" class="btn sm" data-act="goBack">‹ Back</button>
+      <div class="h-title"><span class="small quiet">${HIST_KIND[h.kind]}</span><h1>${h.no}</h1></div><span class="status ${HIST_TONE(h.state)}">${h.state}</span>
+      ${h.totalPaise ? html`<span class="h-amt">${rs(h.totalPaise)}</span>` : ''}</div>
+    <div class="h-grid"><section class="card h-main"><h3>Details</h3>
+        <dl class="h-facts">${facts.filter((f) => f[1]).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
+        ${pays.map(payBox)}
+        ${ui.pc && pays.some((p) => p.id === ui.pc.id) ? pcForm(null) : ''}
+        <ol class="h-tl">${steps}</ol>
+        ${h.links.length ? html`<div class="h-links small">See also: ${h.links.map((l, i) => html`${i ? ', ' : ''}${HIST_KIND[l.kind]} ${linkTo(l)}`)}</div>` : ''}</section>
+      <div class="h-col">${bookrCard}${actCard}</div></div></div>`;
 }
+actions.goBack = () => { if (history.length > 1) history.back(); else location.hash = '#/'; };
 async function historyScreen(kind, id) {
   const h = await api('GET', `${B()}/history/${kind}/${id}?bookr=0`);
-  const draw = (x) => paint(shell('#/find', html`${pageHead('History', html`<a href="javascript:history.back()">Back</a>`)}${historyView(x)}`));
+  // Back as a button (4 Dec 2026): a javascript: link is blocked by the page's security rules, so Back did nothing.
+  let last = null;
+  const draw = (x) => { last = x; paint(shell('#/find', historyView(x))); };
+  rerender = () => draw(last);
   draw({ ...h, bookrLoading: kind !== 'invoice' });
   if (kind === 'invoice') return;
   const here = location.hash;
@@ -4216,7 +4274,7 @@ async function paymentsScreen(tab = '') {
     const rowsOf = (d) => {
       const byKey = new Map((d.rows ?? []).map((r) => [r.key, r]));
       // The POS's own receipt number, room and label win over Bookr's echo (29 Nov 2026).
-      return d.bills.map((b) => { const r = byKey.get(b.key); return r ? { ...r, label: b.label ?? r.label, receiptNo: b.receiptNo, stayId: b.stayId } : { ...b, status: 'unknown', proof: [], differences: [], missing: [] }; }).reverse();
+      return d.bills.map((b) => { const r = byKey.get(b.key); return r ? { ...r, label: b.label ?? r.label, receiptNo: b.receiptNo, stayId: b.stayId, pays: b.modes } : { ...b, pays: b.modes, status: 'unknown', proof: [], differences: [], missing: [] }; }).reverse();
     };
     const shifts = all.map((d) => {
       const rows = rowsOf(d);
@@ -4290,7 +4348,8 @@ async function paymentsScreen(tab = '') {
             : sel.modes.every((m) => m.mode === 'cash') && sel.modes.length ? html`<p class="small quiet">Cash: counted in the Cash book, no proof needed.</p>`
             : html`<div class="sp-proof empty">No screenshot or slip yet. Desk staff upload it in the Staff app, Payment proof.</div>`}
           ${[...sel.differences, ...sel.missing].length ? html`<div class="msg bad" style="display:block;margin:0">${[...sel.differences, ...sel.missing].map((x) => html`<div>${x}</div>`)}</div>` : ''}
-          <div class="row">${sel.billNo && sel.kind !== 'receipt' ? html`<a class="btn" href="#/done/${sel.key}">Open the bill</a>` : sel.kind === 'receipt' ? html`<a class="btn" href="#/history/receipt/${sel.key}">Open the receipt</a>` : ''}</div></div></aside>`;
+          <div class="row">${sel.billNo && sel.kind !== 'receipt' ? html`<a class="btn" href="#/done/${sel.key}">Open the bill</a>` : sel.kind === 'receipt' ? html`<a class="btn" href="#/history/receipt/${sel.key}">Open the receipt</a>` : ''}</div>
+          <p class="small quiet" style="margin:0">To change a payment mode or cancel a receipt, open it.</p></div></aside>`;
     })() : '';
     const body0 = p.mode === 'one' ? html`<section class="panel">${tableOf(shifts[0])}</section>${earlierOf(shifts[0])}`
       : shifts.map((x) => html`<section class="panel"><div class="row between" style="margin-bottom:6px"><h2>${shiftName(x.d.day)} shift</h2>
@@ -7344,23 +7403,29 @@ async function settingsScreen(tab = '') {
   }
   if (!tabs.some((t) => t[0] === tab)) tab = tabs[0][0];
   for (const k of KEEP) delete cache[k];
-  await load('menu', 'reasons', 'entities', 'payAccounts');
-  if (tab === 'staff') { await load('credit').catch(() => null); const st0 = await api('GET', B() + '/staff'); ui.staff = st0.staff; ui.apList = st0.approvals ?? []; ui.apNight = st0.nightFromHour ?? 22; ui.servers = (await api('GET', B() + '/servers')).servers; if (!me.support) ui.supportInfo = await api('GET', B() + '/support'); }
-  if (tab === 'device') ui.devices = (await api('GET', B() + '/devices')).devices;
-  if (tab === 'whatsapp') { ui.wa = await api('GET', B() + '/whatsapp'); ui.waAdding = null; }
-  // Rooms and bookings (25 Nov 2026): mail approval, reception's Djubo users and room rates, moved here from Rooms.
-  if (tab === 'bookings') {
-    const today = me.business.shiftDay;
-    [ui.bk, { types: ui.free, rates: ui.rates }] = await Promise.all([api('GET', B() + '/bookings'), api('GET', `${B()}/frontdesk/free?from=${today}&to=${addDays(today, 1)}`)]);
-  }
-  if (tab === 'menu' && can('menu.upload')) ui.uploads = (await api('GET', B() + '/menu/uploads')).uploads;
-  if (tab === 'tables') {
-    const t = await api('GET', B() + '/tables');
-    ui.tableList = t.tables;
-    // Editable copy: each section with its tables as text, or its dorms.
-    ui.secs = t.sections.map((x) => ({ name: x.name, kind: x.kind, text: x.kind === 'dorms' || x.kind === 'rooms' ? '' : x.tables.join(', '),
-      rooms: x.kind === 'rooms' ? [...x.tables] : [], dorms: (x.dorms ?? []).map((d) => ({ ...d })), beds: x.dorms?.[0]?.beds ?? 4, letters: !!x.dorms?.[0]?.letters }));
-  }
+  // The page's own data asked together with the shared lists (speed, 4 Dec 2026): they were asked one after another.
+  const tabData = async () => {
+    if (tab === 'staff') {
+      const [, st0, sv, sup] = await Promise.all([load('credit').catch(() => null), api('GET', B() + '/staff'), api('GET', B() + '/servers'), me.support ? null : api('GET', B() + '/support')]);
+      ui.staff = st0.staff; ui.apList = st0.approvals ?? []; ui.apNight = st0.nightFromHour ?? 22; ui.servers = sv.servers; if (!me.support) ui.supportInfo = sup;
+    }
+    if (tab === 'device') ui.devices = (await api('GET', B() + '/devices')).devices;
+    if (tab === 'whatsapp') { ui.wa = await api('GET', B() + '/whatsapp'); ui.waAdding = null; }
+    // Rooms and bookings (25 Nov 2026): mail approval, reception's Djubo users and room rates, moved here from Rooms.
+    if (tab === 'bookings') {
+      const today = me.business.shiftDay;
+      [ui.bk, { types: ui.free, rates: ui.rates }] = await Promise.all([api('GET', B() + '/bookings'), api('GET', `${B()}/frontdesk/free?from=${today}&to=${addDays(today, 1)}`)]);
+    }
+    if (tab === 'menu' && can('menu.upload')) ui.uploads = (await api('GET', B() + '/menu/uploads')).uploads;
+    if (tab === 'tables') {
+      const t = await api('GET', B() + '/tables');
+      ui.tableList = t.tables;
+      // Editable copy: each section with its tables as text, or its dorms.
+      ui.secs = t.sections.map((x) => ({ name: x.name, kind: x.kind, text: x.kind === 'dorms' || x.kind === 'rooms' ? '' : x.tables.join(', '),
+        rooms: x.kind === 'rooms' ? [...x.tables] : [], dorms: (x.dorms ?? []).map((d) => ({ ...d })), beds: x.dorms?.[0]?.beds ?? 4, letters: !!x.dorms?.[0]?.letters }));
+    }
+  };
+  await Promise.all([load('menu', 'reasons', 'entities', 'payAccounts'), tabData()]);
   const head = html`${pageHead('Settings', 'Changes here reach every counter device at once.')}${railNav('Settings', [...SETTINGS_GROUPS.map(([g, it]) => [g, it.map(([k]) => tabs.find((t) => t[0] === k)).filter(Boolean).map(([k, t]) => [`#/settings/${k}`, t, k])]),
     ['', tabs.filter((t) => !SETTINGS_GROUPS.some(([, it]) => it.some(([k]) => k === t[0]))).map(([k, t]) => [`#/settings/${k}`, t, k])]], tab)}`;
   const kinds = { discount: 'Discount', comp: 'Complimentary', void: 'Void', kot_cancel: 'Cancelled KOT line' };
@@ -8545,16 +8610,32 @@ const staffPath = () => (/^\/(?:staff|serve|count)\/([0-9a-f-]{36})\/?$/i.exec(l
 const staffFirstJob = () => (/^\/(serve|count)\//i.exec(location.pathname) ?? [])[1]?.toLowerCase() ?? '';
 /** The jobs from the person's ticks, in the order they show. Housekeeping joins here once it is built. */
 const STAFF_JOBS = [
-  { key: 'serve', icon: '🍽', name: 'Serve', has: (a) => a.includes('serve'), note: 'Mark food served' },
-  { key: 'count', icon: '🍾', name: 'Bar count', has: (a) => a.some((x) => x.endsWith('_count')), note: 'Count stock, approve counts' },
+  { key: 'serve', ic: 'serve', tab: 'Serve', name: 'Serve', has: (a) => a.includes('serve'), note: 'Mark food served' },
+  { key: 'count', ic: 'count', tab: 'Count', name: 'Count', has: (a) => a.some((x) => x.endsWith('_count')), note: 'Count stock, approve counts' },
   // Payment proof (30 Nov 2026): the desk's UPI screenshots; the booking team's Djubo advances. Bookr reads and matches.
-  { key: 'proof', icon: '🧾', name: 'Payment proof', has: (a) => a.includes('payment_proof'), note: 'UPI screenshots for bills and receipts' },
-  { key: 'advances', icon: '📒', name: 'Booking advances', has: (a) => a.includes('booking_advances'), note: 'Proof for Djubo advances' },
+  { key: 'proof', ic: 'proof', tab: 'Proof', name: 'Payment proof', has: (a) => a.includes('payment_proof'), note: 'UPI screenshots for bills and receipts' },
+  { key: 'advances', ic: 'adv', tab: 'Advances', name: 'Booking advances', has: (a) => a.includes('booking_advances'), note: 'Proof for Djubo advances' },
   // Reports (1 Dec 2026): the day's rooms, bookings, sales, money, arrivals and the Daily check, read only.
-  { key: 'reports', icon: '📊', name: 'Reports', has: (a) => a.includes('reports'), note: 'Today\'s rooms, sales, money and checks' },
+  { key: 'reports', ic: 'reports', tab: 'Reports', name: 'Reports', has: (a) => a.includes('reports'), note: 'Today\'s rooms, sales, money and checks' },
   // Approve purchases (3 Dec 2026): supplier bills received into stock, approved here and sent to Bookr. Admins only.
-  { key: 'purchases', icon: '🧾', name: 'Approve purchases', has: (a) => a.includes('admin'), note: 'Supplier bills' },
+  { key: 'purchases', ic: 'bill', tab: 'Purchases', name: 'Approve purchases', has: (a) => a.includes('admin'), note: 'Supplier bills' },
+  // Approve (staff app redone, 4 Dec 2026): Admin mode's one tab for counts and supplier bills, with a switch on top.
+  { key: 'approve', ic: 'approve', tab: 'Approve', name: 'Approve', has: (a) => a.includes('admin'), note: 'Counts and supplier bills' },
 ];
+/** The staff app's line icons (4 Dec 2026), drawn for the POS: the same on every phone, unlike emoji. */
+const SV_ICON = {
+  home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-5h4v5"/>',
+  serve: '<path d="M3 17h18"/><path d="M5 17a7 7 0 0 1 14 0"/><path d="M12 7V5"/><path d="M10 5h4"/>',
+  count: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="M8.5 10l1.5 1.5 3-3"/><path d="M8.5 16h7"/>',
+  proof: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10 18h4"/><path d="M9.5 10l2 2 3.5-3.5"/>',
+  adv: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18"/><path d="M8 3v4M16 3v4"/><path d="M9 15l2 2 4-4"/>',
+  reports: '<path d="M4 20h16"/><path d="M7 16v-5"/><path d="M12 16V7"/><path d="M17 16v-8"/>',
+  approve: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/>',
+  bill: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+  cam: '<path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  ok: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/>',
+};
+const svIc = (k) => ({ __html: `<svg class="svi" viewBox="0 0 24 24" aria-hidden="true">${SV_ICON[k] ?? SV_ICON.ok}</svg>` });
 /** This phone's Staff app: the business, who is signed in, their jobs and the job open now. Kept across redraws. */
 let staff = null;
 /**
@@ -8590,16 +8671,16 @@ if (staffPath()) {
  * Admin / Staff switch (1 Dec 2026): an admin sees every staff job in Staff mode, and the admin screens (Reports, Approve
  * counts, and the ones built next) in Admin mode. The phone remembers the switch; the server checks every request anyway.
  */
-const ADMIN_JOBS = ['reports', 'count', 'purchases'];
+const ADMIN_JOBS = ['approve', 'reports'];
 const STAFF_MODE_JOBS = ['serve', 'count', 'proof', 'advances'];
 const staffMode = () => { try { return localStorage.getItem('staffMode') === 'staff' ? 'staff' : 'admin'; } catch { return 'admin'; } };
 const staffJobsOf = (access) => {
-  if (!access.includes('admin')) return STAFF_JOBS.filter((j) => j.has(access));
-  const keys = staffMode() === 'admin' ? ADMIN_JOBS : STAFF_MODE_JOBS;
-  return keys.map((k) => STAFF_JOBS.find((j) => j.key === k)).map((j) => (staffMode() === 'admin' && j.key === 'count'
-    ? { ...j, icon: '✅', name: 'Approve counts', note: 'Bar and kitchen counts' } : j));
+  if (!access.includes('admin')) return STAFF_JOBS.filter((j) => j.key !== 'approve' && j.key !== 'purchases' && j.has(access));
+  return (staffMode() === 'admin' ? ADMIN_JOBS : STAFF_MODE_JOBS).map((k) => STAFF_JOBS.find((j) => j.key === k));
 };
 actions.stMode = (d) => { try { localStorage.setItem('staffMode', d.m); } catch { /* the switch then lasts this visit */ } staffApp(staff.bid, 'start'); };
+/** Approve's switch (4 Dec 2026): counts or supplier bills, both in Admin mode's one Approve tab. */
+actions.stApprove = (d) => { staff.approveTab = d.t; staffApp(staff.bid, 'approve'); };
 async function staffApp(bid, job) {
   document.body.classList.remove('desk');
   document.title = document.querySelector('meta[name="apple-mobile-web-app-title"]')?.getAttribute('content') ?? 'Staff';
@@ -8622,21 +8703,38 @@ async function staffApp(bid, job) {
     ui.sv = { app: 'staff', bid, screen: jobs.length ? 'start' : 'noaccess', err: null, pin: '' };
     ui.sv.tick = () => staffApp(bid, job);
     rerender = paintServe; paintServe();
-    staffNeedCounts(jobs);
+    staff.needsAt = Date.now(); staffNeedCounts(jobs);
     return;
   }
   staff.job = pick;
+  // The tab badges stay fresh while moving between jobs: asked again at most once a minute.
+  if (jobs.length > 1 && Date.now() - (staff.needsAt ?? 0) > 60_000) { staff.needsAt = Date.now(); staffNeedCounts(jobs); }
+  if (pick === 'approve') return staff.approveTab === 'purchases' ? apApp(bid) : countAppScreen(bid);
   return pick === 'serve' ? serveScreen(bid) : pick === 'proof' || pick === 'advances' ? proofApp(bid, pick) : pick === 'reports' ? reportsApp(bid) : pick === 'purchases' ? apApp(bid) : countAppScreen(bid);
 }
 /** The Needs you count of each proof job, for the start screen. Read with the person's own sign-in; the server checks the job. */
 async function staffNeedCounts(jobs) {
+  // What is waiting for this person (Home's "Needs you" and the tab badges, 4 Dec 2026), read with their own sign-in from
+  // the screens' own lists; each is only a hint, so one that fails is left out.
   const sv = ui.sv;
-  await Promise.all(jobs.filter((j) => j.key === 'proof' || j.key === 'advances').map(async (j) => {
-    try { (staff.needs ??= {})[j.key] = pfNeedCount(j.key, await serveCall('GET', `/serve/proof?job=${j.key === 'advances' ? 'booking' : 'desk'}`)); } catch { /* the count is a hint; the job still opens */ }
-  }));
-  if (ui.sv === sv && sv.screen === 'start') paintServe();
+  const has = (k) => jobs.some((j) => j.key === k);
+  const N = (staff.needs ??= {});
+  const tries = [];
+  const get = (path, f) => tries.push(serveCall('GET', path).then(f).catch(() => {}));
+  for (const k of ['proof', 'advances']) if (has(k)) get(`/serve/proof?job=${k === 'advances' ? 'booking' : 'desk'}`, (d) => { N[k] = pfNeedCount(k, d); if (k === 'proof') N.proofWaiting = (d?.waiting ?? []).length; });
+  if (has('serve')) get('/serve/kots', (d) => { N.serve = d.kots.length; N.serveOldest = d.kots.length ? Math.min(...d.kots.map((x) => x.sentAt)) : null; N.servePlace = d.kots.slice().sort((x, y) => x.sentAt - y.sentAt)[0]?.place ?? null; });
+  if (has('count') || has('approve')) get('/count/me', (d) => { N.count = (d.mine ?? []).filter((x) => x.status === 'sent_back').length; N.countOpen = (d.mine ?? []).filter((x) => x.status === 'draft').length; N.countsWaiting = (d.waiting ?? []).length; N.countWaitingFirst = d.waiting?.[0] ?? null; });
+  if (has('approve')) get('/serve/approve-purchases', (d) => { N.purchases = (d.waiting ?? []).length; N.purchasesPaise = (d.waiting ?? []).reduce((t, x) => t + (x.totalPaise ?? 0), 0); });
+  if (has('reports') && staffMode() === 'admin') {
+    get('/serve/reports/restaurant', (d) => { N.sales = d.paid?.netAfterCreditNotesPaise ?? null; });
+    get('/serve/reports/money', (d) => { N.money = [...(d.payments ?? []), ...(d.team ?? [])].reduce((t, x) => t + (x.amountPaise ?? x.paise ?? 0), 0); });
+    get('/serve/reports/rooms', (d) => { N.rooms = (d.bookings ?? []).length; });
+  }
+  await Promise.all(tries);
+  N.loaded = true;
+  if (ui.sv === sv && sv.screen === 'start') paintServe(); else paintStaffBar();
 }
-/** The start screen (two or more jobs), and the sign-in before anyone is known. */
+/** The start screen (Home, two or more jobs), and the sign-in before anyone is known. */
 function paintStaff() {
   const sv = ui.sv;
   const top = (t, out) => html`<header class="sv-top"><span>${t}</span>${out ? html`<button type="button" data-act="svOut">Sign out</button>` : ''}</header>`;
@@ -8651,12 +8749,37 @@ function paintStaff() {
     root.innerHTML = asHtml(html`<main class="sv">${top(`Hi ${staff?.who?.name ?? ''}`, true)}<p class="sv-body">You are not set up for any job on the phone yet. Ask the owner.</p></main>`);
     return;
   }
+  // Home (approved mock, 4 Dec 2026): what needs you now, then your jobs; in Admin mode, what to approve and today so far.
   const jobs = staffJobsOf(staff.who.access);
-  const mode = staffMode();
-  root.innerHTML = asHtml(html`<main class="sv">${top(`Hi ${staff.who.name}`, true)}<div class="sv-body">
-    ${staff.who.access.includes('admin') ? html`<div class="st-mode" role="group" aria-label="Admin or Staff">${[['admin', 'Admin'], ['staff', 'Staff']].map(([m, l]) => html`<button type="button" data-act="stMode" data-m="${m}" aria-pressed="${mode === m ? 'true' : 'false'}">${l}</button>`)}</div>` : ''}
-    <p class="quiet" style="margin:0">${staff.who.access.includes('admin') && mode === 'staff' ? 'What you do here is saved under your name.' : 'What are you doing now?'}</p>
-    ${jobs.map((j) => html`<button class="st-job" type="button" data-act="stJob" data-j="${j.key}"><span class="st-ic" aria-hidden="true">${j.icon}</span><span><b>${j.name}</b><small>${j.note}</small></span>${staff.needs?.[j.key] ? html`<span class="st-need" aria-label="${staff.needs[j.key]} need you">${NEED_ICON}${staff.needs[j.key]}</span>` : ''}</button>`)}
+  const admin = staff.who.access.includes('admin');
+  const amode = admin && staffMode() === 'admin';
+  const N = staff.needs ?? {};
+  const r0 = (p) => `₹${Math.round((p ?? 0) / 100).toLocaleString('en-IN')}`;
+  const ago = (t) => { const m = Math.max(0, Math.round((Date.now() - t) / 60_000)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+  const day = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+  const card = (tone, ic, title, sub, act, data) => html`<button type="button" class="st-need-c" data-act="${act}" ${Object.entries(data).map(([k, v]) => ({ __html: `data-${k}="${esc(v)}" ` }))}>
+    <span class="st-nic ${tone}">${svIc(ic)}</span><span class="t"><b>${title}</b>${sub ? html`<small>${sub}</small>` : ''}</span><span class="chev" aria-hidden="true">›</span></button>`;
+  const needs = (amode ? [
+    N.countsWaiting ? card('warn', 'count', `${plural(N.countsWaiting, 'count')} to approve`, N.countWaitingFirst ? [N.countWaitingFirst.store, N.countWaitingFirst.list, N.countWaitingFirst.byName].filter(Boolean).join(' · ') : '', 'stApprove', { t: 'count' }) : '',
+    N.purchases ? card('warn', 'bill', `${plural(N.purchases, 'supplier bill')} to approve`, r0(N.purchasesPaise), 'stApprove', { t: 'purchases' }) : '',
+  ] : [
+    jobs.some((j) => j.key === 'serve') && N.serve ? card('pri', 'serve', `${plural(N.serve, 'KOT')} running`, N.serveOldest ? `${N.servePlace ?? 'Oldest'} waiting ${ago(N.serveOldest)}` : '', 'stJob', { j: 'serve' }) : '',
+    jobs.some((j) => j.key === 'proof') && N.proof ? card('bad', 'proof', `${plural(N.proof, 'payment')} to check`, N.proof === 1 ? 'Bookr could not match it' : 'Bookr could not match them', 'stJob', { j: 'proof' }) : '',
+    jobs.some((j) => j.key === 'proof') && N.proofWaiting ? card('pri', 'proof', `${plural(N.proofWaiting, 'payment')} with no proof`, 'Add the UPI screenshots', 'stJob', { j: 'proof' }) : '',
+    jobs.some((j) => j.key === 'advances') && N.advances ? card('warn', 'adv', `${plural(N.advances, 'advance')} need proof`, 'Djubo advances', 'stJob', { j: 'advances' }) : '',
+    jobs.some((j) => j.key === 'count') && N.count ? card('bad', 'count', `${plural(N.count, 'count')} sent back`, 'Count those rows again', 'stJob', { j: 'count' }) : '',
+    jobs.some((j) => j.key === 'count') && N.countOpen ? card('warn', 'count', `${plural(N.countOpen, 'count')} not sent yet`, 'Finish and send it', 'stJob', { j: 'count' }) : '',
+    jobs.some((j) => j.key === 'count') && N.countsWaiting ? card('warn', 'count', `${plural(N.countsWaiting, 'count')} to approve`, '', 'stJob', { j: 'count' }) : '',
+  ]).filter(Boolean);
+  const tiles = amode && jobs.some((j) => j.key === 'reports') ? [['Sales', N.sales == null ? '…' : r0(N.sales)], ['Money taken', N.money == null ? '…' : r0(N.money)], ['Rooms tonight', N.rooms == null ? '…' : String(N.rooms)]] : [];
+  const first = staff.who.name.trim().split(/\s+/)[0];
+  root.innerHTML = asHtml(html`<main class="sv st-home"><div class="sv-body">
+    <div class="st-title"><small>${admin && !amode ? 'Working as staff · saved under your name' : `${day} · ${staff.who.business}`}</small><h1>Hi, ${first}</h1></div>
+    <h2 class="st-sec">${amode ? 'To approve' : 'Needs you'}</h2>
+    ${needs.length ? needs : N.loaded ? html`<div class="st-clear">${svIc('ok')}<span><b>All clear</b><small>${amode ? 'Nothing waiting for approval.' : 'Nothing is waiting for you right now.'}</small></span></div>`
+      : html`<div class="st-skel"></div><div class="st-skel"></div>`}
+    ${tiles.length ? html`<h2 class="st-sec">Today so far</h2><div class="st-tiles">${tiles.map(([l, v]) => html`<button type="button" class="st-tile" data-act="stJob" data-j="reports"><small>${l}</small><b>${v}</b></button>`)}</div>` : ''}
+    ${amode ? '' : html`<h2 class="st-sec">Your jobs</h2><div class="st-grid">${jobs.map((j) => html`<button type="button" class="st-qa" data-act="stJob" data-j="${j.key}"><span class="st-nic pri">${svIc(j.ic)}</span><b>${j.name}</b><small>${j.note}</small></button>`)}</div>`}
   </div></main>`);
 }
 actions.stJob = (d) => staffApp(staff.bid, d.j);
@@ -8668,15 +8791,40 @@ actions.stRetry = () => staffApp(staffPath());
 const staffBar = Object.assign(document.createElement('nav'), { className: 'st-bar', hidden: true });
 staffBar.setAttribute('aria-label', 'Jobs');
 document.body.appendChild(staffBar);
+// The top of the staff app (redone 4 Dec 2026): the Admin | Staff switch for admins (switched many times a day, so it is
+// always in sight) and the person's initial, which opens a sheet with their name and Sign out. Above the screen.
+const staffHead = Object.assign(document.createElement('div'), { className: 'st-head', hidden: true });
+document.body.insertBefore(staffHead, root);
+const staffSheet = Object.assign(document.createElement('div'), { className: 'st-sheet-wrap', hidden: true });
+document.body.appendChild(staffSheet);
+const svInitial = (n) => (String(n ?? '').trim().match(/\p{L}|\d/u)?.[0] ?? '?').toUpperCase();
+/** The badge on each tab: what is waiting there. */
+const staffBadge = (k) => (k === 'approve' ? (staff.needs?.countsWaiting ?? 0) + (staff.needs?.purchases ?? 0) : staff.needs?.[k] ?? 0);
 function paintStaffBar() {
   const sv = ui.sv;
   const home = staff?.who && staffPath() && sv && ((sv.app === 'staff' && sv.screen === 'start') || (sv.app === 'count' && sv.screen === 'home') || (sv.app === 'proof' && sv.screen === 'list') || (sv.app === 'reports' && sv.screen === 'list') || (sv.app === 'approve' && sv.screen === 'list') || (!sv.app && sv.screen === 'list'));
-  staffBar.hidden = !home; document.body.classList.toggle('st-on', !!home);
-  if (!home) return;
+  staffBar.hidden = !home; staffHead.hidden = !home; document.body.classList.toggle('st-on', !!home);
+  if (!home) { staffSheet.hidden = true; return; }
   const jobs = staffJobsOf(staff.who.access); const now = sv.app === 'staff' ? '' : staff.job;
-  staffBar.innerHTML = asHtml(html`${jobs.length > 1 ? html`<div class="st-tabs">${[{ key: 'start', icon: '🏠', name: 'Start' }, ...jobs].map((j) => html`<button type="button" data-j="${j.key}" aria-current="${(j.key === 'start' ? !now : j.key === now) ? 'true' : 'false'}"><span aria-hidden="true">${j.icon}</span>${j.name}${staff.needs?.[j.key] ? html`<em class="st-n" aria-label="${staff.needs[j.key]} need you">${staff.needs[j.key]}</em>` : ''}</button>`)}</div>` : ''}
-    <div class="st-biz"><b>${staff.who.business}</b> · Staff</div>`);
+  const admin = staff.who.access.includes('admin');
+  const mode = staffMode();
+  document.body.classList.toggle('st-one', jobs.length < 2); staffBar.hidden = jobs.length < 2;
+  staffBar.innerHTML = asHtml(jobs.length > 1 ? html`<div class="st-tabs">${[{ key: 'start', ic: 'home', tab: 'Home' }, ...jobs].map((j) => {
+    const n = j.key === 'start' ? 0 : staffBadge(j.key); const on = j.key === 'start' ? !now : j.key === now;
+    return html`<button type="button" data-j="${j.key}" aria-current="${on ? 'page' : 'false'}"><span class="st-pi">${svIc(j.ic)}</span>${j.tab}${n ? html`<em class="st-n" aria-label="${n} waiting">${n > 99 ? '99+' : n}</em>` : ''}</button>`; })}</div>` : '');
+  staffHead.innerHTML = asHtml(html`<div class="st-hrow">${admin ? html`<div class="st-tg${mode === 'staff' ? ' st' : ''}" role="group" aria-label="Admin or Staff">${[['admin', 'Admin'], ['staff', 'Staff']].map(([m, l]) => html`<button type="button" data-act="stMode" data-m="${m}" aria-pressed="${mode === m}">${l}</button>`)}</div>` : html`<span class="st-biz">${staff.who.business}</span>`}
+      <button type="button" class="st-av" data-act="stMe" aria-label="${staff.who.name}: your name and Sign out">${svInitial(staff.who.name)}</button></div>
+    ${staff.job === 'approve' && now === 'approve' ? html`<div class="st-seg" role="tablist">${[['count', 'Counts', staff.needs?.countsWaiting], ['purchases', 'Purchases', staff.needs?.purchases]].map(([t, l, n]) => html`<button type="button" role="tab" data-act="stApprove" data-t="${t}" aria-selected="${(staff.approveTab ?? 'count') === t}">${l}${n ? html`<i>${n}</i>` : ''}</button>`)}</div>` : ''}`);
 }
+actions.stMe = () => {
+  staffSheet.hidden = false;
+  staffSheet.innerHTML = asHtml(html`<div class="st-dim" data-act="stMeX"></div><div class="st-sheet" role="dialog" aria-label="You"><div class="st-grab"></div>
+    <div class="st-who"><span class="st-av big">${svInitial(staff.who.name)}</span><div><b>${staff.who.name}</b><small>${staff.who.business}${staff.who.access.includes('admin') ? ` · Admin` : ''}</small></div></div>
+    <button type="button" class="st-opt bad" data-act="svOut">Sign out</button><button type="button" class="st-opt" data-act="stMeX">Close</button></div>`);
+};
+actions.stMeX = () => { staffSheet.hidden = true; };
+// The top and the sheet are outside the screen too: their taps go to the same actions.
+for (const el of [staffHead, staffSheet]) el.addEventListener('click', (ev) => { const b = ev.target.closest('[data-act]'); if (b && actions[b.dataset.act]) Promise.resolve(actions[b.dataset.act]({ ...b.dataset }, b)).catch((e) => alert(e.message)); });
 new MutationObserver(() => paintStaffBar()).observe(root, { childList: true });
 // The bar is outside the screens, so its taps are handled here.
 staffBar.addEventListener('click', (ev) => { const b = ev.target.closest('button[data-j]'); if (b) staffApp(staff.bid, b.dataset.j); });
@@ -9219,14 +9367,14 @@ async function proofApp(bid, job) {
 // count, the other tabs carry a strip that opens it, and the Staff app start screen shows the same count on the job.
 const NEED_ICON = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17h.01"/></svg>`;
 const pfNeedTab = (on, n, dot) => (n
-  ? html`<button type="button" class="pf-need${on ? ' on' : ''}" data-act="pfTab" data-t="n">${NEED_ICON}Needs you<span class="pf-n" aria-label="${n} waiting">${n}</span>${dot}</button>`
-  : html`<button type="button" class="${on ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you 0${dot}</button>`);
-const pfNeedStrip = (n, what, why) => (n ? html`<button type="button" class="pf-strip" data-act="pfTab" data-t="n">${NEED_ICON}<span>${n} ${n === 1 ? `${what} needs` : `${what}s need`} you · ${why}</span><span class="go">Open</span></button>` : '');
+  ? html`<button type="button" class="pf-need${on ? ' on' : ''}" data-act="pfTab" data-t="n">${NEED_ICON}To check<span class="pf-n" aria-label="${n} waiting">${n}</span>${dot}</button>`
+  : html`<button type="button" class="${on ? 'on' : ''}" data-act="pfTab" data-t="n">To check 0${dot}</button>`);
+const pfNeedStrip = (n, what, why) => (n ? html`<button type="button" class="pf-strip" data-act="pfTab" data-t="n">${NEED_ICON}<span>${n} ${n === 1 ? what : `${what}s`} to check · ${why}</span><span class="go">Open</span></button>` : '');
 /** What is pending under Needs you for a job, from what the proof screen loaded. */
 const pfNeedCount = (job, d) => (job === 'advances' ? (d?.advances ?? []).filter((x) => x.status === 'pending' || x.status === 'needs').length : (d?.needs ?? []).length);
 async function proofLoad() {
   const sv = ui.sv;
-  try { sv.d = await serveCall('GET', `/serve/proof?job=${sv.job === 'advances' ? 'booking' : 'desk'}`); sv.err = null; if (staff) (staff.needs ??= {})[sv.job] = pfNeedCount(sv.job, sv.d); }
+  try { sv.d = await serveCall('GET', `/serve/proof?job=${sv.job === 'advances' ? 'booking' : 'desk'}`); sv.err = null; if (staff) { (staff.needs ??= {})[sv.job] = pfNeedCount(sv.job, sv.d); if (sv.job === 'proof') staff.needs.proofWaiting = (sv.d?.waiting ?? []).length; } }
   catch (e) { if (e.status === 401) { stopProofApp(); return staffApp(sv.bid, sv.job); } sv.err = e.message; }
   if (ui.sv === sv && sv.screen === 'list') paintProof();
 }
@@ -9235,7 +9383,7 @@ function paintProof() {
   const d = sv.d;
   const desk = sv.job === 'proof';
   const now = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
-  const head = html`<header class="pf-top"><span class="t">${desk ? 'Payment proof · Reception' : `Booking advances · ${d?.name ?? staff?.who?.name ?? ''}`}</span>
+  const head = html`<header class="pf-top"><span class="t">${desk ? 'Payment proof' : 'Booking advances'}</span>
     <span class="s">${desk ? (d?.shiftDay ? `Shift of ${pfDay(d.shiftDay)} (till 8 am) · now ${now}` : `Now ${now}`) : pfDay(d?.shiftDay ?? '')}</span>
     ${sv.screen === 'list' ? html`<button type="button" class="pf-out" data-act="svOut">Sign out</button>` : ''}</header>`;
   if (!d) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${sv.err ?? 'Loading…'}</p></main>`); return; }
@@ -9296,7 +9444,7 @@ function proofDesk(sv, d) {
       : card ? [['part_cash', `Rest in cash (${rs(Math.abs(u.diffPaise ?? 0))})`], ['discount', 'Discount'], ['wrong', wrong]]
       : [['discount', 'Discount'], ['part_cash', `${rs(Math.abs(u.diffPaise ?? 0))} paid in cash`], ['wrong', wrong]];
     const many = Array.isArray(u.shots) && u.shots.length > 1;
-    return html`<div class="sv-body pf-body">${bills}<div class="pf-toast warn">In Needs you: ${many ? pfShotText(u) || `${u.shots.length} screenshots` : `${card ? 'card slip' : 'screenshot'} ${rs(u.amountPaise ?? 0)}`}${many ? ` = ${rs(u.amountPaise ?? 0)}` : ''}, ticked ${rs(u.tickedPaise ?? 0)}</div>
+    return html`<div class="sv-body pf-body">${bills}<div class="pf-toast warn">To check: ${many ? pfShotText(u) || `${u.shots.length} screenshots` : `${card ? 'card slip' : 'screenshot'} ${rs(u.amountPaise ?? 0)}`}${many ? ` = ${rs(u.amountPaise ?? 0)}` : ''}, ticked ${rs(u.tickedPaise ?? 0)}</div>
       ${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
       ${many ? pfShots(u) : u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">${card ? 'See the slip' : 'See the screenshot'}</button>` : ''}
       <div class="pf-ask">Why ${rs(Math.abs(u.diffPaise ?? 0))} ${more ? 'more' : 'less'}?</div>
@@ -9338,7 +9486,7 @@ function proofDesk(sv, d) {
   const needs = pfFilter(d.needs ?? [], q2); const done = pfFilter(d.done ?? [], q2);
   const none = (empty) => html`<div class="pf-quiet">${q2.length >= 2 ? 'Nothing found.' : empty}</div>`;
   if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row pf-needrow" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${pfWho(u)}${pfShotText(u) ? html`<br><span class="m">${pfShotText(u)}</span>` : ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}<br><span class="m pf-why">${u.diffPaise == null ? (u.note ?? 'Bookr could not use this screenshot') : `${rs(Math.abs(u.diffPaise))} ${u.diffPaise > 0 ? 'more' : 'less'} than the bill · say why`}</span>${u.diffPaise != null && u.note ? html`<br><span class="m">${u.note}</span>` : ''}${pfThreads() && u.threadCount ? html`<br><span class="m">Thread (${u.threadCount})</span>` : ''}${pfThreadTag(u)}</span></button>`)
-    : none('Nothing needs you.');
+    : none('Nothing to check.');
   else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x, i) => html`${i ? ' + ' : ''}${pfNo(x.no)}`)}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}${pfWho(u) ? ` · ${pfWho(u)}` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfShotText(u) ? ` · ${pfShotText(u)}` : ''}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
       ${pfNoteLine(u)}
       ${u.id ? html`<br>${Array.isArray(u.shots) && u.shots.length > 1 ? u.shots.map((x, i) => html`${i ? ' · ' : ''}<button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}" data-n="${i + 1}">See ${u.mode === 'card' ? 'slip' : 'screenshot'} ${i + 1}</button>`)
@@ -9380,7 +9528,7 @@ const pfSentHit = (u, q) => {
   return words.includes(t) || (num.length >= 3 && (amts.includes(num) || words.replace(/\D+/g, ' ').split(' ').some((w) => w.length >= 3 && w.includes(num))));
 };
 function pfSentHits(d, q) {
-  const hits = [['n', 'Needs you', d.needs], ['r', 'Reading', d.reading], ['d', 'Done', d.done]]
+  const hits = [['n', 'To check', d.needs], ['r', 'Reading', d.reading], ['d', 'Done', d.done]]
     .flatMap(([t, name, list]) => (list ?? []).filter((u) => pfSentHit(u, q)).map((u) => ({ t, name, u })));
   if (!hits.length) return '';
   return html`<div class="pf-gh"><span>Already has a screenshot · ${hits.length}</span></div>${hits.map(({ t, name, u }) => html`<button type="button" class="pf-row pf-found${t === 'n' ? ' pf-needrow' : ''}" data-act="pfFound" data-t="${t}" data-id="${u.id}">
@@ -9397,7 +9545,7 @@ function pfOlderHits(d, groups) {
   const older = (groups ?? []).flatMap((g) => (Array.isArray(g.proved) ? g.proved : []))
     .filter((p) => p?.uploadId && !known.has(String(p.uploadId)) && !seen.has(p.uploadId) && seen.add(p.uploadId));
   if (!older.length) return '';
-  const where = (st) => (st === 'needs' ? '⚠ Needs you' : st === 'reading' ? 'Reading' : st === 'explained' ? 'Reason given' : '✓ Done');
+  const where = (st) => (st === 'needs' ? '⚠ To check' : st === 'reading' ? 'Reading' : st === 'explained' ? 'Reason given' : '✓ Done');
   return html`<div class="pf-gh"><span>Earlier this week · ${older.length}</span></div>${older.map((p) => { const its = p.items ?? []; const need = p.status === 'needs';
     return html`<button type="button" class="pf-row pf-found${need ? ' pf-needrow' : ''}" data-act="pfSeeShot" data-id="${p.uploadId}">
     <span class="grow"><b>${its.map((x) => x.no).join(' + ')}</b>${its[0] && (its[0].place || its[0].guest) ? ` · ${[...new Set(its.map((x) => x.place).filter(Boolean))].join(', ')}${its[0].guest ? ` · ${its[0].guest}` : ''}` : ''}<br>
@@ -9413,12 +9561,12 @@ actions.pfFound = (d) => {
 function pfAdvSentHits(hits) {
   if (!hits.length) return '';
   return html`<div class="pf-gh"><span>Already has a screenshot · ${hits.length}</span></div>${hits.map(([t, x]) => html`<button type="button" class="pf-row pf-found${t === 'n' ? ' pf-needrow' : ''}" data-act="pfTab" data-t="${t}">
-    <span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo}</span><br><span class="m${t === 'n' ? ' warn pf-why' : ''}">${t === 'n' ? `⚠ Needs you · ${x.note ?? 'Bookr could not confirm'}` : `✓ Done${x.receiptNo ? ` · ${x.receiptNo}` : ''}`}</span></span>
+    <span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo}</span><br><span class="m${t === 'n' ? ' warn pf-why' : ''}">${t === 'n' ? `⚠ To check · ${x.note ?? 'Bookr could not confirm'}` : `✓ Done${x.receiptNo ? ` · ${x.receiptNo}` : ''}`}</span></span>
     <span class="amt">${rs(x.amountPaise)}</span></button>`)}`;
 }
 // Several bookings on one screenshot, several screenshots on one advance (4 Dec 2026). Bookr takes them from c68c928;
 // set false to go back to one booking and one screenshot.
-const ADV_MULTI = false;   // on once Bookr c68c928 (several bookings per screenshot) is live
+const ADV_MULTI = true;   // Bookr side live 4 Dec 2026 (59784546)
 function proofAdvances(sv, d) {
   if (sv.screen === 'thread') return pfThreadView(sv);
   const advs = d.advances ?? [];
@@ -9450,7 +9598,7 @@ function proofAdvances(sv, d) {
     const x = g[0]; const booked = g.reduce((t, y) => t + y.amountPaise, 0); const read = x.readPaise;
     const diff = read != null ? read - booked : null; const less = diff != null && diff < 0;
     return html`<div class="sv-body pf-body"><div class="m"><b>${x.guestName}</b> · ${g.map((y) => `${y.bookingNo} ${rs(y.amountPaise)}`).join(' + ')}</div>
-      <div class="pf-toast warn">In Needs you: ${read != null ? `screenshot ${rs(read)}, ${g.length > 1 ? 'bookings' : 'booking'} ${rs(booked)}` : x.note ?? 'Bookr could not use this screenshot.'}</div>
+      <div class="pf-toast warn">To check: ${read != null ? `screenshot ${rs(read)}, ${g.length > 1 ? 'bookings' : 'booking'} ${rs(booked)}` : x.note ?? 'Bookr could not use this screenshot.'}</div>
       ${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
       ${pfShots(x)}<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${x.uploadId}">See the screenshot</button>
       ${diff ? html`<div class="pf-ask">Why ${rs(Math.abs(diff))} ${less ? 'less' : 'more'}?</div>
@@ -9476,7 +9624,7 @@ function proofAdvances(sv, d) {
     list = rows.length ? rows.map((g) => { const x = g[0]; const many = g.length > 1;
       return html`<div class="pf-row pf-needrow" style="display:grid;gap:4px;cursor:pointer" data-act="pfAdvOpen" data-id="${x.uploadId ?? ''}"><span>${many ? html`<b>${x.guestName}</b> · ${g.length} bookings<br><span class="m">${g.map((y) => `${y.bookingNo} ${rs(y.amountPaise)}`).join(' · ')}</span>` : head(x)}${pfNoteLine(x)}<br><span class="m warn pf-why">${x.note ?? 'Pending: correct the amount in Djubo'}</span></span>
       <span class="amt" style="justify-self:end">${rs(g.reduce((t, y) => t + y.amountPaise, 0))}</span>${pfShots(x)}${links(x, Array.isArray(x.shots) && x.shots.length > 1 ? 'See the screenshots' : undefined)}
-      ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvOpen" data-id="${x.uploadId}">${x.readPaise != null && x.readPaise !== g.reduce((t, y) => t + y.amountPaise, 0) ? `Why ${rs(Math.abs(x.readPaise - g.reduce((t, y) => t + y.amountPaise, 0)))} ${x.readPaise < g.reduce((t, y) => t + y.amountPaise, 0) ? 'less' : 'more'}? Open` : 'Open'}</button>` : ''}</div>`; }) : none('Nothing needs you.');
+      ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvOpen" data-id="${x.uploadId}">${x.readPaise != null && x.readPaise !== g.reduce((t, y) => t + y.amountPaise, 0) ? `Why ${rs(Math.abs(x.readPaise - g.reduce((t, y) => t + y.amountPaise, 0)))} ${x.readPaise < g.reduce((t, y) => t + y.amountPaise, 0) ? 'less' : 'more'}? Open` : 'Open'}</button>` : ''}</div>`; }) : none('Nothing to check.');
   } else if (tab === 'd') {
     const xs = done.filter(hit);
     list = xs.length ? xs.map((x) => html`<div class="pf-row" style="display:grid;gap:4px"><span>${head(x)}<br><span class="m">${x.mode === 'bank' ? 'bank transfer' : 'UPI'} · confirmed${x.receiptNo ? ` · ${x.receiptNo}` : ''}</span>${pfNoteLine(x)}</span>
@@ -9530,17 +9678,27 @@ actions.pfBill = async (d, el, ev) => {
 };
 actions.pfSeeShot = (d) => pfView(`/api/serve/proof/uploads/${encodeURIComponent(d.id)}/file${d.n ? `?n=${encodeURIComponent(d.n)}` : ''}`, 'Payment screenshot');
 async function pfView(path, alt) {
-  const r = await fetch(path, { credentials: 'same-origin' });
-  if (!r.ok) throw new ApiError(r.status === 401 ? 'Please sign in with your PIN.' : 'It could not be opened.', r.status);
-  const blob = await r.blob();
-  const url = URL.createObjectURL(blob);
+  // The viewer opens at once with "Opening…", and the photo fills in when it arrives (speed, 4 Dec 2026): a big
+  // screenshot took up to 7 s to download, and the screen looked stuck meanwhile.
   const box = document.createElement('div');
   box.className = 'pf-view';
-  box.innerHTML = asHtml(html`<div class="pf-view-in">${blob.type === 'application/pdf' ? html`<iframe src="${url}" title="Payment proof"></iframe>` : html`<img src="${url}" alt="${alt}">`}</div>
-    <button type="button" class="pf-view-x">Close</button>`);
-  const close = () => { box.remove(); URL.revokeObjectURL(url); };
+  box.innerHTML = asHtml(html`<div class="pf-view-in"><p class="pf-view-wait">Opening…</p></div><button type="button" class="pf-view-x">Close</button>`);
+  let url = null;
+  let closed = false;
+  const close = () => { closed = true; box.remove(); if (url) URL.revokeObjectURL(url); };
   box.addEventListener('click', (ev) => { if (ev.target === box || ev.target.closest('.pf-view-x')) close(); });
   document.body.appendChild(box);
+  const inner = box.querySelector('.pf-view-in');
+  try {
+    const r = await fetch(path, { credentials: 'same-origin' });
+    if (!r.ok) throw new ApiError(r.status === 401 ? 'Please sign in with your PIN.' : 'It could not be opened.', r.status);
+    const blob = await r.blob();
+    if (closed) return;
+    url = URL.createObjectURL(blob);
+    inner.innerHTML = asHtml(blob.type === 'application/pdf' ? html`<iframe src="${url}" title="Payment proof"></iframe>` : html`<img src="${url}" alt="${alt}" decoding="async">`);
+  } catch (e) {
+    if (!closed) inner.innerHTML = asHtml(html`<p class="pf-view-wait">${e.message || 'It could not be opened.'}</p>`);
+  }
 };
 actions.pfTickAll = (d) => {
   const refs = d.refs.split(',').filter(Boolean);
@@ -9787,6 +9945,8 @@ function phoneSignIn(sv, title) {
     <div class="sv-pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((d) => (d ? html`<button type="button" data-act="svKey" data-k="${d}" aria-label="${d === '⌫' ? 'Delete' : d}">${d}</button>` : html`<span></span>`))}</div>
     <p class="small quiet">Only the PIN the owner gave you for your phone works here. Ask the manager if you have none.</p></div></main>`;
 }
+/** A table or room in two or three letters for the KOT badge: "Table 4" → T4, "Room 212" → R212, else the first letters. */
+const svShort = (p) => { const m = String(p ?? '').match(/^\s*(\S)\S*\s+(\S{1,4})/); return m ? `${m[1].toUpperCase()}${m[2]}` : String(p ?? '').slice(0, 3); };
 function paintServe() {
   if (ui.sv.app === 'count') return paintCount();
   if (ui.sv.app === 'staff') return paintStaff();
@@ -9819,16 +9979,19 @@ function paintServe() {
     return;
   }
   const recent = (d?.recent ?? []).filter((r) => r.undoUntil > Date.now());
-  root.innerHTML = asHtml(html`<main class="sv">${top(`Serve · ${d?.server.name ?? ''}`, true)}<div class="sv-body">
-    <div class="row between"><b>Running KOTs</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : `${d.business} · ${time(d.now)}`}</span></div>
+  root.innerHTML = asHtml(html`<main class="sv">${top('Serve', true)}<div class="sv-body">
+    <div class="row between"><b>Waiting${d.kots.length ? ` · ${d.kots.length}` : ''}</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : `Oldest first · ${time(d.now)}`}</span></div>
     ${sv.pending.length ? html`<div class="msg warn"><div class="row between"><span>${plural(sv.pending.length, 'photo')} not sent.</span><button class="btn" type="button" data-act="svRetry">Retry</button></div></div>` : ''}
     ${recent.map((r) => html`<div class="msg ok"><div class="row between"><span>${r.place}: ${plural(r.items, 'item')} served at ${time(r.at)}</span><button class="btn" type="button" data-act="svUndo" data-b="${r.batch}">Undo</button></div>
       <span class="small">Undo is here for 2 minutes. After that, ask a manager.</span></div>`)}
-    ${d.kots.length ? d.kots.map((k) => { const left = k.items.filter((i) => i.servedAt === null); return html`<div class="sv-kot ${k.state}">
-      <div class="row between"><span><b>${k.place} · KOT ${k.kotNo}</b><span class="small quiet"> · ${time(k.sentAt)}</span></span>${svChip(left.sort((a, b) => a.leftMins - b.leftMins)[0])}</div>
+    ${d.kots.length ? d.kots.slice().sort((a, b) => a.sentAt - b.sentAt).map((k) => { const left = k.items.filter((i) => i.servedAt === null);
+      // Minutes since the KOT went (owner, 4 Dec 2026): green under 15, amber 15 to 30, red over 30.
+      const mins = Math.max(0, Math.floor(((d.now ?? Date.now()) - k.sentAt) / 60_000)); const age = mins >= 30 ? 'b' : mins >= 15 ? 'w' : 'ok';
+      return html`<div class="sv-kot ${k.state} age-${age}">
+      <div class="sv-kh"><span class="sv-tb">${svShort(k.place)}</span><span class="grow"><b>${k.place}</b><span class="small quiet">KOT ${k.kotNo} · ${time(k.sentAt)}</span></span><span class="sv-age">${mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`}</span></div>
       <ul class="sv-items">${k.items.map((i) => (i.servedAt !== null ? html`<li class="done"><span><span class="sv-tick" aria-hidden="true">✓</span> ${i.qty} × ${i.name}</span><span class="small">served ${time(i.servedAt)}</span></li>`
         : html`<li><span>${i.qty} × ${i.name}</span></li>`))}</ul>
-      <div class="sv-btns"><button class="btn pri" type="button" data-act="svOpen" data-id="${k.kotId}" data-whole="1">${left.length > 1 ? 'Complete' : 'Served'}</button>${left.length > 1 ? html`<button class="btn" type="button" data-act="svOpen" data-id="${k.kotId}" data-whole="0">Part</button>` : ''}</div></div>`; })
+      <div class="sv-btns"><button class="btn pri" type="button" data-act="svOpen" data-id="${k.kotId}" data-whole="1">Mark served</button>${left.length > 1 ? html`<button class="btn" type="button" data-act="svOpen" data-id="${k.kotId}" data-whole="0">Part</button>` : ''}</div></div>`; })
       : html`<p class="quiet">Nothing waiting.</p>`}</div></main>`);
 }
 actions.svKey = async (d) => {
@@ -9849,7 +10012,7 @@ actions.svPhoneGo = () => {
   paintServe();
 };
 actions.svPhoneChange = () => { ui.sv.askPhone = true; ui.sv.pin = ''; ui.sv.err = null; paintServe(); };
-actions.svOut = async () => { await serveCall('POST', '/serve/signout', {}).catch(() => {}); if (staff) staff.job = ''; await staffApp(staffPath()); };
+actions.svOut = async () => { staffSheet.hidden = true; await serveCall('POST', '/serve/signout', {}).catch(() => {}); if (staff) staff.job = ''; await staffApp(staffPath()); };
 actions.svOpen = (d) => { Object.assign(ui.sv, { screen: 'kot', open: d.id, whole: d.whole === '1', ticks: {}, shot: null, shotUrl: null, err: null }); paintServe(); };
 actions.svBack = () => { ui.sv.screen = 'list'; paintServe(); ui.sv.tick(); };
 actions.svTick = (d, el) => { ui.sv.ticks[d.n] = el.checked; };
@@ -10023,14 +10186,14 @@ function caSync() { const el = document.getElementById('caSync'); if (el) el.inn
 function paintCount() {
   const sv = ui.sv;
   const top = (title, out) => html`<header class="sv-top"><span>${title}</span>${out ? html`<button type="button" data-act="svOut">Sign out</button>` : ''}</header>`;
-  if (sv.screen === 'loading') { root.innerHTML = asHtml(html`<main class="sv">${top('Bar Count')}<p class="sv-body quiet">Loading…</p></main>`); return; }
+  if (sv.screen === 'loading') { root.innerHTML = asHtml(html`<main class="sv">${top('Count')}<p class="sv-body quiet">Loading…</p></main>`); return; }
   if (sv.screen === 'pin') { root.innerHTML = asHtml(phoneSignIn(sv, 'Bar Count')); return; }
   if (sv.screen === 'noaccess') { root.innerHTML = asHtml(html`<main class="sv">${top('Bar Count', true)}<p class="sv-body">${sv.err ?? 'You are not set up for the Bar Count app. Ask the owner.'}</p></main>`); return; }
   const me = sv.me;
   if (sv.screen === 'count' && sv.ck) return paintCountSheet(top);
   if (sv.screen === 'check' && sv.ck) return paintCountCheck(top);
   if (sv.screen === 'sent') {
-    root.innerHTML = asHtml(html`<main class="sv">${top('Bar Count · sent', true)}<div class="sv-body sv-pin">
+    root.innerHTML = asHtml(html`<main class="sv">${top('Count sent', true)}<div class="sv-body sv-pin">
       <h2 style="margin:0">Sent to the owner</h2><p>${sv.sentText ?? ''}</p>
       <p class="small quiet">If the owner sends rows back, they show here marked "count again".</p>
       <button class="btn pri big wide" type="button" data-act="caHome" style="width:min(320px,100%)">Done</button></div></main>`);
@@ -10042,23 +10205,36 @@ function paintCount() {
   const lastWord = { draft: 'not sent yet', sent_back: 'sent back', waiting: 'waiting for approval', approved: 'approved' };
   // An admin in Admin mode sees only the approving (the Staff side keeps counting); everyone else sees the screen as before.
   if (me.person.access.includes('admin') && staffMode() === 'admin' && me.person.access.includes('approve_counts')) return paintCountApprovals(top);
-  root.innerHTML = asHtml(html`<main class="sv">${top(`Bar Count · ${me?.person.name ?? ''}`, true)}<div class="sv-body">
-    <div class="row between"><b>${me.business}</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : dateTime(me.now)}</span></div>
+  // Bar · Kitchen · Supplier bill (owner, 4 Dec 2026): one switch over the stores this person counts, and the supplier bill.
+  const stores = [...new Set(me.lists.map((l) => l.store))];
+  const billOk = me.person.access.includes('bar_count') || me.person.access.includes('admin');
+  const segs = [...stores, ...(billOk ? ['__bill'] : [])];
+  if (!segs.includes(sv.cseg)) sv.cseg = segs[0];
+  const seg = segs.length > 1 ? sv.cseg : null;
+  const listsIn = seg && seg !== '__bill' ? me.lists.filter((l) => l.store === seg) : me.lists;
+  const names = new Set(listsIn.map((l) => l.name));
+  const mineIn = seg && seg !== '__bill' ? me.mine.filter((k) => !k.list || names.has(k.list)) : me.mine;
+  const badge = (st) => me.mine.filter((k) => (k.status === 'sent_back' || k.status === 'draft') && me.lists.some((l) => l.store === st && l.name === k.list)).length;
+  const segBar = seg ? html`<div class="st-seg2" role="tablist">${segs.map((x) => html`<button type="button" role="tab" class="${x === seg ? 'on' : ''}" data-act="caSeg" data-s="${x}">${x === '__bill' ? 'Supplier bill' : x}${x !== '__bill' && badge(x) ? html`<i>${badge(x)}</i>` : ''}</button>`)}</div>` : '';
+  const billCard = html`<button class="ca-card" type="button" data-act="puOpen"><span><b>Receive a supplier bill</b></span><span class="small quiet">Photograph the bill, check the lines, and it goes into the Bar store</span></button>`;
+  root.innerHTML = asHtml(html`<main class="sv">${top('Count', true)}<div class="sv-body">
+    ${segBar}
+    ${sv.offline ? html`<p class="small quiet">Not connected: trying again</p>` : ''}
     ${sv.err ? html`<p class="sv-err" role="alert">${sv.err}</p>` : ''}
-    ${me.mine.length ? html`<h3 style="margin:0">Your counts</h3>${me.mine.map((k) => html`<button class="ca-card ${k.status}" type="button" data-act="caOpen" data-id="${k.id}" ${k.status === 'waiting' ? 'disabled' : ''}>
+    ${seg === '__bill' ? billCard : html`
+    ${mineIn.length ? html`<h3 class="st-sec">Your counts</h3>${mineIn.map((k) => html`<button class="ca-card ${k.status}" type="button" data-act="caOpen" data-id="${k.id}" ${k.status === 'waiting' ? 'disabled' : ''}>
       <span class="row between"><b>${k.list ?? 'Count'} · ${caDay(k.day)}</b><span class="status ${statusOf[k.status][0]}">${statusOf[k.status][1]}</span></span>
       <span class="small quiet">Started ${time(k.createdAt)} · ${plural(k.rows, 'row')} counted${k.again ? ` · ${plural(k.again, 'item')} to count again` : ''}</span>
       ${k.note ? html`<span class="small">Owner: ${k.note}</span>` : ''}</button>`)}` : ''}
-    ${me.lists.length ? html`<h3 style="margin:0">Start a count</h3>${me.lists.map((l) => html`<button class="ca-card" type="button" data-act="caStart" data-id="${l.id}">
+    ${listsIn.length ? html`<h3 class="st-sec">Start a count</h3>${listsIn.map((l) => html`<button class="ca-card" type="button" data-act="caStart" data-id="${l.id}">
       <span><b>${l.name}</b></span><span class="small quiet">${l.store} · ${plural(l.items, 'item')}</span>
       <span class="small">${l.last ? `Last counted ${caDay(l.last.day)}${l.last.by ? `, by ${l.last.by}` : ''} · ${lastWord[l.last.status] ?? l.last.status}` : 'Not counted in the last week'}</span></button>`)}`
       : me.person.access.some((a) => a.endsWith('_count')) ? html`<p class="quiet">No count list yet. The manager makes one in Stock › Count.</p>` : ''}
-    ${me.person.access.includes('approve_counts') ? html`<h3 style="margin:0">Waiting for approval</h3>${me.waiting.length ? me.waiting.map((k) => html`<button class="ca-card" type="button" data-act="caCheck" data-id="${k.id}">
+    ${me.person.access.includes('approve_counts') ? html`<h3 class="st-sec">Waiting for approval</h3>${me.waiting.length ? me.waiting.map((k) => html`<button class="ca-card" type="button" data-act="caCheck" data-id="${k.id}">
       <span class="row between"><b>${k.list ?? k.store} · ${caDay(k.day)}</b><span class="small">${plural(k.rows, 'row')}</span></span>
       <span class="small quiet">By ${k.byName ?? '—'} · sent ${time(k.sentAt)}</span></button>`) : html`<p class="quiet">Nothing waiting.</p>`}
       <p class="small quiet">A count left waiting stops nothing: the next count and the day close go ahead.</p>` : ''}
-    ${me.person.access.includes('bar_count') || me.person.access.includes('admin') ? html`<h3 style="margin:0">Bar purchase</h3>
-      <button class="ca-card" type="button" data-act="puOpen"><span><b>Receive a supplier bill</b></span><span class="small quiet">Photograph the bill, check the lines, and it goes into the Bar store</span></button>` : ''}
+    ${billOk && !seg ? html`<h3 class="st-sec">Bar purchase</h3>${billCard}` : ''}`}
     <p class="small quiet">Counts show here for a week. Older ones stay on the PC.</p>
   </div></main>`);
 }
@@ -10092,6 +10268,7 @@ const clock12 = (hm) => { const [h, m] = hm.split(':').map(Number); return `${h 
 const cameAtOf = (v) => { const ms = v ? Date.parse(`${v}:00+05:30`) : NaN; return Number.isFinite(ms) && ms < Date.now() - 15 * 60_000 ? ms : undefined; };
 const cameField = (where, v) => html`<label class="f">Goods came on<input class="in" type="datetime-local" ${where === 'phone' ? html`data-pu="came"` : html`data-model="rcCame"`} value="${v ?? localDT(Date.now())}" min="${localDT(Date.now() - 7 * 86_400_000)}" max="${localDT(Date.now())}"></label>`;
 async function puLoad() { ui.sv.pu = { ...(ui.sv.pu ?? {}), data: await serveCall('GET', '/serve/purchase') }; }
+actions.caSeg = (d) => { ui.sv.cseg = d.s; paintCount(); };
 actions.puOpen = async () => { const sv = ui.sv; sv.screen = 'pu'; sv.pu = { msg: null }; paintCount(); try { await puLoad(); } catch (e) { sv.pu.msg = e.message; } paintCount(); };
 actions.puHome = async () => { const sv = ui.sv; sv.screen = 'pu'; sv.pu.msg = null; paintCount(); try { await puLoad(); } catch (e) { sv.pu.msg = e.message; } paintCount(); };
 /** The read bill as lines to check: each with its stock item (if matched), packs, price a pack and the line as printed. */
@@ -10581,14 +10758,18 @@ function staffPage() {
       <div class="stcell">${boss ? html`${sw(true, 'stCredit', st.id, `${st.name} gives credit`, true)}<span class="quiet small">always</span>`
         : st.role === 'captain' ? html`${sw(false, 'stCredit', st.id, `${st.name} gives credit`, true)}<span class="quiet small">no payments</span>`
         : html`${sw(stGivesCredit(st), 'stCredit', st.id, `${st.name} gives credit`, !st.active)}${stGivesCredit(st) ? html`<label class="stcap">up to ₹<input class="in" inputmode="decimal" data-model="stCap_${st.id}" data-act-change="stCapSave" data-id="${st.id}" value="${ui[`stCap_${st.id}`] ?? (cap ? String(cap / 100) : '')}" placeholder="no limit" aria-label="${st.name}: credit up to"> a bill</label>` : html`<span class="quiet small">Off</span>`}`}</div>
+      ${[['pay_change', 'changes payment mode'], ['receipt_cancel', 'cancels receipts']].map(([k, what]) => html`<div class="stcell">${st.role === 'owner' ? html`${sw(true, 'stTick', st.id, `${st.name} ${what}`, true)}<span class="quiet small">always</span>`
+        : st.role === 'captain' ? html`${sw(false, 'stTick', st.id, `${st.name} ${what}`, true)}<span class="quiet small">no payments</span>`
+        : html`<button type="button" class="sw${stHas(st, k) ? ' on' : ''}" ${st.active ? '' : 'disabled'} data-act="stTick" data-id="${st.id}" data-k="${k}" role="switch" aria-checked="${stHas(st, k)}" aria-label="${st.name} ${what}"></button>`}</div>`)}
       <div class="stcell">${sw(!!st.countApprove, 'stCount', st.id, `${st.name} approves counts`, st.role === 'owner' || !st.active)}${st.role === 'owner' ? html`<span class="quiet small">always</span>` : ''}</div>
       <div class="stcell small">${st.role === 'owner' ? html`<span class="quiet">everything</span>` : html`${apSummary(st)} <button class="linkbtn" type="button" data-act="apEdit" data-id="${st.id}">${ui.apFor === st.id ? 'Editing' : 'Edit'}</button>`}</div>
       <div class="stacts"><button class="btn sm" type="button" data-act="staffEdit" data-id="${st.id}">Edit</button></div></div>`;
   };
-  const head = html`<div class="strow sthead"><span>Person</span><span class="stnew">Give credit</span><span>Approve counts</span><span>May approve</span><span></span></div>`;
+  const head = html`<div class="strow sthead"><span>Person</span><span>Give credit</span><span class="stnew">Change payment mode</span><span class="stnew">Cancel receipts</span><span>Approve counts</span><span>May approve</span><span></span></div>`;
   const group = (title, xs) => (xs.length ? html`<div class="stgrp">${title}</div><div class="stlist">${head}${xs.map(row)}</div>` : '');
   const shown = people.filter((x) => stMatch(x.name, x.role, x.email));
   const by = (roles) => shown.filter((x) => roles.includes(x.role)).sort((a, z) => (z.active - a.active) || a.name.localeCompare(z.name));
+  if (ui.apFor && ui.staff.some((x) => x.id === ui.apFor)) return html`${errorBox()}${apEditor()}`;
   return html`${errorBox()}
     <div class="sttop"><h2>Staff and PINs</h2><span class="grow"></span><input class="in" type="search" data-model="stQ" data-live value="${ui.stQ ?? ''}" placeholder="Search a name, role or job" aria-label="Search people" style="max-width:260px">
       <button class="btn pri" type="button" data-act="stAdd">+ Add person</button></div>
@@ -10607,8 +10788,7 @@ function staffPage() {
     <section class="stsec"><div class="stsh"><h3>Counter staff</h3><span class="small quiet">PIN at the billing PC · switches save at once</span></div>
       ${group('Owner and managers', by(['owner', 'manager']))}${group('Cashiers and captains', by(['cashier', 'captain']))}
       ${shown.length ? '' : html`<p class="quiet">Nobody matches.</p>`}
-      <p class="small quiet">Give credit: puts a bill on a credit account, or opens a new one, with their own PIN, up to the amount if set (empty = no limit). Others need a manager's PIN. Owners and managers always may. The account's own credit limit applies to everyone. Approve counts: may approve a stock count, or send rows back. May approve: other steps they may approve with their own PIN; each shows on the Daily check.</p>
-      ${ui.apFor ? apEditor() : ''}
+      <p class="small quiet">Give credit: puts a bill on a credit account, or opens a new one, with their own PIN, up to the amount if set (empty = no limit). Others need a manager's PIN. Owners and managers always may. The account's own credit limit applies to everyone. Change payment mode: may change a payment from cash to UPI or card (and back) on its bill or receipt page, also after it has gone to Bookr, until that cash is handed over; after the day closes it is changed in Bookr. Cancel receipts: may cancel a receipt taken by mistake, the same day. Both with their own PIN; others need a manager's PIN at the counter. Approve counts: may approve a stock count, or send rows back. May approve: other steps they may approve with their own PIN; each shows on the Daily check.</p>
       <div class="stcard"><h4>Discount a cashier may give alone</h4><form class="row" style="align-items:end"><label class="f">Discount a cashier may give alone (%)<input class="in" inputmode="numeric" data-model="discLimit" value="${ui.discLimit ?? (me.business.disc_limit_bp ?? 1000) / 100}" style="width:120px"></label>
         <button class="btn" type="submit" data-act="discLimitSave" data-submit>Save</button></form><p class="small quiet">Above this, a manager's PIN is needed (or the cashier's own, if ticked in May approve).</p></div>
       ${ui.supportInfo ? supportPanel() : ''}</section>
@@ -10624,6 +10804,19 @@ async function stSaveCredit(st, on, capText) {
 }
 actions.stCredit = async (d) => { const st = ui.staff.find((x) => x.id === d.id); if (!st || st.role !== 'cashier') return; delete ui[`stCap_${st.id}`]; await stSaveCredit(st, !stGivesCredit(st), null); };
 actions.stCapSave = async (d, el) => { const st = ui.staff.find((x) => x.id === d.id); if (st && stGivesCredit(st)) await stSaveCredit(st, true, el.value); };
+/** One tick on or off from its switch (4 Dec 2026): Change payment mode or Cancel receipts. A manager with nothing set has
+ *  every tick, so switching one off keeps all the others. Limits already set are kept. */
+const stHas = (st, k) => st.role === 'owner' || (st.role === 'manager' && !st.approves?.limited) || !!st.approves?.keys?.[k];
+actions.stTick = async (d) => {
+  const st = ui.staff.find((x) => x.id === d.id);
+  if (!st || !d.k || !['manager', 'cashier'].includes(st.role)) return;
+  const base = st.role === 'manager' && !st.approves?.limited ? ui.apList.map((a) => a.key) : Object.keys(st.approves?.keys ?? {});
+  const on = !stHas(st, d.k);
+  const keys = Object.fromEntries(base.filter((k) => k !== d.k).map((k) => [k, { cap: st.approves?.keys?.[k]?.capPaise ? String(st.approves.keys[k].capPaise / 100) : null }]));
+  if (on) keys[d.k] = { cap: st.approves?.keys?.[d.k]?.capPaise ? String(st.approves.keys[d.k].capPaise / 100) : null };
+  const r = await api('PUT', `${B()}/staff/${st.id}/approves`, { keys, nightOnly: !!st.approves?.nightOnly });
+  st.approves = r.approves; ui.stSaved = st.id; rerender();
+};
 actions.stCount = async (d) => {
   const s = ui.staff.find((x) => x.id === d.id);
   await api('PUT', `${B()}/staff/${s.id}/count-approve`, { on: !s.countApprove }); s.countApprove = s.countApprove ? 0 : 1; ui.stSaved = s.id; rerender();
@@ -10684,6 +10877,13 @@ function apSummary(st) {
   if (!k.length) return html`<span class="small quiet">nothing</span>`;
   return html`<span class="small">${plural(k.length, 'step')}${st.approves.nightOnly ? ` · ${ui.apNight - 12} pm–${me.business.shift_start_hour} am only` : ''}</span>`;
 }
+/** A step's name, short, with the rest underneath (4 Dec 2026): "Take less than the bill (beyond the discount limit)". */
+const apName = (label) => {
+  const m = label.match(/^([^(:]*?)\s*\(([^)]*)\)((?:,.*)?)$/) ?? label.match(/^([^:(]*?):\s*()(.*)$/);
+  return m ? { main: m[1], sub: [m[2], m[3].replace(/^,\s*/, '')].filter(Boolean).join(' · ') } : { main: label, sub: '' };
+};
+// What a person may do, redone (owner, 4 Dec 2026): the person on top, a switch per step in cards by group side by side,
+// the limit beside its switch, night hours as a choice, Save fixed at the bottom with what is not saved yet.
 function apEditor() {
   const st = ui.staff.find((x) => x.id === ui.apFor);
   if (!st) return '';
@@ -10691,29 +10891,56 @@ function apEditor() {
   const mgr = st.role === 'manager';
   const list = ui.apList.filter((a) => mgr || !a.managerOnly);
   const groups = [...new Set(list.map((a) => a.group))];
-  return html`<section class="panel" style="margin-top:12px;border-color:var(--pri-line)"><h2>${mgr ? `What ${st.name} (manager) may do` : `${st.name} may approve with their own PIN`}</h2>
-    <p class="small quiet">${mgr ? `A manager has everything ticked unless you untick it. Unticked: ${st.name} needs your PIN (or another manager's) for that step, and an unticked manager screen is hidden. Above a limit, you or another manager approve.`
-      : `Ticked steps no longer need a manager's PIN for ${st.name}: they choose "Me" and type their own PIN. Above a limit, a manager's PIN is still needed.`} Leave a limit empty for no limit.</p>
-    ${groups.map((g) => html`<h3 style="margin-top:10px">${g}</h3><div class="ap-grid">${list.filter((a) => a.group === g).map((a) => html`<div class="ap-row">
-      <label class="tickline"><input type="checkbox" data-act-change="apTick" data-k="${a.key}" ${d.keys[a.key] ? 'checked' : ''}> ${a.label}</label>
-      ${a.cap && d.keys[a.key] ? html`<label class="small ap-cap">up to ₹<input class="in" inputmode="decimal" data-model="apCap_${a.key}" value="${ui[`apCap_${a.key}`] ?? ''}" placeholder="no limit" aria-label="Limit for ${a.label}"></label>` : ''}</div>`)}</div>`)}
-    <label class="tickline" style="margin-top:12px"><input type="checkbox" data-act-change="apNightTick" ${d.nightOnly ? 'checked' : ''}> Only at night (${ui.apNight - 12} pm to ${me.business.shift_start_hour} am)</label>
-    <div class="row" style="margin-top:12px"><button class="btn pri" type="button" data-act="apSave">Save</button><button class="btn" type="button" data-act="apCancel">Cancel</button>
-      <button class="btn ghost" type="button" data-act="apNone">Untick all</button>${mgr ? html`<button class="btn ghost" type="button" data-act="apAll">Tick all</button>` : ''}</div></section>`;
+  const onN = list.filter((a) => d.keys[a.key]).length;
+  const changed = apChanges(list);
+  const night = `${ui.apNight - 12} pm – ${me.business.shift_start_hour} am`;
+  const card = (g) => {
+    const xs = list.filter((a) => a.group === g);
+    const n = xs.filter((a) => d.keys[a.key]).length;
+    return html`<section class="ap-card"><div class="ap-ch"><h3>${g}</h3><span><small>${n} of ${xs.length}</small><button type="button" class="linkbtn" data-act="apGrp" data-g="${g}" data-on="${n < xs.length ? '1' : ''}">${n < xs.length ? 'All on' : 'All off'}</button></span></div>
+      ${xs.map((a) => { const on = !!d.keys[a.key]; const nm = apName(a.label);
+        return html`<div class="ap-row${on ? '' : ' off'}"><div class="ap-t"><b>${nm.main}</b>${nm.sub ? html`<small>${nm.sub}</small>` : ''}</div>
+          ${a.cap && on ? html`<label class="ap-cap">up to ₹<input class="in" inputmode="decimal" data-model="apCap_${a.key}" data-live value="${ui[`apCap_${a.key}`] ?? ''}" placeholder="no limit" aria-label="Limit for ${nm.main}"></label>` : ''}
+          <button type="button" class="sw${on ? ' on' : ''}" data-act="apSw" data-k="${a.key}" role="switch" aria-checked="${on}" aria-label="${nm.main}"></button></div>`; })}</section>`;
+  };
+  return html`<div class="ap-page"><div class="ap-head"><span class="stav">${initials(st.name)}</span><div><h2>${st.name} <span class="stpill">${st.role}</span></h2>
+        <p class="small quiet">${mgr ? `Switched off: ${st.name} needs your PIN (or another manager's) for it, and an off screen is hidden. A limit: above it, you or another manager approve.`
+          : `Switched on: ${st.name} does it with their own PIN, no manager needed. A limit: above it, a manager's PIN is still needed.`}</p></div>
+      <span class="grow"></span><button class="btn" type="button" data-act="apCancel">✕ Close</button></div>
+    <div class="ap-bar"><span class="seg" role="group" aria-label="When"><button type="button" class="${d.nightOnly ? '' : 'on'}" data-act="apWhen" data-v="">Any time</button><button type="button" class="${d.nightOnly ? 'on' : ''}" data-act="apWhen" data-v="1">Only ${night}</button></span>
+      <span class="small quiet">${onN} of ${list.length} on</span><span class="grow"></span>
+      <button class="btn sm" type="button" data-act="apAll">All on</button><button class="btn sm" type="button" data-act="apNone">All off</button></div>
+    <div class="ap-cards">${groups.map(card)}</div>
+    <div class="ap-save"><span class="small quiet">${changed ? `${plural(changed, 'change')} not saved` : 'No changes'}</span><button class="btn" type="button" data-act="apCancel">Cancel</button>
+      <button class="btn pri" type="button" data-act="apSave" ${changed ? '' : 'disabled'}>Save</button></div></div>`;
+}
+/** How many steps, limits or the hours differ from what is saved. */
+function apChanges(list) {
+  const d = ui.apDraft, o = ui.apOrig;
+  if (!o) return 0;
+  let n = d.nightOnly !== o.nightOnly ? 1 : 0;
+  for (const a of list) {
+    if (!!d.keys[a.key] !== !!o.keys[a.key]) n++;
+    else if (d.keys[a.key] && (ui[`apCap_${a.key}`] ?? '').trim() !== (o.caps[a.key] ?? '')) n++;
+  }
+  return n;
 }
 actions.apEdit = (d) => {
   const st = ui.staff.find((x) => x.id === d.id);
   ui.apFor = d.id;
-  // A manager with nothing set has everything (1 Dec 2026): the editor starts all ticked.
+  // A manager with nothing set has everything (1 Dec 2026): the editor starts all on.
   const all = st.role === 'manager' && !st.approves?.limited;
   ui.apDraft = { keys: Object.fromEntries((all ? ui.apList.map((a) => a.key) : Object.keys(st.approves?.keys ?? {})).map((k) => [k, true])), nightOnly: !!st.approves?.nightOnly };
-  for (const a of ui.apList) { const c = st.approves?.keys?.[a.key]?.capPaise; ui[`apCap_${a.key}`] = c ? String(c / 100) : ''; }
-  rerender();
+  const caps = {};
+  for (const a of ui.apList) { const c = st.approves?.keys?.[a.key]?.capPaise; ui[`apCap_${a.key}`] = c ? String(c / 100) : ''; caps[a.key] = ui[`apCap_${a.key}`]; }
+  ui.apOrig = { keys: { ...ui.apDraft.keys }, nightOnly: ui.apDraft.nightOnly, caps };
+  scrollTo(0, 0); rerender();
 };
-actions.apTick = (d, el) => { if (el.checked) ui.apDraft.keys[d.k] = true; else delete ui.apDraft.keys[d.k]; rerender(); };
-actions.apNightTick = (_d, el) => { ui.apDraft.nightOnly = el.checked; rerender(); };
+actions.apSw = (d) => { if (ui.apDraft.keys[d.k]) delete ui.apDraft.keys[d.k]; else ui.apDraft.keys[d.k] = true; rerender(); };
+actions.apGrp = (d) => { for (const a of ui.apList.filter((x) => x.group === d.g)) { if (d.on) ui.apDraft.keys[a.key] = true; else delete ui.apDraft.keys[a.key]; } rerender(); };
+actions.apWhen = (d) => { ui.apDraft.nightOnly = !!d.v; rerender(); };
 actions.apNone = () => { ui.apDraft.keys = {}; rerender(); };
-actions.apAll = () => { ui.apDraft.keys = Object.fromEntries(ui.apList.map((a) => [a.key, true])); rerender(); };
+actions.apAll = () => { const st = ui.staff.find((x) => x.id === ui.apFor); ui.apDraft.keys = Object.fromEntries(ui.apList.filter((a) => st?.role === 'manager' || !a.managerOnly).map((a) => [a.key, true])); rerender(); };
 actions.apCancel = () => { ui.apFor = null; rerender(); };
 actions.apSave = async () => {
   const keys = Object.fromEntries(Object.keys(ui.apDraft.keys).map((k) => [k, { cap: (ui[`apCap_${k}`] ?? '').trim() || null }]));

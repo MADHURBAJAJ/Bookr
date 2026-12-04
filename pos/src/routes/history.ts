@@ -54,6 +54,16 @@ async function bookrCheck(env: Env, bid: string, day: string, startHour: number,
     roundOff: ((row.roundOff ?? []) as any[]).map((x) => ({ mode: x.mode, diffPaise: x.diffPaise })) };
 }
 
+/** A payment's place on the page (4 Dec 2026): where it went (UPI account, card), and whether its cash was handed over
+ *  or its day closed, so the page says why its mode can no longer change here. */
+async function payOut(db: DB, bid: string, p: { id: string; mode: string; amount: number; acc: string | null; last4: string | null }) {
+  const x = await one<{ at: number; shift_day: string }>(db, 'SELECT at, shift_day FROM payments WHERE id = ?', p.id);
+  const dayClosed = !!x && !!(await one(db, 'SELECT 1 FROM shift_closes WHERE business_id = ? AND shift_day = ?', bid, x.shift_day));
+  // Only cash is in the drawer: a UPI or card payment can still change between UPI and card after the hand-over (4 Dec 2026).
+  const handed = !!x && p.mode === 'cash' && !!(await one(db, 'SELECT 1 FROM drawers WHERE business_id = ? AND opened_at <= ? AND closed_at IS NOT NULL AND closed_at > ?', bid, x.at, x.at));
+  return { id: p.id, mode: p.mode, amountPaise: p.amount, account: p.mode === 'upi' ? p.acc : p.mode === 'card' && p.last4 ? `card …${p.last4}` : null, dayClosed, handedOver: handed };
+}
+
 async function billHistory(db: DB, bid: string, id: string) {
   const b = await one<{ id: string; bill_no: string; status: string; total_paise: number; discount_paise: number; discount_reason: string | null; shift_day: string;
     printed_at: number; printed_by: string | null; guest_name: string | null; order_id: string; place: string; okind: string; opened_at: number; opener: string | null;
@@ -142,7 +152,10 @@ async function billHistory(db: DB, bid: string, id: string) {
   const state = b.status === 'void' ? 'Voided' : cnPaise >= b.total_paise ? 'Credit note · nothing left' : b.status === 'settled' ? 'Paid' : 'Not paid yet';
   return { kind: 'bill' as const, id: b.id, no: b.bill_no, state, place: b.place, guest: b.guest_name, totalPaise: b.total_paise, paidPaise, creditNotePaise: cnPaise,
     items: lines.map((l) => `${l.qty} × ${l.name}`), by: b.printed_by, steps, links,
-    checkDay: b.status === 'void' ? null : pays[0]?.shift_day ?? b.shift_day };
+    checkDay: b.status === 'void' ? null : pays[0]?.shift_day ?? b.shift_day,
+    // The payments, so a person allowed can change a payment mode from here (4 Dec 2026).
+    payments: b.status === 'void' ? [] : await Promise.all(pays.filter((p, i) => pays.findIndex((q) => q.id === p.id) === i)
+      .map((p) => payOut(db, bid, { id: p.id, mode: p.mode, amount: p.total, acc: p.acc, last4: p.card_last4 }))) };
 }
 
 async function receiptHistory(db: DB, bid: string, id: string) {
@@ -179,6 +192,10 @@ async function receiptHistory(db: DB, bid: string, id: string) {
   const reprints = await all<{ reason: string | null; at: number; who: string | null }>(db,
     `SELECT reason, at, ${staffName('by_staff')} AS who FROM pos_events WHERE business_id = ? AND kind = 'reprint' AND ref = ? ORDER BY at`, bid, s.receipt_no ?? '-');
   for (const r of reprints) steps.push({ at: r.at, what: 'Printed again', detail: r.reason, by: r.who });
+  // Payment mode changed (4 Dec 2026): from the Daily check's events, by the receipt's number.
+  const changes = await all<{ reason: string | null; detail: string | null; at: number; who: string | null }>(db,
+    `SELECT reason, detail, at, ${staffName('by_staff')} AS who FROM pos_events WHERE business_id = ? AND kind = 'pay_change' AND ref = ? ORDER BY at`, bid, s.receipt_no ?? '-');
+  for (const x of changes) steps.push({ at: x.at, what: `Payment mode changed · ${x.detail ?? ''}`, detail: x.reason, by: x.who });
   const cancel = await one<{ reason: string; note: string | null; at: number; who: string | null }>(db,
     `SELECT reason, note, at, ${staffName('by_staff')} AS who FROM receipt_cancels WHERE settlement_id = ?`, s.id);
   if (cancel) steps.push({ at: cancel.at, what: 'Cancelled', detail: [cancel.reason, cancel.note].filter(Boolean).join(' · '), by: cancel.who, tone: 'bad' });
@@ -190,7 +207,10 @@ async function receiptHistory(db: DB, bid: string, id: string) {
   const state = cancel ? 'Cancelled' : adv ? ({ held: 'Held for booking', applied: 'On the room bill', refunded: 'Given back', kept: 'Kept', cancelled: 'Cancelled' } as Record<string, string>)[adv.status] ?? adv.status
     : 'Taken';
   return { kind: 'receipt' as const, id: s.id, no: s.receipt_no ?? 'Receipt', state, guest: forWhom, totalPaise: total, money, by: s.who, steps, links,
-    checkDay: cancel ? null : s.shift_day, stayId };
+    checkDay: cancel ? null : s.shift_day, stayId,
+    // The payments, so a person allowed can change a payment mode from here (4 Dec 2026); none on a cancelled receipt.
+    payments: cancel ? [] : await Promise.all(pays.map((p) => payOut(db, bid, { id: p.id, mode: p.mode, amount: p.amount_paise, acc: p.acc, last4: p.card_last4 }))),
+    at: s.at, shiftDay: s.shift_day, room: adv?.room ?? first?.room ?? null };
 }
 
 async function invoiceHistory(db: DB, bid: string, id: string) {

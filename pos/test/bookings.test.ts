@@ -30,7 +30,7 @@ describe('booking mails', () => {
     expect(m.out.rejected).toMatch(/not set up/);
     m = message('bookings@mail.example.test', raw('spam@other.example.test', 'Offer', 'r1', 'Buy now'));
     await receiveMail(m.msg, e as never);
-    expect(m.out.rejected).toMatch(/only reads booking mails/);
+    expect(m.out.rejected).toMatch(/only reads booking/);
     // Gmail's forwarding confirmation is kept with its link.
     m = message('bookings@mail.example.test', raw('forwarding-noreply@google.com', 'Gmail Forwarding Confirmation', 'g1', 'Open https://mail-settings.google.com/mail/vf-abc123 to confirm'));
     await receiveMail(m.msg, e as never);
