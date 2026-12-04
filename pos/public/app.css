@@ -1926,3 +1926,16 @@ tr.rowsel.on td { background: var(--pri-tint); }
 .sgc h2 { display: flex; align-items: center; gap: 10px; }
 .sgi { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: var(--pri-tint); color: var(--pri); }
 .sgi svg { width: 17px; height: 17px; }
+/* Needs you made hard to miss (Staff app, Payment proof and Booking advances). */
+.pf-tabs button.pf-need { background: var(--warn-tint); border-color: var(--warn-line); color: var(--warn); font-weight: 700; display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px 4px 9px; }
+.pf-tabs button.pf-need.on { border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn-line); }
+.pf-need svg, .pf-strip svg, .st-need svg { width: 15px; height: 15px; flex: none; }
+.pf-n { background: var(--bad); color: #fff; border-radius: 999px; font-size: 11.5px; font-weight: 700; min-width: 19px; height: 19px; display: inline-grid; place-items: center; padding: 0 5px; }
+.pf-strip { all: unset; box-sizing: border-box; display: flex; gap: 10px; align-items: center; background: var(--warn-tint); border: 1px solid var(--warn-line); color: var(--warn); border-radius: 12px; padding: 9px 12px; font-weight: 650; font-size: 13.5px; cursor: pointer; }
+.pf-strip svg { width: 20px; height: 20px; }
+.pf-strip .go { margin-left: auto; background: var(--warn); color: var(--panel); border-radius: 8px; padding: 5px 10px; font-size: 12.5px; flex: none; }
+.pf-row.pf-needrow { border-left: 4px solid var(--warn); }
+.pf-why { color: var(--warn) !important; font-weight: 650; }
+.st-need { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 4px; background: var(--bad); color: #fff; border-radius: 999px; font-weight: 700; font-size: 13px; padding: 4px 9px; }
+.st-tabs button { position: relative; }
+.st-n { position: absolute; top: 3px; left: calc(50% + 8px); background: var(--bad); color: #fff; border-radius: 999px; font: 700 10.5px/16px var(--font); min-width: 16px; height: 16px; padding: 0 4px; font-style: normal; }
