@@ -14,6 +14,7 @@ import { doubleBookings } from './frontdesk';
 import { bookingEvents, groupBeds, stayBookings } from '../stay-bookings';
 import { APPROVALS, isManagerOnly, NIGHT_FROM_HOUR, readApproves } from '../approvals';
 import { parsePaise } from '../../../src/money';
+import { queueRoomMessages } from '../room-messages';
 import { audit, clock, bizOf, dormWhole, loadBusiness, placeOf, SECTION_KINDS, sectionTables, tableLayout, tableList, type SectionKind } from '../util';
 import type { AppEnv } from '../types';
 
@@ -1441,6 +1442,8 @@ settingsRoutes.post(`${B}/stays/:id/check-out`, requireAction('stays.edit'), asy
     ...[row.room, ...members.map((m) => m.room)].flatMap((r) => dirtyStmt(r, t)),
     audit(db, bid, c.get('staff').id, 'stay.check_out', 'stays', id, null, total > 0 ? null : { noInvoice: rentUnknown ? 'rent not known (Djubo daily report)' : 'no room rent on the bill', ...(freeApprovedBy ? { approvedBy: freeApprovedBy } : {}) }),
   ]);
+  // The room invoice (or the check-out with none) for Bookr (4 Dec 2026); the 5-minute sweep queues it if this fails.
+  await queueRoomMessages(db, bid).catch((e) => console.error('room messages', e));
   return c.json({ ok: true, bill: await stayBill(c, id) });
 });
 

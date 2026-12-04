@@ -9,6 +9,7 @@ import { audit, bizOf, clock, isTrigger, tableLayout } from '../util';
 import { phoneKey, openStay, isWaiting, LEFT_ROOM, PAST_STAY, stayBill } from './settings';
 import { notInDjubo, addDays } from './frontdesk';
 import { sendSoon } from '../sync';
+import { queueRoomMessages } from '../room-messages';
 import type { AppEnv } from '../types';
 import { cashGuard } from './drawers';
 import { continuesOf, leadIntoStay, linkStay } from '../rooms';
@@ -121,6 +122,8 @@ roomDeskRoutes.post(`${B}/room-invoices/:id/credit-note`, requireAction('bills.r
     if (isTrigger(e, 'shift_closed')) fail(409, 'This shift is closed.');
     throw e;
   }
+  // The credit note for Bookr (4 Dec 2026); the 5-minute sweep queues it if this fails.
+  await queueRoomMessages(db, bid).catch((e) => console.error('room messages', e));
   if (mode !== 'none') sendSoon(c, bid);
   const cn = (await one<{ cn_no: string }>(db, 'SELECT cn_no FROM room_credit_notes WHERE id = ?', cnId))!.cn_no;
   return c.json({ cnNo: cn, bill: await stayBill(c, inv.stay_id) }, 201);
