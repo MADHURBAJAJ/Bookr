@@ -327,8 +327,6 @@ table.t tbody tr:hover td { background: var(--soft); }
   .who .shiftchip { display: none; }
 }
 @media (max-width: 980px) {
-  .mainnav { display: none; }
-  .navmenu { display: block; }
   .two, .two.rev { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -1323,7 +1321,7 @@ tr.rr-on td { background: var(--pri-tint); }
 .h-what { padding-bottom: 12px; min-width: 0; }
 .h-links { background: var(--soft); border-radius: 8px; padding: 8px 10px; }
 .h-bookr { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 4px; }
-@media (max-width: 980px) { .top-in:has(.hfind) { flex-wrap: wrap; } .hfind { flex: 1 1 100%; order: 5; max-width: none; } }
+
 
 /* Late KOTs (30 Nov 2026): KOTs waiting over 30 minutes, on Tables and the Counter's Restaurant panel. */
 .latekots { border: 2px solid var(--bad-line); background: var(--bad-tint); border-radius: var(--radius); padding: 12px; display: grid; gap: 8px; margin-bottom: 14px; }
@@ -1635,3 +1633,119 @@ button.pf-row { cursor: pointer; }
 .ap-ln:last-child { border-bottom: 0; }
 .ap-ln > span:last-child, .ap-ln > b:last-child { white-space: nowrap; }
 .sv-ok { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--go-tint); color: var(--go-dark); border: 1px solid var(--go-line); font-weight: 700; }
+
+/* ---------- The top menu (4 Dec 2026, from the mocks): one row on every page. Counter, Tables, Rooms, then Money ▾ and
+   Back office ▾; the bell and the person's menu on the right. On a phone the menu is a bar at the bottom. */
+.top-in { flex-wrap: nowrap; }
+.mainnav { flex-wrap: nowrap; flex: 0 1 auto; align-items: center; }
+.mainnav .tl, .topdd > summary.tl { color: var(--top-ink); text-decoration: none; padding: 0 12px; min-height: 40px; display: inline-flex; align-items: center; gap: 6px; border-radius: 8px; font-weight: 600; font-size: 15px; white-space: nowrap; cursor: pointer; }
+.mainnav .tl:hover, .topdd > summary.tl:hover { background: var(--top-hover); }
+.mainnav .tl[aria-current="page"] { background: var(--top-active); color: var(--top-active-ink); }
+.topdd > summary.tl[aria-current="page"] { background: var(--top-hover); box-shadow: inset 0 -2px 0 var(--top-ink); }
+.tl-sub { font-weight: 500; opacity: .8; }
+.dd-ic { width: 16px; height: 16px; flex: 0 0 16px; }
+.topdd { position: relative; }
+.topdd > summary { list-style: none; }
+.topdd > summary::-webkit-details-marker { display: none; }
+.tmenu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; min-width: 220px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 28px var(--shadow); padding: 6px; display: grid; gap: 1px; }
+.tmenu.right { left: auto; right: 0; }
+.top .tmenu a, .top .tmenu .tm-btn, .top .tmenu .themebtn, .pbar .tmenu a { color: var(--ink); text-decoration: none; padding: 9px 10px; border-radius: 7px; font-weight: 500; font-size: 14px; display: flex; gap: 8px; align-items: center; background: none; border: 0; min-height: 0; cursor: pointer; text-align: left; width: 100%; }
+.top .tmenu a:hover, .top .tmenu .tm-btn:hover, .top .tmenu .themebtn:hover, .pbar .tmenu a:hover { background: var(--hover); }
+.tmenu a[aria-current="page"] { background: var(--pri-tint); color: var(--pri-dark); font-weight: 700; }
+.tmenu .themebtn span { display: inline !important; }
+.mine-h { display: grid; padding: 8px 10px 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.top .av { width: 34px; height: 34px; border-radius: 50%; background: var(--top-hover); color: var(--top-ink); display: grid; place-items: center; font-weight: 800; font-size: 13px; cursor: pointer; border: 1px solid var(--top-line); }
+.bellbtn { position: relative; width: 38px; height: 38px; border-radius: 8px; border: 1px solid var(--top-line); display: grid; place-items: center; cursor: pointer; color: var(--top-ink); }
+.bellbtn:hover { background: var(--top-hover); }
+.bellbtn svg { width: 18px; height: 18px; }
+.top .bellbtn .badge { position: absolute; top: -7px; right: -8px; background: var(--bad); color: #fff; border-radius: 999px; font-size: 11px; font-weight: 800; min-width: 19px; height: 19px; display: grid; place-items: center; padding: 0 4px; border: 2px solid var(--top); }
+.bellp { position: absolute; right: 0; top: calc(100% + 6px); width: 380px; max-width: calc(100vw - 24px); max-height: min(560px, 75vh); overflow: auto; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px var(--shadow); z-index: 40; }
+.bellp h4 { margin: 0; padding: 12px 14px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; font-size: 14px; }
+.bellp h4 small { color: var(--quiet); font-weight: 600; }
+.bellp .bg { padding: 8px 14px 2px; font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--quiet); display: flex; justify-content: space-between; }
+.bellp .bi { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 14px; color: var(--ink); text-decoration: none; }
+.bellp .bi:hover { background: var(--hover); }
+.bellp .bi b { display: block; font-weight: 600; font-size: 13px; }
+.bellp .bi small { color: var(--quiet); font-size: 12px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bellp .sev { width: 8px; height: 8px; border-radius: 50%; }
+.sev.bad { background: var(--bad); } .sev.warn { background: var(--warn); } .sev.info { background: var(--stay); }
+.bellp .go { color: var(--pri); font-weight: 700; font-size: 12px; white-space: nowrap; }
+.bellp footer { padding: 10px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--quiet); }
+.who { flex: 0 0 auto; }
+.who .drawerchip { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.hfind { flex: 0 1 220px; margin-left: auto; }
+.pbar { display: none; }
+@media (max-width: 1280px) { .who .shiftchip { display: none; } .hfind { flex-basis: 160px; } }
+@media (max-width: 1100px) { .who .drawerchip, .who .netchip-quiet { display: none; } .mainnav .tl, .topdd > summary.tl { padding: 0 9px; } .tl-sub { display: none; } }
+@media (max-width: 900px) { .hfind { display: none; } }
+@media (max-width: 760px) {
+  .mainnav { display: none; }
+  .who { margin-left: auto; }
+  .pbar { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .pbar > a, .pbar summary { display: grid; place-items: center; min-height: 56px; font-size: 13px; font-weight: 650; color: var(--quiet); text-decoration: none; cursor: pointer; }
+  .pbar [aria-current="page"] { color: var(--pri); box-shadow: inset 0 3px 0 var(--pri); }
+  .pbar .tmenu.up { top: auto; bottom: calc(100% + 6px); }
+  main { padding-bottom: 84px; }
+  body.nopbar .pbar { display: none; }
+  body.nopbar main { padding-bottom: 20px; }
+}
+
+/* ---------- Back office side list (4 Dec 2026): Stock, Reports and Settings. The list sits on the left of everything
+   on the page; on a phone it becomes a row of chips that scrolls sideways. */
+main:has(> .rail) { display: grid; grid-template-columns: 210px minmax(0, 1fr); column-gap: 24px; align-items: start; }
+main:has(> .rail) > * { grid-column: 2; min-width: 0; }
+main:has(> .rail) > .rail { grid-column: 1; grid-row: 1 / span 60; position: sticky; top: 76px; }
+.rail { display: grid; gap: 1px; align-content: start; }
+.rail .rg { font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--quiet); padding: 14px 10px 4px; }
+.rail .rg:first-child { padding-top: 2px; }
+.rail .rg:empty { display: none; }
+.rail a { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; color: var(--ink); text-decoration: none; font-weight: 500; font-size: 14px; }
+.rail a:hover { background: var(--hover); }
+.rail a[aria-current="page"] { background: var(--pri-tint); color: var(--pri-dark); font-weight: 700; }
+.rail .cnt, .tl .cnt { font-style: normal; background: var(--warn); color: var(--panel); border-radius: 999px; font-size: 11px; font-weight: 800; padding: 0 6px; }
+@media (max-width: 900px) {
+  main:has(> .rail) { display: block; }
+  .rail { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 12px; position: static; }
+  .rail .rg { display: none; }
+  .rail a { flex: 0 0 auto; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); white-space: nowrap; }
+  .rail a[aria-current="page"] { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+}
+/* Settings home */
+.sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.sgc { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; }
+.sgc h2 { font-size: 15px; padding: 10px 10px 6px; margin: 0; }
+.sgc a { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px; border-radius: 8px; color: var(--ink); text-decoration: none; }
+.sgc a:hover { background: var(--hover); }
+.sgc a b { display: block; font-weight: 600; }
+.sgc a small { display: block; color: var(--quiet); font-size: 13px; }
+.sgc a > span:last-child { color: var(--quiet); font-size: 20px; }
+
+/* Day close steps, Daily check tiles and the Cash book drawer card (4 Dec 2026, from the Money and Back office mocks). */
+.dsteps { list-style: none; margin: 0 0 16px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.dstep { display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+.dstep .sn { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; background: var(--soft); border: 1px solid var(--line); }
+.dstep b { display: block; font-size: 14px; } .dstep small { display: block; color: var(--quiet); font-size: 12.5px; }
+.dstep.now { border-color: var(--pri-line); } .dstep.now .sn { background: var(--pri); color: var(--on-pri); border-color: var(--pri); }
+.dstep.done .sn { background: var(--go); color: var(--on-go); border-color: var(--go); }
+.dstep.wait { opacity: .65; }
+body.desk .dc-kpis { gap: 12px; background: none; border: 0; box-shadow: none; }
+body.desk .dc-kpis .kpi { border: 1px solid var(--line); border-top: 4px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 12px 14px; }
+body.desk .dc-kpis .kpi.good { border-top-color: var(--go); } body.desk .dc-kpis .kpi.warn { border-top-color: var(--warn); } body.desk .dc-kpis .kpi.bad { border-top-color: var(--bad); }
+.cbdrawer { padding: 16px 18px; border-radius: 14px; background: linear-gradient(90deg, var(--pri-tint), var(--panel) 60%); }
+.cbdrawer strong { font-size: 16px; }
+
+/* Tables: one "+ New order ▾"; Rooms: tabs, More ▾ and + New reservation (4 Dec 2026, from the Front mock). */
+.newdd > summary.btn { list-style: none; cursor: pointer; }
+.newdd .tmenu, .moredd .tmenu { min-width: 200px; }
+.newdd .tmenu button, .moredd .tmenu a { display: flex; align-items: center; width: 100%; text-align: left; background: none; border: 0; padding: 10px 12px; border-radius: 7px; font-weight: 600; font-size: 15px; color: var(--ink); text-decoration: none; cursor: pointer; min-height: 0; border-bottom: 0; margin: 0; }
+.newdd .tmenu button:hover, .moredd .tmenu a:hover { background: var(--hover); }
+.moredd .tmenu a[aria-current="page"] { background: var(--pri-tint); color: var(--pri-dark); }
+.roomtabs { overflow: visible; flex-wrap: wrap; align-items: center; }
+.roomtabs .moredd > summary { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; color: var(--quiet); font-weight: 600; white-space: nowrap; border-bottom: 3px solid transparent; margin-bottom: -1px; cursor: pointer; }
+.roomtabs .moredd > summary[aria-current="page"] { color: var(--ink); border-bottom-color: var(--pri); }
+body.desk .roomtabs .moredd > summary { min-height: 36px; font-size: 14px; }
+.tabs a.btn.pri { color: var(--on-pri); border-bottom: 1px solid var(--pri); margin: 4px 0; min-height: 34px; }
+@media (max-width: 760px) { .roomtabs .grow { display: none; } }
+/* The same header height on every page, touch screens included (4 Dec 2026). */
+.top-in, body.desk .top-in { min-height: 56px; padding-top: 4px; padding-bottom: 4px; }
+@media (max-width: 760px) { .today4 { grid-template-columns: minmax(0, 1fr); } }

@@ -164,30 +164,75 @@ const MIN_ICON = html`<svg viewBox="0 0 24 24" width="18" height="18" aria-hidde
 const fullButton = () => (window.bookrDesktop?.minimize ? html`<button type="button" class="themebtn" data-act="deskMin" title="Minimize" aria-label="Minimize">${MIN_ICON}</button>
   <button type="button" class="themebtn" data-act="deskFull" title="Full screen on or off (F11)" aria-label="Full screen on or off">${FULL_ICON}</button>`
   : document.fullscreenEnabled ? html`<button type="button" class="themebtn" data-act="fullScreen" title="${document.fullscreenElement ? 'Leave full screen' : 'Full screen'}" aria-label="${document.fullscreenElement ? 'Leave full screen' : 'Full screen'}">${FULL_ICON}</button>` : '');
+// The top menu (owner, 4 Dec 2026, from the Front, Money and Back office mocks): Counter, Tables and Rooms, then Money ▾
+// and Back office ▾, so the bar is one row on every page. The bell lists what needs someone now. On a phone the menu
+// moves to a bar at the bottom.
+const NAV_MONEY = () => [['#/payments', 'Payments', 'pos.view'], ['#/credit', 'Credit', 'pos.view'], ['#/cashbook', 'Cash book', 'shift.close'], ['#/shift', 'Day close', 'shift.close']].filter((l) => can(l[2]));
+const NAV_BACK = () => [['#/stock', 'Stock', can('stock.edit') ? 'stock.edit' : 'stock.count'], ['#/reports', 'Reports', 'reports.view'], ['#/exceptions', 'Daily check', 'reports.view'], ['#/settings', 'Settings', 'menu.edit']].filter((l) => can(l[2]));
+const NAV_MAIN = () => [['#/counter', 'Counter', 'stays.edit'], ['#/', 'Tables', 'pos.view'], ['#/rooms', 'Rooms', 'pos.view']].filter((l) => can(l[2]));
+let bell = { groups: [], count: 0 };
+async function refreshBell() {
+  if (!me || !me.business) return;
+  try {
+    const r = await api('GET', `${B()}/attention`);
+    const changed = r.count !== bell.count || JSON.stringify(r.groups) !== JSON.stringify(bell.groups);
+    bell = r;
+    if (changed) for (const el of document.querySelectorAll('[data-bell]')) el.outerHTML = asHtml(bellBox(el.dataset.bell));
+  } catch { /* the bell stays as it was */ }
+}
+setInterval(refreshBell, 2 * 60 * 1000);
+const BELL_ICON = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>`;
+const DOWN_ICON = html`<svg class="dd-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+const bellBox = (where = 'top') => html`<details class="topdd bell" data-bell="${where}"><summary class="bellbtn" aria-label="Needs attention: ${bell.count ? plural(bell.count, 'thing') : 'nothing'}">${BELL_ICON}${bell.count ? html`<span class="badge">${bell.count > 99 ? '99+' : bell.count}</span>` : ''}</summary>
+  <div class="bellp" role="dialog" aria-label="Needs attention"><h4>Needs attention <small>${bell.count ? plural(bell.count, 'thing') : 'all clear'}</small></h4>
+    ${bell.groups.length ? bell.groups.map((g) => html`<div class="bg"><span>${g.name}</span><span>${g.items.length}</span></div>${g.items.map((x) => html`<a class="bi" href="${x.href}"><span class="sev ${x.tone}"></span><span><b>${x.title.replace(/\d{4}-\d{2}-\d{2}/g, (d) => dayName(d))}</b><small>${x.sub.replace(/\d{4}-\d{2}-\d{2}/g, (d) => dayName(d))}</small></span><span class="go">${x.go} ›</span></a>`)}`)
+      : html`<p class="quiet small" style="padding:14px">Nothing needs you right now.</p>`}
+    <footer>Red: do it now. Amber: today. Blue: for information. You see only what your role can act on.</footer></div></details>`;
+const navDd = (label, items, active) => {
+  const on = items.find(([h]) => h === active);
+  return items.length ? html`<details class="topdd navdd"><summary class="tl" ${on ? html`aria-current="page"` : ''}>${label}${on ? html`<span class="tl-sub">· ${on[1]}</span>` : ''}${DOWN_ICON}</summary>
+    <nav class="tmenu" aria-label="${label}">${items.map(([h, t]) => html`<a href="${h}" ${h === active ? html`aria-current="page"` : ''}>${t}</a>`)}</nav></details>` : '';
+};
 function shell(active, body) {
-  const links = [['#/counter', 'Counter', 'stays.edit'], ['#/', 'Tables', 'pos.view'], ['#/rooms', 'Rooms', 'pos.view'], ['#/credit', 'Credit', 'pos.view'], ['#/payments', 'Payments', 'pos.view'], ['#/shift', 'Day close', 'shift.close'], ['#/cashbook', 'Cash book', 'shift.close'],
-    ['#/stock', 'Stock', can('stock.edit') ? 'stock.edit' : 'stock.count'], ['#/reports', 'Reports', 'reports.view'], ['#/exceptions', 'Daily check', 'reports.view'], ['#/settings', 'Settings', 'menu.edit']].filter((l) => can(l[2]));
-  const navLinks = links.map(([h, t]) => html`<a href="${h}" ${active === h ? html`aria-current="page"` : ''}>${t}</a>`);
-  const current = links.find(([h]) => h === active)?.[1] ?? 'Menu';
+  const main = NAV_MAIN(), money = NAV_MONEY(), back = NAV_BACK();
+  const inMoney = money.some(([h]) => h === active), inBack = back.some(([h]) => h === active);
+  const home = main[0]?.[0] ?? '#/';
   return html`<header class="top"><div class="top-in">
     <div class="brandbox"><span class="product">Bookr POS</span>${(me.restaurants ?? []).length > 1
       ? html`<select class="switcher" data-act-change="switchRestaurant" aria-label="Restaurant">${me.restaurants.map((r) => html`<option value="${r.id}" ${r.id === me.business.id ? 'selected' : ''}>${r.name}</option>`)}</select>`
-      : html`<a class="brand" href="#/" title="${me.business.name}">${me.business.name}</a>`}</div>
-    <nav class="mainnav" aria-label="Main">${navLinks}</nav>
-    ${links.length > 1 ? html`<details class="navmenu"><summary aria-label="Go to: ${current}">${current} <span aria-hidden="true">▾</span></summary><nav aria-label="Main">${navLinks}</nav></details>` : ''}
+      : html`<a class="brand" href="${home}" title="${me.business.name}">${me.business.name}</a>`}</div>
+    <nav class="mainnav" aria-label="Main">${main.map(([h, t]) => html`<a class="tl" href="${h}" ${active === h ? html`aria-current="page"` : ''}>${t}</a>`)}${navDd('Money', money, active)}${navDd('Back office', back, active)}</nav>
     ${can('pos.view') ? findBox() : ''}
-    <div class="who">${netChip()}${drawerChip()}${fullButton()}${themeButton()}<span class="shiftchip" title="Shift of ${dayName(me.business.shiftDay)}: a shift runs 8 am to 8 am" aria-label="Shift ${dayName(me.business.shiftDay)}">${dayName(me.business.shiftDay)}</span>
-      <span class="person">${me.staff.name}</span><button type="button" data-act="logout">Sign out</button></div>
+    <div class="who">${netChip()}${drawerChip()}<span class="shiftchip" title="Shift of ${dayName(me.business.shiftDay)}: a shift runs ${me.business.shift_start_hour ?? 8} am to ${me.business.shift_start_hour ?? 8} am">${dayName(me.business.shiftDay)}</span>
+      ${bellBox('top')}
+      <details class="topdd mine"><summary class="av" aria-label="${me.staff.name}: menu">${initials(String(me.staff.name ?? ''))}</summary>
+        <div class="tmenu right"><div class="mine-h"><b>${me.staff.name}</b><span class="small quiet">${me.staff.role === 'owner' ? 'Owner' : me.staff.role === 'manager' ? 'Manager' : 'Cashier'} · ${me.business.name}</span></div>
+          ${themeButton()}${fullButton()}<button type="button" class="tm-btn" data-act="logout">Sign out</button></div></details></div>
   </div></header>
   ${netBand(active)}
   ${me.support ? html`<div class="supportbar" role="status">You are in ${me.business.name} as Bookr POS support. The owner can see this visit.</div>` : ''}
-  <main>${flash ? html`<div class="msg ${flash.kind} flash" role="status"><span>${flash.text}</span>${flash.link ? html`<a href="${flash.link[0]}" ${/^https?:/.test(flash.link[0]) ? html`target="_blank" rel="noopener noreferrer"` : ''}>${flash.link[1]}</a>` : ''}</div>` : ''}${active === '#/rooms' ? '' : deskBannerBox()}${body}${rcModal()}</main>`;
+  <main>${flash ? html`<div class="msg ${flash.kind} flash" role="status"><span>${flash.text}</span>${flash.link ? html`<a href="${flash.link[0]}" ${/^https?:/.test(flash.link[0]) ? html`target="_blank" rel="noopener noreferrer"` : ''}>${flash.link[1]}</a>` : ''}</div>` : ''}${active === '#/rooms' ? '' : deskBannerBox()}${body}${rcModal()}</main>
+  <nav class="pbar" aria-label="Main">${[[home, home === '#/counter' ? 'Today' : 'Tables', main.some(([h]) => h === active) && active === home],
+      ...main.filter(([h]) => h !== home).map(([h, t]) => [h, t, active === h])].slice(0, 3).map(([h, t, on]) => html`<a href="${h}" ${on ? html`aria-current="page"` : ''}>${t}</a>`)}
+    ${money.length ? html`<details class="topdd pdd"><summary ${inMoney ? html`aria-current="page"` : ''}>Money</summary><nav class="tmenu up">${money.map(([h, t]) => html`<a href="${h}">${t}</a>`)}</nav></details>` : ''}
+    ${back.length ? html`<details class="topdd pdd"><summary ${inBack ? html`aria-current="page"` : ''}>More</summary><nav class="tmenu up right">${back.map(([h, t]) => html`<a href="${h}">${t}</a>`)}</nav></details>` : ''}</nav>`;
 }
+// One menu open at a time; a tap anywhere else closes it.
+document.addEventListener('click', (e) => {
+  const mine = e.target.closest?.('details.topdd');
+  for (const d of document.querySelectorAll('details.topdd[open]')) if (d !== mine) d.open = false;
+  if (mine && e.target.closest('a[href], .tmenu button')) mine.open = false;
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') for (const d of document.querySelectorAll('details.topdd[open]')) d.open = false; });
 /** A page title with an optional line under it and controls on the right. */
 const pageHead = (title, sub, right) => html`<div class="phead"><div><h1>${title}</h1>${sub ? html`<p class="sub">${sub}</p>` : ''}</div>${right ?? ''}</div>`;
 /** Tabs that are links (each tab has its own address). */
 /** Who holds the cash drawer (24 Nov 2026), with the way to hand it over. */
 const drawerChip = () => (can('shift.close') ? html`<a class="drawerchip ${me.drawer ? '' : 'none'}" href="#/cashbook" title="${me.drawer ? `Cash drawer: ${me.drawer.holder} since ${time(me.drawer.since)}. Tap to hand it over.` : 'Nobody holds the cash drawer yet: the next person to take cash starts it.'}">${me.drawer ? html`Drawer: <b>${me.drawer.holder}</b> · ${time(me.drawer.since)}` : 'Drawer: nobody yet'}</a>` : '');
+/** A side list in groups (4 Dec 2026, from the Back office mock): Stock, Reports and Settings. On a phone it is a row
+ *  of chips that scrolls sideways. groups: [[group name, [[href, text, key, count?], ...]], ...]; empty groups drop out. */
+const railNav = (label, groups, current) => html`<nav class="rail" aria-label="${label}">${groups.filter(([, it]) => it.length).map(([g, it]) => html`<div class="rg">${g}</div>
+  ${it.map(([href, text, key, n]) => html`<a href="${href}" ${key === current ? html`aria-current="page"` : ''}>${text}${n ? html`<em class="cnt">${n}</em>` : ''}</a>`)}`)}</nav>`;
 const tabsNav = (label, items, current) => html`<nav class="tabs" aria-label="${label}">${items.map(([href, text, key]) => html`<a href="${href}" ${key === current ? html`aria-current="page"` : ''}>${text}</a>`)}</nav>`;
 /** A headline number. tone: '', 'good', 'warn' or 'bad'. */
 const kpi = (k, v, n, tone = '') => html`<div class="kpi ${tone}"><span class="k">${k}</span><span class="v">${v}</span>${n ? html`<span class="n">${n}</span>` : ''}</div>`;
@@ -280,11 +325,14 @@ async function route() {
     // Desk density (25 Nov 2026): compact controls for a mouse and keyboard; the floor, order and payment screens stay
     // touch-sized for a tablet.
     document.body.classList.toggle('desk', !['', 'order', 'bill', 'settle', 'done', 'signin'].includes(path ?? ''));
+    // The order, bill and payment screens keep their own bar at the bottom of a phone.
+    document.body.classList.toggle('nopbar', ['order', 'bill', 'settle', 'done'].includes(path ?? ''));
     if (path === 'order') return await orderScreen(a);
     if (path === 'bill') return await billScreen(a);
     if (path === 'settle') return await settleScreen(a, b);
     if (path === 'done') return await doneScreen(a);
     refreshDeskAlerts();
+    refreshBell();
     if (path === 'rooms') return await roomsScreen(a);
     if (path === 'counter') return await counterScreen();
     if (path === 'credit') return await creditScreen();
@@ -821,11 +869,13 @@ async function tablesScreen() {
       <div class="floorbar">
         <div><h1>Tables and orders</h1><p class="sub quiet" style="margin-top:4px">Tap a free table to start an order. Tap a busy one to add dishes or take payment.</p></div>
         ${can('orders.edit') ? html`<div class="startbar" role="group" aria-label="Start an order">
-          <button class="btn ${ui.picking === 'table' ? 'pri' : ''}" type="button" data-act="newOrder" data-kind="table">New table order</button>
-          <button class="btn ${ui.picking === 'room' ? 'pri' : ''}" type="button" data-act="newOrder" data-kind="room">Room service</button>
-          <button class="btn ${ui.picking === 'takeaway' ? 'pri' : ''}" type="button" data-act="newOrder" data-kind="takeaway">Takeaway</button>
-          ${can('debtors.receive') ? html`<button class="btn ${ui.advForm ? 'pri' : ''}" type="button" data-act="partyAdv">Party advance</button>` : ''}
-          ${can('serve.manage') ? html`<a class="btn" href="#/serving">Serving</a>` : ''}</div>` : can('serve.manage') ? html`<a class="btn" href="#/serving">Serving</a>` : ''}
+          ${can('serve.manage') ? html`<a class="btn ghost" href="#/serving">Serving times</a>` : ''}
+          <details class="topdd newdd"><summary class="btn pri">+ New order${ui.picking ? html` · ${{ table: 'Table', room: 'Room service', takeaway: 'Takeaway' }[ui.picking]}` : ''} ▾</summary>
+            <div class="tmenu right" role="menu">
+              <button type="button" role="menuitem" data-act="newOrder" data-kind="table">Table</button>
+              <button type="button" role="menuitem" data-act="newOrder" data-kind="room">Room service</button>
+              <button type="button" role="menuitem" data-act="newOrder" data-kind="takeaway">Takeaway</button>
+              ${can('debtors.receive') ? html`<button type="button" role="menuitem" data-act="partyAdv">Party advance</button>` : ''}</div></details></div>` : can('serve.manage') ? html`<a class="btn" href="#/serving">Serving times</a>` : ''}
       </div>
       ${errorBox()}
       ${lateKotsBox()}
@@ -2035,6 +2085,16 @@ const payOf = (amountKey = 'recvAmount') => ({ mode: ui.recvMode ?? 'cash', amou
 
 const ROOM_VIEWS = [['today', 'Today'], ['chart', 'Room chart'], ['list', 'Reservations'], ['new', '+ New reservation'], ['checkin', 'Check-in'], ['house', 'Housekeeping'],
   ['audit', 'Night audit'], ['register', 'Guest register']];
+// The Rooms tabs (4 Dec 2026, from the Front mock): Today, Room chart, Reservations and Housekeeping as tabs; Check-in,
+// Night audit and Guest register under More ▾; + New reservation as a button on the right.
+const roomsNav = (v) => {
+  const href = (k) => (k === 'today' ? '#/rooms' : `#/rooms/${k}`);
+  const more = [['checkin', 'Check-in'], ['audit', 'Night audit'], ['register', 'Guest register']];
+  const onMore = more.find(([k]) => k === v);
+  return html`<nav class="tabs roomtabs" aria-label="Rooms">${[['today', 'Today'], ['chart', 'Room chart'], ['list', 'Reservations'], ['house', 'Housekeeping']].map(([k, t]) => html`<a href="${href(k)}" ${k === v ? html`aria-current="page"` : ''}>${t}${k === 'list' && inboxCount(ui.bk) ? html` <span class="status warn" title="Waiting for you">${inboxCount(ui.bk)}</span>` : ''}</a>`)}
+    <details class="topdd moredd"><summary ${onMore ? html`aria-current="page"` : ''}>${onMore ? onMore[1] : 'More'} ▾</summary><div class="tmenu">${more.map(([k, t]) => html`<a href="${href(k)}" ${k === v ? html`aria-current="page"` : ''}>${t}</a>`)}</div></details>
+    <span class="grow"></span><a class="btn pri sm" href="#/rooms/new" ${v === 'new' ? html`aria-current="page"` : ''}>+ New reservation</a></nav>`;
+};
 let pendingEdit = null;   // a reservation to change, opened in the reservation form
 async function roomsScreen(view) {
   const v = ROOM_VIEWS.some(([k]) => k === view) ? view : 'today';
@@ -2095,7 +2155,7 @@ async function roomsScreen(view) {
   reopenStay = null; pendingOut = false;
   if (pendingAdv) { pendingAdv = false; actions.advNew(); }
   rerender = () => paint(shell('#/rooms', html`${pageHead('Rooms', '')}
-    ${can('stays.edit') ? tabsNav('Rooms', ROOM_VIEWS.map(([k, t]) => [k === 'today' ? '#/rooms' : `#/rooms/${k}`, k === 'list' && inboxCount(ui.bk) ? html`${t} <span class="status warn" title="Waiting for you">${inboxCount(ui.bk)}</span>` : t, k]), v) : ''}
+    ${can('stays.edit') ? roomsNav(v) : ''}
     ${drawerOpen() ? html`<aside class="drawer" aria-label="Details">${moneyForms()}${ui.roomBill ? roomBillPanel(ui.roomBill) : ui.chartSel ? chartSelPanel() : ui.drawer ? ui.drawer() : ''}</aside>` : moneyForms()}
     ${!can('stays.edit') ? inHouseTable() : v === 'today' ? todayView() : v === 'chart' ? chartView() : v === 'list' ? listView() : v === 'new' ? newResView()
       : v === 'audit' ? auditView() : v === 'house' ? houseView() : v === 'register' ? registerView() : checkinView()}`));
@@ -4541,8 +4601,15 @@ async function shiftScreen() {
     const upiIn = [...s.byMode, ...s.receipts].filter((m) => m.mode === 'upi').reduce((t, m) => t + m.paise, 0) - tkBack(s, 'upi');
     const billedPaise = s.billed.reduce((t, b) => t + b.paise, 0);
     const openPaise = s.openOrders.reduce((t, o) => t + o.paise, 0);
+    // The day close in 3 steps (4 Dec 2026, from the Money mock): clear what is open, count the drawer, close the day.
+    const stepOf = (n, t, state, note) => html`<li class="dstep ${state}"><span class="sn">${state === 'done' ? '✓' : n}</span><span><b>${t}</b><small>${note}</small></span></li>`;
+    const steps = ui.closed ? '' : html`<ol class="dsteps" aria-label="Steps to close the day">
+      ${stepOf(1, 'Clear what is still open', block ? 'now' : 'done', block ? `${plural(block, 'thing')} below` : 'nothing left open')}
+      ${ui.countOn ? stepOf(2, 'Count the drawer', block ? 'wait' : 'now', 'blind: the total shows after you count') : ''}
+      ${stepOf(ui.countOn ? 3 : 2, 'Close the day', block ? 'wait' : ui.countOn ? 'wait' : 'now', 'sends the day to Bookr')}</ol>`;
     paint(shell('#/shift', html`${pageHead(`Day close · ${dayName(s.shiftDay)}`, ui.countOn ? `The day runs ${me.business.shift_start_hour} am to ${me.business.shift_start_hour} am. Count the drawer, check the day, then close it. Closing does not change who holds the drawer.`
         : `The day runs ${me.business.shift_start_hour} am to ${me.business.shift_start_hour} am. Check what is pending and today's takings, then close the day. It closes by itself at ${me.business.shift_start_hour} am if nobody does.`)}
+      ${steps}
       ${ui.countOn ? '' : html`<div class="kpis">${kpi('Money in today', rs(moneyIn), `cash ${rs(cashIn)} · UPI ${rs(upiIn)}`)}
         ${kpi('Bills printed', String(s.billed.reduce((t, b) => t + b.n - b.voids, 0)), `${rs(billedPaise)}${s.unpaidBills.length ? ` · ${plural(s.unpaidBills.length, 'bill')} not paid` : s.billed.length ? ' · all paid' : ''}`)}
         ${kpi('Tables carried on', String(s.openOrders.length), s.openOrders.length ? `${rs(openPaise)} open` : 'none open')}
@@ -5385,7 +5452,8 @@ async function reportsScreen(tab = 'sales', range = '') {
   const today = me.business.shiftDay;
   const ranges = [['This shift', today, today], ['Last shift', addDays(today, -1), addDays(today, -1)], ['Last 7 shifts', addDays(today, -6), today], ['This month', today.slice(0, 8) + '01', today]];
   const head = html`${pageHead('Reports', tab === 'owed' ? 'Rooms and credit accounts: what is owed right now.' : tab === 'gst' ? `GSTR-1 working for ${ui.gstMonth}` : `Shift ${from === to ? dayName(from) : `${dayName(from)} to ${dayName(to)}`} · a shift runs 8 am to 8 am`)}
-    ${tabsNav('Reports', [['sales', 'Sales'], ['profit', 'Profit'], ['losses', 'Losses'], ['when', 'When and where'], ['sections', 'By section'], ['mix', 'Menu mix'], ['events', 'Events'], ['rooms', 'Rooms'], ['gst', 'GSTR-1'], ['owed', 'Who owes'], ['serving', 'Serving time'], ['kots', 'KOTs']].map(([k, t]) => [`#/reports/${k}/${from}_${to}`, t, k]), tab)}
+    ${railNav('Reports', [['Sales', [['sales', 'Sales'], ['sections', 'By section'], ['when', 'When and where'], ['mix', 'Menu mix']]], ['Money', [['profit', 'Profit'], ['losses', 'Losses'], ['owed', 'Who owes'], ['gst', 'GSTR-1']]],
+      ['Service', [['serving', 'Serving time'], ['kots', 'KOTs'], ['events', 'Events'], ['rooms', 'Rooms']]]].map(([g, it]) => [g, it.map(([k, t]) => [`#/reports/${k}/${from}_${to}`, t, k])]), tab)}
     ${tab === 'gst' ? html`<form class="row" style="align-items:end;margin-bottom:16px"><label class="f">Month<input class="in" type="month" data-model="gstMonth" value="${ui.gstMonth}"></label>
       <button class="btn" type="submit" data-act="gstGo" data-submit>Show</button></form>`
     : tab !== 'owed' && tab !== 'events' ? html`<div class="row" style="align-items:end;margin-bottom:16px;justify-content:space-between">
@@ -5654,7 +5722,8 @@ async function stockScreen(tab = 'hand') {
   // The old Make recipes address opens Recipes with Make recipes showing.
   if (tab === 'auto') { tab = 'recipes'; ui.mkOpen = true; }
   const low = st.items.filter((i) => i.active && i.low).length;
-  const head = html`${pageHead('Stock', `Bar and kitchen stores${low ? ` · ${plural(low, 'item')} below reorder level` : ''}`)}${tabsNav('Stock', tabs.map(([k, t]) => [`#/stock/${k}`, t, k]), tab)}`;
+  const head = html`${pageHead('Stock', `Bar and kitchen stores${low ? ` · ${plural(low, 'item')} below reorder level` : ''}`)}${railNav('Stock', [['Every day', ['hand', 'buy', 'count', 'handover']], ['Buying', ['receive', 'purchases', 'transfer', 'waste']], ['Reports', ['use', 'report']], ['Set up', ['items', 'recipes']]]
+    .map(([g, keys]) => [g, keys.map((k) => tabs.find((x) => x[0] === k)).filter(Boolean).map(([k, t]) => [`#/stock/${k}`, t, k])]), tab)}`;
   const items = st.items.filter((i) => i.active);
   const storeSel = (model, label) => html`<label class="f">${label}<select class="in" data-model="${model}"><option value="">Choose</option>${st.stores.map((x) => html`<option value="${x.id}" ${ui[model] === x.id ? 'selected' : ''}>${x.name}</option>`)}</select></label>`;
   const itemSel = (model) => html`<label class="f">Item<select class="in" data-model="${model}"><option value="">Choose</option>${items.map((i) => html`<option value="${i.id}" ${ui[model] === i.id ? 'selected' : ''}>${i.name} (${i.unit})</option>`)}</select></label>`;
@@ -7112,9 +7181,21 @@ actions.tablesSave = async () => {
   flash = { kind: 'ok', text: 'Saved. The counter and check-in use these now.' }; route();
 };
 actions.tablesClear = async () => { if (!confirm('Clear all rooms and tables? The counter then shows the tables used lately.')) return; await api('PUT', B() + '/tables', { sections: [] }); flash = { kind: 'ok', text: 'Cleared.' }; route(); };
-async function settingsScreen(tab = 'menu') {
+// Settings home (4 Dec 2026, from the Back office mock): the settings in 4 groups, each with a line on what it holds.
+const SETTINGS_GROUPS = [['Menu', [['menu', 'The items, prices and tax'], ['categories', 'Groups of items, serve-in times'], ['addons', 'Extras on an item'], ['stations', 'Kitchen and bar printers and screens']]],
+  ['Rooms and tables', [['tables', 'Sections, tables, rooms and dorms'], ['bookings', 'Rates, Djubo, booking mail']]],
+  ['Money', [['entities', 'GST names and bill limits'], ['accounts', 'Where UPI payments go'], ['cash', 'Float and the day close'], ['reasons', 'Void, discount and other reasons']]],
+  ['People and devices', [['staff', 'Who signs in, PINs, phone jobs'], ['device', 'This counter and its printer'], ['whatsapp', 'The morning report and messages']]]];
+async function settingsScreen(tab = '') {
   const tabs = [['menu', 'Menu', 'menu.edit'], ['categories', 'Categories', 'menu.edit'], ['addons', 'Add-ons', 'menu.edit'], ['stations', 'Stations', 'menu.edit'], ['tables', 'Rooms and tables', 'menu.edit'], ['reasons', 'Reasons', 'menu.edit'], ['entities', 'Billing names', 'entities.edit'], ['accounts', 'UPI accounts', 'entities.edit'],
     ['bookings', 'Rooms and bookings', 'menu.edit'], ['whatsapp', 'WhatsApp', 'whatsapp.edit'], ['staff', 'Staff and PINs', 'staff.manage'], ['cash', 'Cash and day close', 'drawer.float'], ['device', 'This device', 'staff.manage']].filter((t) => can(t[2]));
+  if (!tab && tabs.length > 1) {
+    paint(shell('#/settings', html`${pageHead('Settings', 'Changes here reach every counter device at once.')}
+      <div class="sgrid">${SETTINGS_GROUPS.map(([g, it]) => [g, it.filter(([k]) => tabs.some((t) => t[0] === k))]).filter(([, it]) => it.length).map(([g, it]) => html`<section class="sgc"><h2>${g}</h2>
+        ${it.map(([k, sub]) => html`<a href="#/settings/${k}"><span><b>${tabs.find((t) => t[0] === k)[1]}</b><small>${sub}</small></span><span aria-hidden="true">›</span></a>`)}</section>`)}</div>
+      <p class="small quiet" style="margin-top:12px">You see only what your role can change.</p>`));
+    return;
+  }
   if (!tabs.some((t) => t[0] === tab)) tab = tabs[0][0];
   for (const k of KEEP) delete cache[k];
   await load('menu', 'reasons', 'entities', 'payAccounts');
@@ -7134,7 +7215,8 @@ async function settingsScreen(tab = 'menu') {
     ui.secs = t.sections.map((x) => ({ name: x.name, kind: x.kind, text: x.kind === 'dorms' || x.kind === 'rooms' ? '' : x.tables.join(', '),
       rooms: x.kind === 'rooms' ? [...x.tables] : [], dorms: (x.dorms ?? []).map((d) => ({ ...d })), beds: x.dorms?.[0]?.beds ?? 4, letters: !!x.dorms?.[0]?.letters }));
   }
-  const head = html`${pageHead('Settings', 'Changes here reach every counter device at once.')}${tabsNav('Settings', tabs.map(([k, t]) => [`#/settings/${k}`, t, k]), tab)}`;
+  const head = html`${pageHead('Settings', 'Changes here reach every counter device at once.')}${railNav('Settings', [...SETTINGS_GROUPS.map(([g, it]) => [g, it.map(([k]) => tabs.find((t) => t[0] === k)).filter(Boolean).map(([k, t]) => [`#/settings/${k}`, t, k])]),
+    ['', tabs.filter((t) => !SETTINGS_GROUPS.some(([, it]) => it.some(([k]) => k === t[0]))).map(([k, t]) => [`#/settings/${k}`, t, k])]], tab)}`;
   const kinds = { discount: 'Discount', comp: 'Complimentary', void: 'Void', kot_cancel: 'Cancelled KOT line' };
   rerender = () => {
     let body = '';
