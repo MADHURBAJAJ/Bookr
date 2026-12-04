@@ -8,7 +8,7 @@ vi.setConfig({ testTimeout: 60_000 });
 afterAll(() => sql.end());
 
 const T = Date.now();
-let bid: string, key: string, owner: Client;
+let bid: string, key: string, owner: Client, accountant: Client, staff: Client, viewer: Client;
 const pos = (messages: unknown[]) => new Client().call('POST', '/pos/messages', { businessId: bid, messages }, { Authorization: `Bearer ${key}` });
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]);
 const staffApp = async (method: string, path: string, raw?: Uint8Array) => {
@@ -37,7 +37,7 @@ beforeEach(async () => {
   await resetDb();
   const h = await businessWithAllRoles('Test Hostel');
   bid = h.bid;
-  owner = h.clients.owner;
+  ({ owner, accountant, entry_staff: staff, viewer } = h.clients);
   key = (await owner.post(`/businesses/${bid}/pos/link`)).json.key;
 });
 
@@ -83,5 +83,39 @@ describe('payment_method_changed from the POS', () => {
     expect((await sql`SELECT status, close_note FROM proof_uploads WHERE id = ${up.json.id}`)[0]).toMatchObject({ status: 'removed',
       close_note: 'Payment changed UPI → cash in the POS by Ravi (test).' });
     expect(await voucherOf('C3')).toContain('Cash (Counter) Dr 30000');
+  });
+});
+
+describe("Bookr's own change, once the POS day is closed", () => {
+  const closeDay = async (day: string) => {
+    const m = crypto.randomUUID();
+    await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at) VALUES (${m}, ${bid}, 'shift_closed', '{}', 'stored', ${T})`;
+    await sql`INSERT INTO pos_shift_closes (business_id, shift_day, message_id, closed_at) VALUES (${bid}, ${day}, ${m}, ${T})`;
+  };
+  it('owner or accountant only, closed days only; UPI needs the account; history, books and Undo', async () => {
+    await pos([bill('C9', 'cash', 41800)]);
+    const day = (await sql`SELECT shift_day FROM pos_bills WHERE id = 'b-C9'`)[0].shift_day;
+    const acct = (await owner.post(`/businesses/${bid}/accounts`, { name: 'ICICI Test', kind: 'bank', openingBalance: '0', openingDate: '2026-04-01' })).json.id;
+    const path = `/businesses/${bid}/pos/payments/p-C9/method`;
+    const go = (c: Client, b: Record<string, unknown>) => c.post(path, b);
+    expect((await go(owner, { toMode: 'upi', accountId: acct, reason: 'guest paid by UPI' })).json.error).toBe(`The ${day} POS day is still open. Change it in the POS.`);
+    await closeDay(day);
+    expect((await go(staff, { toMode: 'upi', accountId: acct, reason: 'x' })).status).toBe(403);
+    expect((await go(viewer, { toMode: 'upi', accountId: acct, reason: 'x' })).status).toBe(403);
+    expect((await go(owner, { toMode: 'upi', reason: 'x' })).json.error).toBe('Choose the account the money went into.');
+    expect((await go(owner, { toMode: 'upi', accountId: acct, reason: ' ' })).json.error).toBe('Say why the method changes.');
+    expect((await go(owner, { toMode: 'bank', accountId: acct, reason: 'x' })).json.error).toBe('A bill is paid by cash, UPI or card, not bank.');
+    const r = await go(accountant, { toMode: 'upi', accountId: acct, reason: 'guest paid by UPI' });
+    expect(r.json).toMatchObject({ result: 'changed', from: 'cash', to: 'upi' });
+    expect(await voucherOf('C9')).toContain('UPI to Clear Dr 41800');
+    const v = (await owner.get(`/businesses/${bid}/pos?day=${day}`)).json;
+    expect(v.payAccounts).toEqual([{ id: acct, name: 'ICICI Test' }]);
+    expect(v.bills[0].payments[0]).toMatchObject({ mode: 'upi', account: 'ICICI Test', accountId: acct,
+      changes: [expect.objectContaining({ text: expect.stringMatching(/^changed cash → UPI in Bookr by /), reason: 'guest paid by UPI' })] });
+    // Undo is the same change back, with its own history line.
+    expect((await go(owner, { toMode: 'cash', reason: 'Undo: guest paid by UPI' })).json.result).toBe('changed');
+    expect(await voucherOf('C9')).toContain('Cash (Counter) Dr 41800');
+    expect((await owner.get(`/businesses/${bid}/pos?day=${day}`)).json.bills[0].payments[0].changes).toHaveLength(2);
+    expect((await owner.post(`/businesses/${bid}/pos/payments/nope/method`, { toMode: 'cash', reason: 'x' })).status).toBe(404);
   });
 });

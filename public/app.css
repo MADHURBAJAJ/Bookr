@@ -1206,3 +1206,22 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 .old-ro strong{color:var(--ink-2, #475569)}
 .old-ro.w{background:#fff4e0;border-color:#f3d9a8}.old-ro.w strong{color:#b45309}
 .nav .vo,.side .vo,nav .vo{font-size:10px;border:1px solid currentColor;border-radius:99px;padding:0 6px;margin-left:6px;opacity:.75;white-space:nowrap}
+
+/* Change a payment's method (4 Dec 2026). */
+.pm-line{display:flex;align-items:center;gap:6px}
+.pm-dots{border:0;background:none;color:var(--muted);font-size:18px;line-height:1;padding:0 6px;cursor:pointer;border-radius:6px}
+.pm-dots:hover,.pm-dots:focus-visible{background:var(--line-soft)}
+.pm-dots[aria-disabled="true"]{opacity:.4}
+.pm-chg{color:#b45309}
+.pm-dlg{border:1px solid var(--line);border-radius:12px;padding:0;max-width:min(480px,calc(100vw - 32px));width:100%}
+.pm-dlg::backdrop{background:rgba(20,32,43,.35)}
+.pm-form{display:grid;gap:12px;padding:20px}
+.pm-form h2{margin:0;font-size:17px}
+.pm-f{display:grid;gap:4px}
+.pm-two{grid-template-columns:1fr 1fr;gap:10px}.pm-two label{display:grid;gap:4px}
+.pm-seg{display:flex;flex-wrap:wrap;gap:6px}
+.pm-seg button{border:1px solid var(--line);border-radius:7px;padding:6px 14px;background:var(--card);font:inherit;cursor:pointer}
+.pm-seg button.on{border-color:#0f766e;background:#e3f2f0;color:#0f766e;font-weight:600}
+.pm-seg button:disabled{opacity:.4;cursor:not-allowed}
+.pm-je{display:grid;gap:2px;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:13px;background:var(--line-soft);border-radius:8px;padding:10px 12px}
+.pm-notes{margin:0;padding-left:18px}
