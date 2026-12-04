@@ -3,6 +3,17 @@
 const { BrowserWindow } = require('electron');
 
 /**
+ * A slip that has not printed in 20 seconds fails (4 Dec 2026): a printer that never answered left its hidden window open
+ * for ever, so the POS waited and the windows piled up. The window is closed and the POS shows Print again.
+ */
+const LIMIT_MS = 20_000;
+function withinLimit(work) {
+  let timer;
+  return Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The printer did not answer in 20 seconds.')), LIMIT_MS); })])
+    .finally(() => clearTimeout(timer));
+}
+
+/**
  * The slip's look on the roll: the same as the POS's own receipt. Thermal printers print from the left edge across 72 mm
  * (80 mm roll) or 48 mm (58 mm roll), so the slip starts at the left and stays 2 mm inside that (23 Nov 2026: with a
  * 4 mm left gap, the last characters fell off the right edge).
@@ -32,6 +43,7 @@ async function printSlip(body, printer, { paperMm = 80, copies = 1 } = {}) {
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true },
   });
   try {
+    await withinLimit((async () => {
     await w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(slipDocument(body, paperMm))}`);
     // The slip's own height (not the window's), so the page ends where the slip does.
     const px = await w.webContents.executeJavaScript('Math.ceil(document.body.getBoundingClientRect().height)');
@@ -43,6 +55,7 @@ async function printSlip(body, printer, { paperMm = 80, copies = 1 } = {}) {
         pageSize: { width: paperMm * 1000, height: heightMicrons },
       }, (ok, why) => (ok ? resolve() : reject(new Error(why || 'The printer did not take it.'))));
     });
+    })());
   } finally {
     w.destroy();
   }
@@ -58,6 +71,7 @@ async function printPage(doc, printer) {
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
   });
   try {
+    await withinLimit((async () => {
     const safe = doc.replace(/<script[\s\S]*?<\/script>/gi, '');
     const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`;
     await w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(safe.replace(/<head>/i, `<head>${csp}`))}`);
@@ -65,9 +79,18 @@ async function printPage(doc, printer) {
       w.webContents.print({ silent: true, deviceName: printer, copies: 1, printBackground: true, landscape: false, pageSize: 'A4', margins: { marginType: 'default' } },
         (ok, why) => (ok ? resolve() : reject(new Error(why || 'The printer did not take it.'))));
     });
+    })());
   } finally {
     w.destroy();
   }
 }
 
-module.exports = { printSlip, printPage, slipDocument };
+/** One slip at a time (4 Dec 2026): each waits for the one before, printed or failed, so prints never pile up at once. */
+let line = Promise.resolve();
+function oneAtATime(job) {
+  const run = line.then(job, job);
+  line = run.catch(() => {});
+  return run;
+}
+
+module.exports = { printSlip, printPage, slipDocument, oneAtATime, withinLimit };

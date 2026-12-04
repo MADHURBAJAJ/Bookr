@@ -215,7 +215,7 @@ function shell(active, body) {
   </div></header>
   ${netBand(active)}
   ${me.support ? html`<div class="supportbar" role="status">You are in ${me.business.name} as Bookr POS support. The owner can see this visit.</div>` : ''}
-  <main>${flash ? html`<div class="msg ${flash.kind} flash" role="status"><span>${flash.text}</span>${flash.link ? html`<a href="${flash.link[0]}" ${/^https?:/.test(flash.link[0]) ? html`target="_blank" rel="noopener noreferrer"` : ''}>${flash.link[1]}</a>` : ''}</div>` : ''}${active === '#/rooms' ? '' : deskBannerBox()}${body}${rcModal()}</main>
+  <main>${flash ? html`<div class="msg ${flash.kind} flash" role="status"><span>${flash.text}</span>${flash.link ? html`<a href="${flash.link[0]}" ${/^https?:/.test(flash.link[0]) ? html`target="_blank" rel="noopener noreferrer"` : ''}>${flash.link[1]}</a>` : ''}</div>` : ''}${printBar()}${active === '#/rooms' ? '' : deskBannerBox()}${body}${rcModal()}</main>
   <nav class="pbar" aria-label="Main">${[[home, home === '#/counter' ? 'Today' : 'Tables', main.some(([h]) => h === active) && active === home],
       ...main.filter(([h]) => h !== home).map(([h, t]) => [h, t, active === h])].slice(0, 3).map(([h, t, on]) => html`<a href="${h}" ${on ? html`aria-current="page"` : ''}>${t}</a>`)}
     ${money.length ? html`<details class="topdd pdd"><summary ${inMoney ? html`aria-current="page"` : ''}>Money</summary><nav class="tmenu up">${money.map(([h, t]) => html`<a href="${h}">${t}</a>`)}</nav></details>` : ''}
@@ -2038,27 +2038,31 @@ function receipt(b, onScreen = false) {
     ${b.status === 'void' ? html`<div class="c" style="font-weight:700">VOID</div>` : ''}
   </div>`;
 }
-function printReceipt(b) { printJobs([{ kind: 'bill', html: asHtml(receipt(b)) }]); }
+function printReceipt(b) { printJobs([{ kind: 'bill', label: `Bill ${b.billNo ?? ''}`.trim(), html: asHtml(receipt(b)) }]); }
 /**
  * Prints slips (22 Nov 2026). In the Bookr POS Windows app each goes straight to its own printer, chosen on that PC:
  * bills to the bill printer, each station's KOTs to that station's printer. In a browser: the print window, as before.
- * If the app cannot print one (no printer chosen, printer off), the print window opens for it so nothing is lost.
+ * If the app cannot print one (no printer chosen, printer off or not answering), it is kept in a red bar with Print again
+ * (4 Dec 2026: the Windows print box opened instead, hidden behind the full-screen POS, and the POS looked stuck).
  */
+let printFails = [];   // [{ id, j, error }] slips the app could not print, until printed again or put away
 async function printJobs(jobs) {
   if (!jobs.length) return;
   const browserPrint = (list) => { printArea.innerHTML = list.map((j) => Array.from({ length: j.copies ?? 1 }, () => j.html).join('')).join(''); window.print(); };
   if (!window.bookrDesktop?.print) { browserPrint(jobs); return; }
-  const failed = [];
+  let failed = 0;
   for (const j of jobs) {
     const r = await window.bookrDesktop.print(j).catch((e) => ({ ok: false, error: String(e?.message ?? e) }));
-    if (!r?.ok) failed.push({ j, error: r?.error });
+    if (!r?.ok) { failed++; printFails = [...printFails, { id: Math.random().toString(36).slice(2), j, error: r?.error ?? 'the printer did not answer' }].slice(-8); }
   }
-  if (failed.length) {
-    flash = { kind: 'warn', text: `Not printed: ${failed[0].error ?? 'the printer did not answer'}. Choose printers in Printers (Ctrl+Shift+P). The print window opens instead.` };
-    rerender();
-    browserPrint(failed.map((f) => f.j));
-  }
+  if (failed) rerender();
 }
+const slipName = (j) => j.label ?? (j.kind === 'kot' ? 'A KOT' : 'A slip');
+/** The red bar for slips not printed: on every screen of the POS and on a station's own screen. */
+const printBar = () => printFails.length ? html`<div class="msg bad prfail" role="alert"><div><strong>Not printed.</strong> Check the printer is on and has paper, then Print again. Printers: Ctrl+Shift+P.</div>
+  ${printFails.map((f) => html`<div class="prrow"><span><b>${slipName(f.j)}</b> · ${f.error}</span><span><button type="button" class="btn sm pri" data-act="prAgain" data-i="${f.id}">Print again</button><button type="button" class="btn sm ghost" data-act="prDrop" data-i="${f.id}">Put away</button></span></div>`)}</div>` : '';
+actions.prAgain = async (d) => { const f = printFails.find((x) => x.id === d.i); if (!f) return; printFails = printFails.filter((x) => x !== f); rerender(); await printJobs([f.j]); };
+actions.prDrop = (d) => { printFails = printFails.filter((x) => x.id !== d.i); rerender(); };
 /** One KOT slip (counter or station printer). A cancel KOT says CANCEL in large type. */
 const kotSlip = (k) => {
   const cancel = k.lines.some((l) => l.cancelled);
@@ -2069,7 +2073,7 @@ const kotSlip = (k) => {
 };
 function printKots(kots) {
   if (!kots.length) return;
-  printJobs(kots.map((k) => ({ kind: 'kot', station: k.station, copies: k.copies ?? 1, html: asHtml(kotSlip(k)) })));
+  printJobs(kots.map((k) => ({ kind: 'kot', station: k.station, copies: k.copies ?? 1, label: `KOT ${k.kotNo} · ${k.place}`, html: asHtml(kotSlip(k)) })));
 }
 /** Where each KOT went, for the counter: "KOT 12 Kitchen (printed there), 13 Tandoor (on its screen), 14 Bar (printed here)". */
 const kotSummary = (kots) => `KOT ${kots.map((k) => `${k.kotNo} ${k.station} (${k.printAt === 'counter' ? 'printed here' : k.printAt === 'station' ? 'printed there' : 'on its screen'})`).join(', ')}.`;
@@ -8240,7 +8244,7 @@ function paintStation() {
   const open = st.kots.filter((k) => k.status !== 'ready');
   const mins = (k) => Math.floor((now - k.at) / 60000);
   const late = (k) => (mins(k) >= 15 ? 'late' : mins(k) >= 10 ? 'mid' : '');
-  root.innerHTML = asHtml(html`<main class="kds-wrap"><div class="kds-bar"><div><b>${st.station.name}</b> <span>${st.business} · ${st.device}</span></div>
+  root.innerHTML = asHtml(html`<main class="kds-wrap">${printBar()}<div class="kds-bar"><div><b>${st.station.name}</b> <span>${st.business} · ${st.device}</span></div>
       <div><span class="${ui.stErr ? 'kds-off' : 'kds-on'}">${ui.stErr ? `Not connected: ${ui.stErr}` : `Connected · ${time(ui.stAt)}`}</span>
         <span>${screen ? `${open.length} open` : 'Printing KOTs here'}</span></div></div>
     ${screen ? (open.length ? html`<div class="kds-tickets">${open.map((k) => { const cancel = k.lines.some((l) => l.cancelled); return html`<div class="kds-tk ${late(k)} ${cancel ? 'cancel' : ''}">
@@ -9414,7 +9418,7 @@ function pfAdvSentHits(hits) {
 }
 // Several bookings on one screenshot, several screenshots on one advance (4 Dec 2026). Bookr takes them from c68c928;
 // set false to go back to one booking and one screenshot.
-const ADV_MULTI = true;
+const ADV_MULTI = false;   // on once Bookr c68c928 (several bookings per screenshot) is live
 function proofAdvances(sv, d) {
   if (sv.screen === 'thread') return pfThreadView(sv);
   const advs = d.advances ?? [];

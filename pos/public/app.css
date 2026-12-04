@@ -1942,3 +1942,8 @@ tr.rowsel.on td { background: var(--pri-tint); }
 /* Booking advances, Needs you: how to put it right (4 Dec 2026). */
 .pf-fix { display: grid; gap: 2px; border: 1px solid var(--line); border-left: 4px solid var(--pri); border-radius: 12px; background: var(--panel); padding: 10px 12px; font-size: 14.5px; }
 .pf-fix span { color: var(--quiet); font-size: 13.5px; }
+/* Slips the Windows app could not print (4 Dec 2026): kept here with Print again, never the hidden Windows print box. */
+.prfail { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.prfail .prrow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.prfail .prrow > span:last-child { display: flex; gap: 6px; }
+.kds-wrap > .prfail { margin: 10px; }
