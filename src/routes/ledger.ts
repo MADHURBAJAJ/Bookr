@@ -1,4 +1,4 @@
-import { RoomMsgError, roomDay, seenRoom } from '../roomSales';
+import { RoomMsgError, roomDay, roomOpening, seenRoom } from '../roomSales';
 import { Hono } from 'hono';
 import { requireRole } from '../auth';
 import type { AppEnv } from '../types';
@@ -77,7 +77,9 @@ ledgerRoutes.get(`${P}/opening`, requireRole('ledger.view'), async (c) => {
   const db = c.env.DB, bid = c.get('businessId');
   const [suggested, saved, ledgers] = [await openingSuggest(db, bid), await openingSaved(db, bid), await ledgerList(db, bid, addDays(LEDGER_START, -1))];
   const bk = await books(db, bid);
-  return c.json({ asAt: addDays(LEDGER_START, -1), start: LEDGER_START, suggested, saved, groups: GROUPS, openingDiffId: bk.sys.opening_diff,
+  const ro = await roomOpening(db, bid, bk);
+  const posFile = ro ? { at: ro.at, newerThanSaved: !!saved && ro.at > saved.savedAt, lines: ro.lines } : null;
+  return c.json({ asAt: addDays(LEDGER_START, -1), start: LEDGER_START, suggested, saved, posFile, groups: GROUPS, openingDiffId: bk.sys.opening_diff,
     ledgers: ledgers.map(({ id, name, grp, group }) => ({ id, name, grp, group })) });
 });
 

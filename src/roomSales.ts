@@ -13,9 +13,13 @@
  * - OTA payout: booked from Book bank · Money in (otaPayoutLines): Dr bank (net), OTA commission, GST on OTA commission
  *   (not claimed), TCS and TDS receivable, Round off; Cr the OTA's debtor at gross, a line per booking.
  *
+ * - Opening per booking (room_opening): kept as the message only; the Opening screen offers its totals and, when the owner
+ *   saves, writes one line per booking (Advances, Room accounts, the OTA debtors) so each invoice or payout clears its own line.
+ *
  * Vouchers use the source 'pos_bill' with source_id 'room:<invoiceId>' or 'roomcn:<cnId>' (rewritten from the POS, never moved).
  */
 import { all, now, one, stmt, type DB } from './db';
+import { addDays } from './time';
 import { LEDGER_START, books, crLine as cr, drLine as dr, settleLines, writeVoucher, type Books, type Line } from './ledger';
 
 type Obj = Record<string, unknown>;
@@ -46,7 +50,8 @@ export function otaKey(name: string | null | undefined): string | null {
 }
 const OTA_NAME: Record<string, string> = { ota_makemytrip: 'MakeMyTrip', ota_goibibo: 'Goibibo', ota_cleartrip: 'Cleartrip' };
 
-export const ROOM_KINDS = ['room_invoice', 'room_credit_note', 'room_no_invoice', 'ota_payout'] as const;
+export const ROOM_KINDS = ['room_invoice', 'room_credit_note', 'room_no_invoice', 'ota_payout', 'room_opening'] as const;
+const OPEN_KINDS: Record<string, string> = { booking_team: 'Booking team before 1 Dec', advance: 'Advance', deposit: 'Deposit', room_balance: 'Room bill at 30 Nov', ota_due: 'OTA' };
 
 /** Files one of the four messages: the message itself (stored or refused, with why) and its row. */
 export async function fileRoomMessage(db: DB, bid: string, id: string, kind: string, body: Obj | null, t: number):
@@ -110,6 +115,22 @@ export async function fileRoomMessage(db: DB, bid: string, id: string, kind: str
       await db.batch([keep('stored', null), stmt(db, `INSERT INTO pos_ota_payouts (business_id, ref, ota, payout_day, utr, amount_paise, body, message_id, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (business_id, ref) DO UPDATE SET ota = excluded.ota, payout_day = excluded.payout_day, utr = excluded.utr, amount_paise = excluded.amount_paise,
           body = excluded.body, message_id = excluded.message_id, received_at = excluded.received_at`, bid, ref, ota, day, s(body, 'utr', true), amount, raw, id, t)]);
+      return { ok: true, post: null };
+    }
+    if (kind === 'room_opening') {
+      if (s(body, 'asOf') !== addDays(LEDGER_START, -1)) throw new RoomMsgError(`asOf must be ${addDays(LEDGER_START, -1)}.`);
+      const ls = Array.isArray(body.lines) ? (body.lines as unknown[]) : [];
+      if (!ls.length || ls.length > 2000) throw new RoomMsgError('lines is missing.');
+      ls.forEach((x, i) => {
+        const l = (x && typeof x === 'object' ? x : {}) as Obj;
+        const k = String(l.kind ?? '');
+        if (!OPEN_KINDS[k]) throw new RoomMsgError(`lines[${i}].kind must be booking_team, advance, deposit, room_balance or ota_due.`);
+        if (!(typeof l.amountPaise === 'number' && Number.isSafeInteger(l.amountPaise) && l.amountPaise !== 0)) throw new RoomMsgError(`lines[${i}].amountPaise must be whole paise, not 0.`);
+        if (typeof l.bookingNo !== 'string' || !l.bookingNo.trim()) throw new RoomMsgError(`lines[${i}].bookingNo is missing.`);
+        if (k === 'room_balance' && (typeof l.room !== 'string' || !l.room.trim())) throw new RoomMsgError(`lines[${i}].room is missing.`);
+        if (k === 'ota_due' && !otaKey(String(l.ota ?? ''))) throw new RoomMsgError(`lines[${i}].ota must be MakeMyTrip, Goibibo or Cleartrip.`);
+      });
+      await keep('stored', `${ls.length} lines`).run();
       return { ok: true, post: null };
     }
     throw new RoomMsgError('Unknown kind.');
@@ -376,4 +397,26 @@ export async function payoutFor(db: DB, bid: string, row: { description: string;
   if (!hit) return null;
   return { ref: hit.ref, ota: hit.ota, utrMatch: !!(hit.utr && d.includes(hit.utr.toUpperCase())), sameAmount: hit.amount_paise === row.amount_paise,
     bookings: arr(JSON.parse(hit.body) as Obj, 'lines').filter((l) => typeof l.grossPaise === 'number' && l.grossPaise > 0).length };
+}
+
+/** One opening line per booking from the POS's last room_opening message: signed + Dr / − Cr. */
+export type OpenLine = { ledgerId: string; party: string; signed: number; label: string; note: string | null };
+export async function roomOpening(db: DB, bid: string, bk: Books): Promise<{ at: number; lines: OpenLine[] } | null> {
+  const m = await one<{ body: string; received_at: number }>(db,
+    "SELECT body, received_at FROM pos_room_messages WHERE business_id = ? AND kind = 'room_opening' AND outcome = 'stored' ORDER BY received_at DESC, rowid DESC LIMIT 1", bid);
+  if (!m) return null;
+  const sys = bk.sys;
+  const lines: OpenLine[] = [];
+  for (const x of (JSON.parse(m.body) as Obj).lines as Obj[]) {
+    const k = String(x.kind), a = x.amountPaise as number, no = String(x.bookingNo).trim();
+    const room = typeof x.room === 'string' && x.room.trim() ? x.room.trim() : null;
+    const note = [room, typeof x.note === 'string' && x.note.trim() ? x.note.trim().slice(0, 120) : null].filter(Boolean).join(' · ') || null;
+    if (k === 'room_balance') lines.push({ ledgerId: sys.debtors_room, party: room!, signed: a, label: OPEN_KINDS[k], note: no });
+    else if (k === 'ota_due') {
+      const key = otaKey(String(x.ota))!;
+      const id = typeof x.otaBookingId === 'string' && x.otaBookingId.trim() ? x.otaBookingId.trim() : no;
+      lines.push({ ledgerId: sys[key], party: id, signed: a, label: OTA_NAME[key], note });
+    } else lines.push({ ledgerId: sys.advances, party: no, signed: -a, label: OPEN_KINDS[k], note });
+  }
+  return { at: m.received_at, lines };
 }

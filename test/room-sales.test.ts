@@ -134,6 +134,40 @@ describe('room invoices', () => {
   });
 });
 
+describe('opening per booking', () => {
+  it('room_opening: offered on the Opening screen; Save writes a line per booking and the owner\'s difference; invoices clear them', async () => {
+    expect((await send('room_opening', { v: 1, asOf: '2026-11-29', lines: [] })).result).toBe('rejected');
+    expect((await send('room_opening', { v: 1, asOf: '2026-11-30', lines: [{ bookingNo: 'B9', kind: 'tips', amountPaise: 100 }] })).result).toBe('rejected');
+    const lines = [
+      { bookingNo: 'B1', room: 'VII', kind: 'booking_team', amountPaise: 745100, note: 'paid 23 Nov' },
+      { bookingNo: 'B1', room: 'VII', kind: 'deposit', amountPaise: 745000, paymentId: 'pay-old' },
+      { bookingNo: 'B1', room: 'VII', kind: 'room_balance', amountPaise: 100000 },
+      { bookingNo: 'B2', room: 'XII', kind: 'ota_due', ota: 'MakeMyTrip', otaBookingId: 'NH55', amountPaise: 160952 },
+      { bookingNo: 'B3', room: 'XIX', kind: 'ota_due', ota: 'Goibibo', otaBookingId: 'GH9', amountPaise: -200000 },
+    ];
+    expect((await send('room_opening', { v: 1, asOf: '2026-11-30', lines })).result).toBe('stored');
+    const o = (await owner.get(`${P()}/opening`)).json;
+    const nm = new Map(o.ledgers.map((l: { id: string; name: string }) => [l.id, l.name.toLowerCase()]));
+    const sug = Object.fromEntries(o.suggested.map((x: { ledgerId: string; drPaise: number; crPaise: number }) => [nm.get(x.ledgerId), x.drPaise - x.crPaise]));
+    expect([sug['advances from guests'], sug['room accounts'], sug['make my trip'], sug['goibibo']]).toEqual([-1490100, 100000, 160952, -200000]);
+    expect(o.posFile.lines).toHaveLength(5);
+    // The owner keeps the file's figures but puts ₹1,000 more in Advances: that goes on a line of its own.
+    const put = o.suggested.map((x: { ledgerId: string; drPaise: number; crPaise: number }) => nm.get(x.ledgerId) === 'advances from guests' ? { ...x, crPaise: x.crPaise + 100000 } : x)
+      .map(({ ledgerId, drPaise, crPaise }: { ledgerId: string; drPaise: number; crPaise: number }) => ({ ledgerId, drPaise, crPaise }));
+    const saved = (await owner.call('PUT', `${P()}/opening`, { lines: put })).json;
+    expect(saved.lines.find((l: { ledgerId: string }) => nm.get(l.ledgerId) === 'advances from guests')).toMatchObject({ crPaise: 1590100, lines: 3 });
+    const ol = await sql`SELECT lower(g.name) AS name, l.party, l.dr_paise AS dr, l.cr_paise AS cr FROM voucher_lines l JOIN ledgers g ON g.id = l.ledger_id
+      JOIN vouchers v ON v.id = l.voucher_id WHERE v.business_id = ${bid} AND v.source_kind = 'opening' AND lower(g.name) <> 'opening difference' ORDER BY g.name, l.party NULLS LAST, l.cr_paise`;
+    expect(ol.map((r) => [r.name, r.party, r.dr, r.cr])).toEqual([
+      ['advances from guests', 'B1', 0, 745000], ['advances from guests', 'B1', 0, 745100], ['advances from guests', null, 0, 100000],
+      ['goibibo', 'GH9', 0, 200000], ['make my trip', 'NH55', 160952, 0], ['room accounts', 'VII', 100000, 0],
+    ]);
+    // A newer file after saving is flagged.
+    await send('room_opening', { v: 1, asOf: '2026-11-30', lines: lines.slice(0, 2) });
+    expect((await owner.get(`${P()}/opening`)).json.posFile.newerThanSaved).toBe(true);
+  });
+});
+
 describe('OTA payouts', () => {
   it('suggests the payout in Money in and books it from the POS breakdown; undo frees it', async () => {
     const line = (id: string, gross: number, net: number) => ({ otaBookingId: id, ourBookingNos: [], grossPaise: gross, commissionPaise: Math.round(gross * 0.17),

@@ -3,11 +3,12 @@
 -- Bookr keeps each as it came and books invoices and credit notes from 1 Dec 2026 (LEDGER_START); OTA payouts are booked
 -- from Book bank · Money in. Invoices and credit notes never change in the POS; a message sent again (v: 2) replaces the row.
 
--- Every message of the four kinds, stored or refused, with why.
+-- Every message of the five kinds, stored or refused, with why. room_opening (approved 4 Dec, "yes build it") is kept here only:
+-- the last stored one is the POS's opening per booking as at 30 Nov, offered on the Opening screen.
 CREATE TABLE pos_room_messages (
   id          TEXT PRIMARY KEY,
   business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-  kind        TEXT NOT NULL CHECK (kind IN ('room_invoice', 'room_credit_note', 'room_no_invoice', 'ota_payout')),
+  kind        TEXT NOT NULL CHECK (kind IN ('room_invoice', 'room_credit_note', 'room_no_invoice', 'ota_payout', 'room_opening')),
   ref         TEXT,
   body        TEXT NOT NULL,
   outcome     TEXT NOT NULL CHECK (outcome IN ('stored', 'rejected')),

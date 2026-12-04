@@ -552,8 +552,19 @@ export async function openingSuggest(db: DB, bid: string) {
   const room = (pos?.room ?? 0) - (pos?.rcptRoom ?? 0);
   const adv = (pos?.adv ?? 0) - (pos?.advUsed ?? 0);
   if (credit) out.push({ ledgerId: s.debtors_credit, drPaise: Math.max(credit, 0), crPaise: Math.max(-credit, 0), from: 'POS: credit bills − receipts before the start' });
-  if (room) out.push({ ledgerId: s.debtors_room, drPaise: Math.max(room, 0), crPaise: Math.max(-room, 0), from: 'POS: room bills − room receipts before the start' });
-  if (adv) out.push({ ledgerId: s.advances, drPaise: Math.max(-adv, 0), crPaise: Math.max(adv, 0), from: 'POS: advances received − used before the start' });
+  // The POS's opening per booking (room_opening), when sent, gives Advances, Room accounts and the OTA debtors instead.
+  const { roomOpening } = await import('./roomSales');
+  const ro = await roomOpening(db, bid, bk);
+  if (ro) {
+    const by = new Map<string, { v: number; n: number }>();
+    for (const l of ro.lines) { const t = by.get(l.ledgerId) ?? { v: 0, n: 0 }; t.v += l.signed; t.n++; by.set(l.ledgerId, t); }
+    const was: Record<string, number> = { [s.advances]: -adv, [s.debtors_room]: room };
+    for (const [ledgerId, t] of by) out.push({ ledgerId, drPaise: Math.max(t.v, 0), crPaise: Math.max(-t.v, 0),
+      from: `POS opening file · ${t.n} line${t.n === 1 ? '' : 's'}${ledgerId in was ? ` (POS bills and receipts say ₹${(Math.abs(was[ledgerId]) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })} ${was[ledgerId] < 0 ? 'Cr' : 'Dr'})` : ''}` });
+  } else {
+    if (room) out.push({ ledgerId: s.debtors_room, drPaise: Math.max(room, 0), crPaise: Math.max(-room, 0), from: 'POS: room bills − room receipts before the start' });
+    if (adv) out.push({ ledgerId: s.advances, drPaise: Math.max(-adv, 0), crPaise: Math.max(adv, 0), from: 'POS: advances received − used before the start' });
+  }
   // Card: swiped before the start, less the card payouts that came in before it.
   const paid = await one<{ p: number | null }>(db, `SELECT sum(r.amount_paise) AS p FROM bank_rows r WHERE r.business_id = ? AND r.kind = 'card_settlement' AND r.direction = 'CR'
     AND r.posted_at < ? AND r.posted_at >= (SELECT min(paid_at) FROM pos_payment_lines WHERE business_id = ? AND mode = 'card')`, bid, startMs, bid);
@@ -566,8 +577,10 @@ export async function openingSuggest(db: DB, bid: string) {
 export async function openingSaved(db: DB, bid: string) {
   const v = await one<{ id: string; updated_at: number }>(db, "SELECT id, updated_at FROM vouchers WHERE business_id = ? AND source_kind = 'opening' AND source_id = 'opening'", bid);
   if (!v) return null;
-  const lines = await all<{ ledger_id: string; dr_paise: number; cr_paise: number; note: string | null }>(db, 'SELECT ledger_id, dr_paise, cr_paise, note FROM voucher_lines WHERE voucher_id = ?', v.id);
-  return { savedAt: v.updated_at, lines: lines.map((l) => ({ ledgerId: l.ledger_id, drPaise: l.dr_paise, crPaise: l.cr_paise, note: l.note })) };
+  // A ledger with a line per booking (the POS opening file) shows as its total.
+  const lines = await all<{ ledger_id: string; v: number; n: number }>(db,
+    'SELECT ledger_id, sum(dr_paise - cr_paise) AS v, count(*) AS n FROM voucher_lines WHERE voucher_id = ? GROUP BY ledger_id', v.id);
+  return { savedAt: v.updated_at, lines: lines.map((l) => ({ ledgerId: l.ledger_id, drPaise: Math.max(l.v, 0), crPaise: Math.max(-l.v, 0), lines: l.n })) };
 }
 
 /** Saves the opening as at the day before the start; the difference goes to Opening difference. */
@@ -578,6 +591,21 @@ export async function saveOpening(db: DB, bid: string, lines: { ledgerId: string
     if (!mine.has(l.ledgerId)) throw new Error('A ledger in the opening is not of this business.');
     return { ledger: l.ledgerId, dr: l.drPaise, cr: l.crPaise, note: l.note ?? null };
   });
+  // Ledgers in the POS opening file: one line per booking, and what the owner's figure differs by on a line of its own.
+  const { roomOpening } = await import('./roomSales');
+  const ro = await roomOpening(db, bid, bk);
+  if (ro) {
+    const by = new Map<string, typeof ro.lines>();
+    for (const l of ro.lines) by.set(l.ledgerId, [...(by.get(l.ledgerId) ?? []), l]);
+    for (const l of [...clean]) {
+      const g = by.get(l.ledger);
+      if (!g) continue;
+      clean.splice(clean.indexOf(l), 1);
+      for (const b of g) clean.push(b.signed > 0 ? dr(b.ledgerId, b.signed, { party: b.party, note: b.note }) as never : cr(b.ledgerId, -b.signed, { party: b.party, note: b.note }) as never);
+      const rest = l.dr - l.cr - g.reduce((t, b) => t + b.signed, 0);
+      if (rest) clean.push((rest > 0 ? dr(l.ledger, rest, { note: 'not in the POS opening file' }) : cr(l.ledger, -rest, { note: 'not in the POS opening file' })) as never);
+    }
+  }
   const diff = clean.reduce((s, l) => s + l.dr - l.cr, 0);
   if (diff) clean.push(diff > 0 ? cr(bk.sys.opening_diff, diff) as never : dr(bk.sys.opening_diff, -diff) as never);
   return write(db, bid, { day: addDays(LEDGER_START, -1), type: 'opening', ref: null, narration: `Opening as at ${addDays(LEDGER_START, -1)}`, sourceKind: 'opening', sourceId: 'opening', by: userId },

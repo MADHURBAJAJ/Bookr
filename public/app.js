@@ -14289,6 +14289,19 @@ async function ledgersView(biz, id, query) {
 
 /** Opening as at 30 Nov: every ledger with Dr or Cr, filled from what was saved, else from Bookr's suggestion. */
 let opKeep = null;
+/** The POS's opening per booking (room_opening): what Save writes, one line per booking, by ledger. */
+function openingBookings(o) {
+  const name = new Map(o.ledgers.map((l) => [l.id, l.name]));
+  const by = new Map();
+  for (const l of o.posFile.lines) by.set(l.ledgerId, [...(by.get(l.ledgerId) ?? []), l]);
+  return html`<section class="card"><h2 style="margin:0 0 4px">Per booking, from the POS</h2>
+    <div class="note">Sent ${new Date(o.posFile.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}. Save writes one line per booking, so each invoice or payout clears its own line. If your figure for a ledger differs, the difference goes on a line of its own.</div>
+    ${[...by].map(([id, ls]) => html`<details class="vch"><summary>${name.get(id) ?? 'Ledger'} · ${ls.length} line${ls.length === 1 ? '' : 's'} · ₹ ${money(Math.abs(ls.reduce((t, l) => t + l.signed, 0)))} ${ls.reduce((t, l) => t + l.signed, 0) >= 0 ? 'Dr' : 'Cr'}</summary>
+      <div class="dcl-wrap"><table class="dcl"><thead><tr><th>Booking</th><th>Kind</th><th>Note</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th></tr></thead><tbody>
+        ${ls.map((l) => html`<tr><td class="mono">${l.party}</td><td>${l.label}</td><td class="s">${l.note ?? ''}</td><td class="r">${l.signed > 0 ? money(l.signed) : ''}</td><td class="r">${l.signed < 0 ? money(-l.signed) : ''}</td></tr>`)}
+      </tbody></table></div></details>`)}</section>`;
+}
+
 async function openingView(biz) {
   const o = await api('GET', `/businesses/${biz.id}/ledger/opening`);
   const ed = biz.actions.includes('ledger.post');
@@ -14304,13 +14317,15 @@ async function openingView(biz) {
   };
   render(shell(biz, 'opening', 'Opening', `As at ${dayLabel(o.asAt)}. The books start ${dayLabel(o.start)}.`, html`
     <div class="note">${o.saved ? `Saved ${new Date(o.saved.savedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}.` : 'Not saved yet. Filled from the POS and the bank statements.'} What does not add up goes to Opening difference.</div>
+    ${o.posFile?.newerThanSaved ? html`<div class="note" style="color:var(--danger)">The POS sent a newer opening per booking after this was saved. Save again to use it.</div>` : ''}
     <section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>Ledger</th><th>From</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th></tr></thead><tbody>
       ${byGroup.map(([g, x]) => html`<tr class="grp"><td colspan="4">${o.groups[g].label}</td></tr>
         ${x.map((l) => html`<tr><td>${l.name}</td><td class="s">${from.get(l.id) ?? ''}</td>${cell(l, 'dr')}${cell(l, 'cr')}</tr>`)}`)}
       <tr class="tot"><td colspan="2">Total</td><td class="r" id="optdr"></td><td class="r" id="optcr"></td></tr>
       <tr><td colspan="2">Opening difference</td><td class="r" id="opddr"></td><td class="r" id="opdcr"></td></tr>
     </tbody></table></div>
-    ${ed ? html`<div class="form-row" style="margin-top:10px"><button class="btn" id="opsave" type="button">Save opening</button><button class="btn plain" id="opnew" type="button">+ New ledger</button><span class="s">Alt+C</span><span class="form-msg" id="opmsg"></span></div>` : ''}</section>`));
+    ${ed ? html`<div class="form-row" style="margin-top:10px"><button class="btn" id="opsave" type="button">Save opening</button><button class="btn plain" id="opnew" type="button">+ New ledger</button><span class="s">Alt+C</span><span class="form-msg" id="opmsg"></span></div>` : ''}</section>
+    ${o.posFile ? openingBookings(o) : ''}`));
   wireShell();
   // Typed amounts stay while a ledger is made (the page draws again with the new ledger in it).
   if (opKeep) { document.querySelectorAll('[data-op]').forEach((i) => { const v = opKeep.get(`${i.dataset.op}:${i.dataset.side}`); if (v !== undefined) i.value = v; }); opKeep = null; }
