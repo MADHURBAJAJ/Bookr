@@ -4242,8 +4242,8 @@ async function paymentsScreen(tab = '') {
     };
     const cancelled = all.flatMap((d) => (d.cancelledReceipts ?? []));
     const start = me.business.shift_start_hour ?? 8;
-    const title = p.mode === 'one' ? `Payments · ${shiftName(p.day)}${p.day === today ? " (today's shift)" : ''}` : `Payments · ${shiftName(days.at(-1))} to ${shiftName(days[0])}`;
-    const bar = html`<div class="pay-bar">
+    const title = 'Payments';
+    const bar = html`<div class="pay-bar acts">
       <span class="pay-mode" role="group" aria-label="One shift or several"><button type="button" class="chip" data-act="payMode" data-v="one" aria-pressed="${p.mode === 'one'}">One day</button><button type="button" class="chip" data-act="payMode" data-v="range" aria-pressed="${p.mode === 'range'}">From–To</button></span>
       ${p.mode === 'one' ? html`<button class="btn" type="button" data-act="payStep" data-n="-1" aria-label="Previous shift">◀</button>
           <input class="in" type="date" id="payDay" value="${p.day}" max="${today}" data-act-change="payPick" data-k="day" aria-label="Shift">
@@ -4251,8 +4251,7 @@ async function paymentsScreen(tab = '') {
         : html`<label class="small pay-lab">From <input class="in" type="date" id="payFrom" value="${p.from}" max="${today}" data-act-change="payPick" data-k="from"></label>
           <label class="small pay-lab">To <input class="in" type="date" id="payTo" value="${p.to}" max="${today}" data-act-change="payPick" data-k="to"></label>
           <span class="small quiet">Up to ${PAY_MAX} days</span>`}
-      <span class="grow"></span>
-      <button class="btn ${live ? '' : 'pri'}" type="button" data-act="payToday">Today's shift</button></div>`;
+      ${live ? '' : html`<button class="btn pri" type="button" data-act="payToday">Today's shift</button>`}</div>`;
     // Proof posted in this shift for a bill of another shift (28 Nov 2026): found by the bill's number, shown apart and not
     // counted here. The bill itself is under its own shift.
     const earlierOf = (x) => {
@@ -4289,18 +4288,23 @@ async function paymentsScreen(tab = '') {
           ${tableOf(x)}</section>`);
     const body = html`<div class="withpanel ${panel ? 'open' : ''}"><div class="wp-main">${body0}</div>${panel}</div>
       ${panel ? '' : html`<p class="small quiet" style="margin-top:8px">Tap a row to see its proof.</p>`}`;
-    paint(shell('#/payments', html`${pageHead(title, `Every bill and receipt against the proof desk staff upload in the Staff app (Payment proof): a UPI screenshot or a card slip. A shift runs ${start} am to ${start} am, so a bill after midnight belongs to the shift before.`)}
-      ${bar}
+    // Paid by UPI or card: the money that needs a screenshot or a slip (Money mock, 4 Dec 2026).
+    const allRows = shifts.flatMap((x) => x.rows);
+    const proofModes = allRows.flatMap((r) => r.modes.filter((m) => m.mode === 'upi' || m.mode === 'card'));
+    const noProofPaise = allRows.filter((r) => r.status === 'missing').reduce((t, r) => t + r.totalPaise, 0);
+    const waitRows = allRows.filter((r) => r.status === 'waiting');
+    paint(shell('#/payments', html`${pageHead(title, `Every bill and receipt against its UPI screenshot or card slip · ${p.mode === 'one' ? `${shiftName(p.day)}${live ? ' · today' : ''}` : `${shiftName(days.at(-1))} to ${shiftName(days[0])}`}`, bar)}
       ${p.mode === 'one' && !live ? html`<p class="small quiet" style="margin:-4px 0 12px">A past shift: shown as checked now, not refreshed. Bills still unpaid show on today's shift.</p>` : ''}
       ${p.mode === 'range' ? html`<p class="small quiet" style="margin:-4px 0 12px">Shown as checked now, not refreshed. Each bill is under the shift it was printed or paid in.</p>` : ''}
       ${cancelled.length ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><b>Cancelled receipts (no proof needed)</b>${cancelled.map((x) => html`<div><span style="text-decoration:line-through">${x.receiptNo ?? 'Receipt'} · ${rs(x.totalPaise)}</span> <span class="status bad">CANCELLED</span> · ${x.who ?? ''} · ${x.reason} · by ${x.byName ?? ''}</div>`)}</div>` : ''}
       ${first.connected === false ? html`<div class="msg warn">This POS is not connected to Bookr, so no proof is shown. The bills are listed below.</div>` : ''}
       ${all.find((d) => d.error) ? html`<div class="msg warn">Bookr could not be reached (${all.find((d) => d.error).error}).${live ? ' Trying again every few seconds;' : ''} The bills are listed below.</div>` : ''}
       ${neverSeen ? html`<div class="msg warn">No payment proof can show yet. Proof comes from the Staff app: desk staff upload each UPI screenshot or card slip in Payment proof on their phones.</div>` : ''}
-      <div class="kpis">${kpi('Matched', String(n.matched), `of ${n.matched + n.missing + n.diff} paid needing proof`, 'good')}
-        ${kpi('Settled, no proof', String(n.missing), '', n.missing ? 'bad' : '')}
-        ${kpi('Printed, not paid', String(n.waiting), '', 'warn')}
-        ${kpi('To check', String(n.diff), '', n.diff ? 'bad' : '')}
+      <div class="kpis">${kpi('Paid by UPI or card', rs(proofModes.reduce((t, m) => t + m.amountPaise, 0)), plural(proofModes.length, 'payment'))}
+        ${kpi('Matched', `${n.matched} of ${n.matched + n.missing + n.diff}`, 'amount and time agree', n.matched ? 'good' : '')}
+        ${kpi('No proof', String(n.missing), n.missing ? rs(noProofPaise) : '', n.missing ? 'warn' : '')}
+        ${kpi('To check', String(n.diff), n.diff ? 'amount differs' : '', n.diff ? 'bad' : '')}
+        ${kpi('Printed, not paid', String(n.waiting), waitRows.slice(0, 2).map((r) => `${r.label ?? ''} · ${rs(r.totalPaise)}`).join(', '), n.waiting ? 'warn' : '')}
         ${(() => {
           // Round-offs (owner, 29 Nov 2026): up to ₹50 off a bill is not a difference; the shift's shorts are added up and flagged over ₹100.
           const ro = shifts.reduce((t, x) => ({ s: t.s + (x.d.roundOff?.shortPaise ?? 0), o: t.o + (x.d.roundOff?.overPaise ?? 0), n: t.n + (x.d.roundOff?.count ?? 0), f: t.f || !!x.d.roundOff?.flag }), { s: 0, o: 0, n: 0, f: false });
@@ -4308,8 +4312,9 @@ async function paymentsScreen(tab = '') {
         })()}</div>
       ${live && first.reading ? html`<p class="small quiet">${first.reading} photo${first.reading === 1 ? ' is' : 's are'} being read.</p>` : ''}
       ${tabsNav('Payments', PROOF_TABS.map(([k, t]) => [k === 'bills' && p.mode === 'one' ? `#/payments/bills/${p.day}` : k ? `#/payments/${k}` : '#/payments',
-        k && n[k] ? html`${t} <span class="status bad">${n[k]}</span>` : t, k]), tab)}
-      ${body}`));
+        k && n[k] ? html`${t} <span class="tcount">${n[k]}</span>` : !k ? html`${t} <span class="tcount">${allRows.length}</span>` : t, k]), tab)}
+      ${body}
+      <p class="small quiet">A shift runs ${start} am to ${start} am, so a bill after midnight belongs to the shift before. Desk staff upload proof in the Staff app, Payment proof.</p>`));
   };
   rerender();
   // Today's shift only: asks again every 12 seconds while this screen is open and the window is in front.
@@ -4398,22 +4403,34 @@ actions.bDayGo = () => go(`#/payments/bills/${ui.bDay ?? me.business.shiftDay}`)
 
 async function creditScreen() {
   await load('credit', 'payAccounts');
-  rerender = () => paint(shell('#/credit', html`${pageHead('Credit', 'Credit accounts: what each owes, how old it is, and payments.')}
-    ${cache.credit.length ? html`<div class="kpis">${kpi('Owed to you', rs(cache.credit.reduce((t, a) => t + Math.max(0, a.balancePaise), 0)), plural(cache.credit.filter((a) => a.balancePaise > 0).length, 'account'))}
-      ${kpi('Unpaid over 30 days', String(cache.credit.filter((a) => (a.oldestDays ?? 0) > 30).length), 'accounts', cache.credit.some((a) => (a.oldestDays ?? 0) > 30) ? 'bad' : '')}
-      ${kpi('Advances held', rs(cache.credit.reduce((t, a) => t + Math.max(0, -a.balancePaise), 0)))}</div>` : ''}
+  rerender = () => {
+    // Credit (Money mock, 4 Dec 2026): four numbers, chips by kind, how much of each limit is used.
+    const cr = cache.credit;
+    const old = cr.filter((a) => a.balancePaise > 0 && (a.oldestDays ?? 0) > 30);
+    const near = cr.filter((a) => a.creditLimitPaise && a.balancePaise >= a.creditLimitPaise * 0.8);
+    const adv = cr.filter((a) => a.balancePaise < 0);
+    const F = { all: (a) => a.balancePaise !== 0, owes: (a) => a.balancePaise > 0, old: (a) => a.balancePaise > 0 && (a.oldestDays ?? 0) > 30, adv: (a) => a.balancePaise < 0 };
+    const f = ui.crF ?? 'all';
+    const chip = (k, t) => html`<button type="button" class="fchip" data-act="pick" data-k="crF" data-id="${k}" aria-pressed="${f === k}">${t}<b>${cr.filter(F[k]).length}</b></button>`;
+    paint(shell('#/credit', html`${pageHead('Credit', 'Who owes, how long, and their limit')}
+    ${cr.length ? html`<div class="kpis">${kpi('Owed to you', rs(cr.reduce((t, a) => t + Math.max(0, a.balancePaise), 0)), plural(cr.filter((a) => a.balancePaise > 0).length, 'account'))}
+      ${kpi('Unpaid over 30 days', rs(old.reduce((t, a) => t + a.balancePaise, 0)), plural(old.length, 'account'), old.length ? 'bad' : '')}
+      ${kpi('Near the limit', String(near.length), near[0] ? `${near[0].name} · ${Math.round((near[0].balancePaise / near[0].creditLimitPaise) * 100)}%` : '80% of the limit or more', near.length ? 'warn' : '')}
+      ${kpi('Advances held', rs(adv.reduce((t, a) => t - a.balancePaise, 0)), plural(adv.length, 'account'))}</div>` : ''}
     ${moneyForms()}
     <div class="withpanel ${ui.crSel ? 'open' : ''}"><div class="wp-main">
     <section class="panel">${ui.recv || ui.refund ? '' : errorBox()}
-      <div class="row" style="margin-bottom:8px"><input class="in" type="search" data-model="crQ" data-live value="${ui.crQ ?? ''}" placeholder="Search name or phone" aria-label="Search credit accounts" style="flex:0 1 320px"></div>
-      <div class="scroll"><table class="t cards"><thead><tr><th data-sort>Name</th><th class="num" data-sort>Owes</th><th class="num" data-sort>Oldest unpaid</th><th class="num" data-sort>Limit</th><th></th></tr></thead><tbody>
-        ${cache.credit.length ? '' : html`<tr><td colspan="5"><p class="empty">No credit accounts yet. One is made when a bill is settled on credit.</p></td></tr>`}
-        ${crRows(cache.credit.filter((a) => a.balancePaise !== 0))}
+      <div class="row" style="margin-bottom:10px;gap:10px;flex-wrap:wrap"><input class="in" type="search" data-model="crQ" data-live value="${ui.crQ ?? ''}" placeholder="Search name or phone" aria-label="Search credit accounts" style="flex:0 1 320px">
+        <div class="fchips" style="margin:0">${chip('all', 'All')}${chip('owes', 'Owes')}${chip('old', 'Over 30 days')}${chip('adv', 'Advances')}</div></div>
+      <div class="scroll"><table class="t cards"><thead><tr><th data-sort>Account</th><th class="num" data-sort>Owes</th><th class="num" data-sort>Oldest unpaid</th><th>Limit used</th><th></th></tr></thead><tbody>
+        ${cr.length ? '' : html`<tr><td colspan="5"><p class="empty">No credit accounts yet. One is made when a bill is settled on credit.</p></td></tr>`}
+        ${crRows(cr.filter(F[f]))}
       </tbody></table></div>
       ${((settled) => (settled.length ? html`<details class="cr-settled" ${ui.crQ ? 'open' : ''}><summary>Settled (${settled.length}): owe nothing now</summary>
         <div class="scroll"><table class="t cards"><tbody>${crRows(settled)}</tbody></table></div></details>` : ''))(cache.credit.filter((a) => a.balancePaise === 0))}
       <p class="small quiet">New credit accounts are made at the settle screen. Every payment prints a numbered receipt. A negative amount owed is an advance. Tap an account to see its bills and payments.</p>
     </section></div>${crPanel()}</div>`));
+  };
   rerender();
 }
 // An account's bills and payments (4 Dec 2026, from the Money mock), in a panel on the right.
@@ -4443,7 +4460,7 @@ function crRows(list) {
   return list.filter((a) => !q || `${a.name} ${a.phone ?? ''}`.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })).map((a) => html`<tr class="rowsel ${ui.crSel?.account?.id === a.id ? 'on' : ''}" data-act="crSel" data-id="${a.id}">
           <td data-label="Name"><strong>${a.name}</strong>${a.phone ? html`<div class="small quiet">${a.phone}</div>` : ''}</td><td class="num" data-label="Owes" data-v="${a.balancePaise}">${rs(a.balancePaise)}</td>
           <td class="num" data-label="Oldest unpaid" data-v="${a.oldestDays ?? -1}">${a.oldestDays === null || a.oldestDays === undefined ? '—' : html`<span class="status ${a.oldestDays > 30 ? 'bad' : a.oldestDays > 7 ? 'warn' : 'mute'}">${age(a.oldestDays)}</span>`}</td>
-          <td class="num" data-label="Limit">${a.creditLimitPaise ? rs(a.creditLimitPaise) : '—'}</td>
+          <td data-label="Limit used">${a.creditLimitPaise && a.balancePaise > 0 ? ((pc) => html`<div class="lbar ${pc >= 80 ? 'bad' : pc >= 50 ? 'warn' : ''}"><i style="width:${Math.min(100, pc)}%"></i></div><div class="small quiet">${pc}% of ${rs(a.creditLimitPaise)}</div>`)(Math.round((a.balancePaise / a.creditLimitPaise) * 100)) : a.creditLimitPaise ? html`<span class="small quiet">limit ${rs(a.creditLimitPaise)}</span>` : html`<span class="quiet">—</span>`}</td>
           <td class="act"><div class="row">${can('debtors.receive') ? html`<button class="btn pri" type="button" data-act="recv" data-id="${a.id}" data-n="${a.name}">Take payment</button>` : ''}
             ${a.balancePaise < 0 && can('debtors.receive') ? html`<button class="btn" type="button" data-act="refundAsk" data-id="${a.id}" data-n="${a.name}" data-max="${-a.balancePaise}">Refund advance</button>` : ''}</div></td></tr>`);
 }
@@ -4688,64 +4705,53 @@ async function shiftScreen() {
       ${stepOf(1, 'Clear what is still open', block ? 'now' : 'done', block ? `${plural(block, 'thing')} below` : 'nothing left open')}
       ${ui.countOn ? stepOf(2, 'Count the drawer', block ? 'wait' : 'now', 'blind: the total shows after you count') : ''}
       ${stepOf(ui.countOn ? 3 : 2, 'Close the day', block ? 'wait' : ui.countOn ? 'wait' : 'now', 'sends the day to Bookr')}</ol>`;
-    paint(shell('#/shift', html`${pageHead(`Day close · ${dayName(s.shiftDay)}`, ui.countOn ? `The day runs ${me.business.shift_start_hour} am to ${me.business.shift_start_hour} am. Count the drawer, check the day, then close it. Closing does not change who holds the drawer.`
-        : `The day runs ${me.business.shift_start_hour} am to ${me.business.shift_start_hour} am. Check what is pending and today's takings, then close the day. It closes by itself at ${me.business.shift_start_hour} am if nobody does.`)}
-      ${steps}
-      ${ui.countOn ? '' : html`<div class="kpis">${kpi('Money in today', rs(moneyIn), `cash ${rs(cashIn)} · UPI ${rs(upiIn)}`)}
-        ${kpi('Bills printed', String(s.billed.reduce((t, b) => t + b.n - b.voids, 0)), `${rs(billedPaise)}${s.unpaidBills.length ? ` · ${plural(s.unpaidBills.length, 'bill')} not paid` : s.billed.length ? ' · all paid' : ''}`)}
-        ${kpi('Tables carried on', String(s.openOrders.length), s.openOrders.length ? `${rs(openPaise)} open` : 'none open')}
-        ${ui.overdue.length ? kpi('Open since an earlier day', String(ui.overdue.length), 'clear before closing', 'bad') : ''}</div>`}
-      ${ui.countOn ? html`<div class="kpis">${kpi('Cash drawer', ui.dz ? ui.dz.holder : 'Nobody yet', ui.dz ? `since ${dateTime(ui.dz.since)}` : 'starts with the next cash')}
-        ${kpi('Float kept', ui.floatSet ? rs(ui.floatSet) : 'Not set', ui.floatSet ? 'the rest goes to the safe' : 'set it in Settings, Staff')}
-        ${kpi('Tables carried on', String(carried.length), carried.length ? 'into the next day, with their holder' : 'none open')}
-        ${ui.overdue.length ? kpi('Open since an earlier day', String(ui.overdue.length), 'clear before closing', 'bad') : ''}</div>` : ''}
-      ${!ui.countOn && s.openOrders.length ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><strong>${plural(s.openOrders.length, 'table')} still open · ${rs(openPaise)}</strong>
-        <div class="small">${[...s.openOrders].sort((a, b) => b.paise - a.paise).map((o) => `${o.place} ${rs(o.paise)}`).join(' · ')}. They carry into ${dayName(addDays(s.shiftDay, 1))}; their sale counts on the day the bill prints.</div>
-        <div class="row" style="margin-top:6px"><a class="btn" href="#/">Go to Tables</a></div></div>` : ''}
-      ${ui.notIn.length && can('stays.edit') ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><strong>Arrivals not checked in: ${ui.notIn.length}</strong> · check each in (late, if the guest has left), or mark a no-show.
-        <div class="small">${ui.notIn.slice(0, 12).map((x) => `${x.guestName ?? 'No name'}${x.roomLabels ? ` (${x.roomLabels})` : ''} · ${dayName(x.checkIn)}`).join(' · ')}${ui.notIn.length > 12 ? ` · and ${ui.notIn.length - 12} more` : ''}</div>
-        <div class="row" style="margin-top:6px"><a class="btn" href="#/rooms/checkin">Go to Check-in</a><a class="btn ghost" href="#/rooms/audit">Night audit (no-shows)</a></div></div>` : ''}
-      ${ui.countOn && ui.last && !ui.last.countedAt ? html`<section class="panel blockers"><div class="bh"><h2>${dayName(ui.last.shiftDay)} closed by itself</h2><span class="status warn">Drawer not counted</span></div>
-        <p class="small">It closed at ${dateTime(ui.last.closedAt)}. Its cash is still in ${ui.dz ? `${ui.dz.holder}'s` : 'the'} drawer: count it now, or it is counted at the next handover.</p>
-        <div class="row"><a class="btn pri" href="#/cashbook">Count the drawer now (Cash book)</a></div></section>` : ''}
-      ${block ? html`<section class="panel blockers"><div class="bh"><h2>Before you close</h2><span class="status bad">${block}</span></div>
-        ${(s.waitingRoom ?? []).length ? html`<div class="msg bad" style="display:block"><strong>Waiting for a room: ${s.waitingRoom.map((x) => x.guestName).join(', ')}</strong>
-          <div class="small">Checked in with no room yet. Give each a room (Rooms › Today, Give room) before the day closes.</div>
-          <div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}
-        ${(() => {
-          // Rent till today means they leave today (28 Nov 2026): not "no rent" until they are still here at the close.
-          const past = (s.notCharged ?? []).filter((x) => x.coveredTo < s.shiftDay);
-          const leaving = (s.notCharged ?? []).filter((x) => x.coveredTo >= s.shiftDay);
-          const names = (l) => l.map((x) => `${x.room} · ${x.guestName}`).join(', ');
-          return html`${past.length ? html`<div class="msg bad" style="display:block"><strong>No rent for tonight: ${names(past)}</strong>
-            <div class="small">Staying past their booking (rent till ${past.map((x) => dayName(x.coveredTo)).join(', ')}). Extend in Djubo (the rent comes with its email, and Continue a new booking), or a manager extends without Djubo.</div>
-            <div class="row" style="margin-top:6px">${past.map((x) => html`<button class="btn sm" type="button" data-act="counterBill" data-id="${x.stayId}">${x.room} · room bill</button>`)}<a class="btn sm ghost" href="#/rooms">Go to Rooms</a></div></div>` : ''}
-          ${leaving.length ? html`<div class="msg warn" style="display:block"><strong>Leaving today, not checked out yet: ${names(leaving)}</strong>
-            <div class="small">Check each out when they leave. If one stays tonight, extend in Djubo or a manager extends without Djubo. The day can't close while they are still in house without rent for tonight.</div>
-            <div class="row" style="margin-top:6px">${leaving.map((x) => html`<button class="btn sm" type="button" data-act="counterBill" data-id="${x.stayId}">${x.room} · check out</button>`)}<a class="btn sm ghost" href="#/rooms">Go to Rooms</a></div></div>` : ''}`;
-        })()}
-        ${djOpen.length ? html`<div class="msg warn" style="display:block"><strong>Taken in Djubo today, how it was paid not picked: ${plural(djOpen.length, 'payment')} · ${rs(djOpen.reduce((t, x) => t + x.amountPaise, 0))}</strong>
-          <div class="small">Pick Cash, UPI or Card for each, in "Taken in Djubo today" below.</div></div>` : ''}
-        ${ui.overdue.length ? html`<div class="msg bad" style="display:block"><strong>Open since an earlier day:</strong> ${ui.overdue.map((o) => `${o.place}${o.bill_no ? ` (${o.bill_no})` : ''} · since ${dayName(o.since)}`).join(', ')}
-          <div class="small">Take payment, post to a room, put on credit, or void with a manager.</div>
-          <div class="row" style="margin-top:6px">${ui.overdue.filter((o) => o.id).map((o) => html`<a class="btn sm" href="#/order/${o.id}">Open ${o.place}${o.bill_no ? ` ${o.bill_no}` : ''}</a>`)}</div></div>` : ''}
-        ${s.notInDjubo?.length ? html`<div class="msg bad" style="display:block"><strong>Reservations made here, not in Djubo yet: ${s.notInDjubo.length}</strong>
-          ${s.notInDjubo.map((x) => html`<div class="small">${x.guestName} · ${x.rooms} · ${dayName(x.checkIn)} → ${dayName(x.checkOut)}${x.madeBy ? ` · made by ${x.madeBy}` : ''}</div>`)}
-          <div class="small">Enter them in Djubo, or give a reason below.</div><div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}
-        ${s.deskMissing?.length ? html`<div class="msg bad" style="display:block"><strong>Taken at reception in Djubo, not in the POS: ${rs(s.deskMissing.reduce((t, x) => t + x.pendingPaise, 0))}</strong>
-          ${s.deskMissing.map((x) => html`<div class="small">Djubo ${x.extRef} · ${x.guestName ?? ''} · ${x.enteredBy ?? ''}, ${time(x.at)} · ${rs(x.pendingPaise)}</div>`)}
-          <div class="small">Take it in Rooms so a receipt prints, or give a reason below.</div><div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}
-      </section>` : ''}
-      ${(s.djubo ?? []).length ? html`<section class="panel" style="margin-bottom:12px"><div class="row between"><h2>Taken in Djubo today · ${rs(s.djubo.reduce((t, x) => t + x.amountPaise, 0))}</h2>${djOpen.length ? html`<span class="status warn">${djOpen.length} to pick</span>` : html`<span class="status ok">All picked</span>`}</div>
+    // Step 1's list (Money mock, 4 Dec 2026): everything still open, each with the one button that clears it.
+    const past = (s.notCharged ?? []).filter((x) => x.coveredTo < s.shiftDay);
+    const leaving = (s.notCharged ?? []).filter((x) => x.coveredTo >= s.shiftDay);
+    const it = (tone, text, btn) => html`<div class="dcl"><span class="ico t-${tone}" aria-hidden="true">!</span><span class="grow">${text}</span>${btn}</div>`;
+    const open = [
+      ...(s.waitingRoom ?? []).map((x) => it('bad', html`<b>${x.guestName}</b> · checked in, waiting for a room`, html`<a class="btn sm" href="#/rooms">Give room</a>`)),
+      ...past.map((x) => it('bad', html`<b>${x.room} · ${x.guestName}</b> · no rent for tonight (rent till ${dayName(x.coveredTo)}): extend in Djubo`, html`<button class="btn sm" type="button" data-act="counterBill" data-id="${x.stayId}">Room bill</button>`)),
+      ...leaving.map((x) => it('warn', html`<b>${x.room} · ${x.guestName}</b> · leaving today, not checked out`, html`<button class="btn sm" type="button" data-act="counterBill" data-id="${x.stayId}">Check out</button>`)),
+      ...ui.overdue.map((o) => it('bad', html`<b>${o.place}${o.bill_no ? ` ${o.bill_no}` : ''}</b> · open since ${dayName(o.since)}`, o.id ? html`<a class="btn sm" href="#/order/${o.id}">Open it</a>` : '')),
+      ...(djOpen.length ? [it('warn', html`<b>Taken in Djubo today: ${plural(djOpen.length, 'payment')} · ${rs(djOpen.reduce((t, x) => t + x.amountPaise, 0))}</b> · pick Cash, UPI or Card for each`, html`<a class="btn sm" href="#djubo-today">Pick below</a>`)] : []),
+      ...(s.notInDjubo ?? []).map((x) => it('bad', html`<b>${x.guestName} · ${x.rooms}</b> · reservation made here, not in Djubo yet${x.madeBy ? ` (made by ${x.madeBy})` : ''}`, html`<a class="btn sm" href="#/rooms">Open</a>`)),
+      ...(s.deskMissing ?? []).map((x) => it('bad', html`<b>Djubo ${x.extRef} · ${x.guestName ?? ''} · ${rs(x.pendingPaise)}</b> · taken at reception, not in the POS`, html`<a class="btn sm" href="#/rooms">Take it</a>`)),
+      ...(can('stays.edit') ? ui.notIn.map((x) => it('warn', html`<b>${x.guestName ?? 'No name'}${x.roomLabels ? ` · ${x.roomLabels}` : ''}</b> · arriving ${dayName(x.checkIn)}, not checked in`, html`<a class="btn sm" href="#/rooms/checkin">Check in or no-show</a>`)) : []),
+    ];
+    const stepCard = (n, title, state, body) => html`<section class="dcs ${state}"><span class="sn">${state === 'done' ? '✓' : n}</span><div class="grow"><div class="dcs-h"><h2>${title}</h2>
+      <span class="status ${state === 'done' ? 'ok' : state === 'now' ? 'warn' : 'mute'}">${state === 'done' ? 'Done' : state === 'now' ? 'To do' : `After step ${n - 1}`}</span></div>${body}</div></section>`;
+    const modeSum = (m) => [...s.byMode, ...s.receipts].filter((x) => x.mode === m).reduce((t, x) => t + x.paise, 0) - (['cash', 'upi', 'card'].includes(m) ? tkBack(s, m) : 0);
+    const billsN = s.billed.reduce((t, b) => t + b.n - b.voids, 0);
+    paint(shell('#/shift', html`${pageHead('Day close', `${dayName(s.shiftDay)} · the day runs ${me.business.shift_start_hour} am to ${me.business.shift_start_hour} am`)}
+      ${ui.countOn && ui.last && !ui.last.countedAt ? html`<div class="msg warn" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px"><span class="grow"><strong>${dayName(ui.last.shiftDay)} closed by itself</strong> at ${dateTime(ui.last.closedAt)}, drawer not counted. Its cash is still in ${ui.dz ? `${ui.dz.holder}'s` : 'the'} drawer.</span>
+        <a class="btn" href="#/cashbook">Count it (Cash book)</a></div>` : ''}
+      ${ui.closed ? html`<div class="msg ok">Closed at ${dateTime(ui.closed.closedAt)} · counted ${rs(ui.closed.countedPaise)} · difference ${rs(ui.closed.differencePaise)}</div>` : html`<div class="dcgrid"><div class="dcsteps">
+        ${stepCard(1, 'Clear what is still open', open.length ? 'now' : 'done', open.length ? html`<div class="dclist">${open}</div>` : html`<p class="small quiet">Nothing is left open.${carried.length ? ` ${plural(carried.length, 'table')} carry into ${dayName(addDays(s.shiftDay, 1))} with their holder.` : ''}</p>`)}
+        ${ui.countOn ? stepCard(2, 'Count the drawer', block ? 'wait' : 'now', html`<p class="small quiet">${ui.dz ? `${ui.dz.holder} counts the notes.` : 'Nobody holds the drawer yet.'} Blind: what the drawer should hold shows only after the count.</p>
+          ${block ? '' : html`<div class="row"><a class="btn pri" href="#/cashbook">Count in the Cash book</a></div>`}`) : ''}
+        ${stepCard(ui.countOn ? 3 : 2, 'Close the day', block ? 'wait' : ui.countOn ? 'wait' : 'now', ui.countOn
+          ? html`<p class="small quiet">Sends the day to Bookr: sales, payments, the drawer count and what is carried over. Tables still running go into the next day with their holder. The day is closed with the count, in the Cash book.${Date.now() < ui.endsAt ? ` It closes by itself at ${time(ui.endsAt)} if nobody does.` : ''}</p>`
+          : html`<form>${errorBox()}<p class="small quiet">Closes ${dayName(s.shiftDay)} now and starts ${dayName(addDays(s.shiftDay, 1))}.${s.openOrders.length ? ` The ${plural(s.openOrders.length, 'open table')} carry on.` : ''} No drawer count (turned off in Settings, Staff).</p>
+            ${s.notInDjubo?.length ? html`<label class="f">Why ${plural(s.notInDjubo.length, 'reservation')} made here ${s.notInDjubo.length === 1 ? 'is' : 'are'} not in Djubo yet (required)<input class="in" data-model="djuboReason" value="${ui.djuboReason ?? ''}"></label>` : ''}
+            ${s.deskMissing?.length ? html`<label class="f">Why reception's Djubo payments are not in the POS (required)<input class="in" data-model="deskReason" value="${ui.deskReason ?? ''}" placeholder="e.g. Entered in Djubo by mistake"></label>` : ''}
+            <button class="btn pri" type="submit" data-act="closeShift" data-submit ${ui.overdue.length || djOpen.length || (s.notCharged ?? []).length || (s.waitingRoom ?? []).length ? 'disabled' : ''}>Close ${dayName(s.shiftDay)}</button></form>`)}
+      </div>
+      <section class="card dcso"><header><h2>The day so far</h2><small>${dayName(s.shiftDay)}</small></header><div class="sums" style="padding:6px 16px 12px">
+        <div class="big"><span>Bills printed · ${billsN}</span><span>${rs(billedPaise)}</span></div>
+        ${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card'], ['credit', 'On credit'], ['room', 'Posted to rooms']].map(([m, t]) => html`<div><span>${t}</span><span>${rs(modeSum(m))}</span></div>`)}
+        <div><span>Running tables carried over</span><span>${carried.length}</span></div>
+        ${ui.countOn ? html`<div><span>Float left in the drawer</span><span>${ui.floatSet ? rs(ui.floatSet) : 'not set'}</span></div>` : ''}
+        ${s.unpaidBills.length ? html`<div><span>Bills printed, not paid</span><span>${s.unpaidBills.length}</span></div>` : ''}</div></section></div>`}
+      ${(s.djubo ?? []).length ? html`<section class="panel" id="djubo-today" style="margin-bottom:12px"><div class="row between"><h2>Taken in Djubo today · ${rs(s.djubo.reduce((t, x) => t + x.amountPaise, 0))}</h2>${djOpen.length ? html`<span class="status warn">${djOpen.length} to pick</span>` : html`<span class="status ok">All picked</span>`}</div>
         <p class="small quiet" style="margin:0">Marked in Djubo today by reception (not the booking team or the OTAs), for any stay date. Counted in today's takings once you pick how each was paid; the day can't close before.</p>
         ${s.djubo.map(djRow)}</section>` : ''}
       ${(s.advancesHeld ?? []).length ? html`<section class="panel" style="margin-bottom:12px"><div class="row between"><h2>Restaurant advances held · ${rs(s.advancesHeld.reduce((t, x) => t + x.leftPaise, 0))}</h2><span class="small quiet">not used on a bill yet</span></div>
         ${s.advancesHeld.map((x) => html`<div class="line" style="gap:8px;border-top:1px solid var(--line);padding:6px 0"><span class="grow small"><strong>${x.guestName}</strong> · ${x.orderId ? x.place : `party ${dayName(x.partyDay)}${x.partyTime ? `, ${x.partyTime}` : ''}`} · ${x.receipts ?? ''}</span><span class="num">${rs(x.leftPaise)}</span></div>`)}
         <p class="small quiet" style="margin:4px 0 0">Counted in takings on the day each was taken; using it on a bill later is not counted again.</p></section>` : ''}
       ${carried.length ? html`<p class="small quiet" style="margin-bottom:12px">Carrying into ${dayName(addDays(s.shiftDay, 1))}: ${carried.join(', ')}. Their sale stays on the day the bill was printed; the money counts when paid.</p>` : ''}
-      <div class="two rev">
+      <div class="dctk">
       <section class="panel"><div class="row between"><h2>Takings</h2><div class="chips"><a class="chip" href="#/shift/takings/${addDays(s.shiftDay, -1)}">Earlier days</a>${[['close', 'Close'], ['detail', 'Breakdown']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.tkTab ?? 'close') === k}" data-act="pick" data-k="tkTab" data-id="${k}">${t}</button>`)}</div></div>
-        ${ui.closed ? html`<div class="msg ok">Closed at ${dateTime(ui.closed.closedAt)} · counted ${rs(ui.closed.countedPaise)} · difference ${rs(ui.closed.differencePaise)}</div>` : ''}
         ${(ui.tkTab ?? 'close') === 'close' ? takingsClose(s) : html`${takingsTable(s)}
         <div class="sums">${s.billed.map((b) => html`<div><span>${b.entity}: ${b.first} to ${b.last}${b.voids ? ` (${b.voids} void)` : ''}</span><span>${rs(b.paise)}</span></div>`)}</div>
         <div class="sums">${s.events.map((e) => html`<div><span>${{ void: 'Voids', reprint: 'Reprints', kot_cancel: 'Cancelled KOT lines', discount: 'Discounts', comp: 'Complimentary', limit_warning: 'Limit warnings', credit_note: 'Credit notes', stock_waste: 'Stock breakage', stock_count: 'Stock count variances' }[e.kind]}</span><span>${e.n} · ${rs(e.paise)}</span></div>`)}</div>
@@ -4757,15 +4763,6 @@ async function shiftScreen() {
         `}
         ${ui.closed ? '' : html`<p class="small quiet">Cash paid out and cash received that is not a bill are entered in the <a href="#/cashbook">Cash book</a>.</p>`}
       </section>
-      ${ui.closed || ui.countOn ? '' : html`<form class="panel"><h2>Close the day</h2>${errorBox()}
-        <p class="small quiet">Closes ${dayName(s.shiftDay)} now and starts ${dayName(addDays(s.shiftDay, 1))}.${s.openOrders.length ? ` The ${plural(s.openOrders.length, 'open table')} carry on.` : ''} No drawer count (turned off in Settings, Staff).</p>
-        ${s.notInDjubo?.length ? html`<label class="f">Why ${plural(s.notInDjubo.length, 'reservation')} made here ${s.notInDjubo.length === 1 ? 'is' : 'are'} not in Djubo yet (required)<input class="in" data-model="djuboReason" value="${ui.djuboReason ?? ''}"></label>` : ''}
-        ${s.deskMissing?.length ? html`<label class="f">Why reception's Djubo payments are not in the POS (required)<input class="in" data-model="deskReason" value="${ui.deskReason ?? ''}" placeholder="e.g. Entered in Djubo by mistake"></label>` : ''}
-        <button class="btn pri" type="submit" data-act="closeShift" data-submit ${ui.overdue.length || djOpen.length || (s.notCharged ?? []).length || (s.waitingRoom ?? []).length ? 'disabled' : ''}>Close the day</button>${djOpen.length ? html`<p class="small" style="color:var(--warn)">Pick how the ${plural(djOpen.length, 'Djubo payment')} ${djOpen.length === 1 ? 'was' : 'were'} paid first (above).</p>` : ''}</form>`}
-      ${ui.closed || !ui.countOn ? '' : html`<section class="panel"><h2>Count the drawer and close the day</h2>${errorBox()}
-        <p>The drawer is counted (the total) and the day closed in the <strong>Cash book</strong>. Clear what is listed here first.</p>
-        <div class="row"><a class="btn pri" href="#/cashbook">Count and close in the Cash book</a></div>
-        <p class="small quiet">${Date.now() < ui.endsAt ? `The day ends at ${time(ui.endsAt)} (${dayName(addDays(s.shiftDay, 1))}) and closes by itself then if nobody closes it; the drawer is counted after in the Cash book.` : ''}</p></section>`}
       ${(ui.last?.noRent ?? []).length ? html`<div class="msg bad" style="display:block;margin-top:14px"><strong>${dayName(ui.last.shiftDay)} closed by itself with no rent for: ${ui.last.noRent.map((x) => `${x.room} · ${x.guestName} (rent till ${dayName(x.coveredTo)})`).join(', ')}</strong>
         <div class="small">Get the nights into Djubo (the rent comes with its email), or a manager extends without Djubo.</div></div>` : ''}
       ${ui.last && can('staff.manage') ? html`<details class="panel" style="margin-top:14px"><summary>Reopen ${dayName(ui.last.shiftDay)} (owner)</summary>
@@ -4867,11 +4864,10 @@ function cashBookView() {
   };
   const sumRow = (t, v, cls = '') => html`<div class="${cls}"><span>${t}</span><span>${rs(v)}</span></div>`;
   const kindIn = CB_IN.map(([k, t]) => [k, t]); const kindOut = [...CB_OUT, ['deposit_back', 'Deposits given back']];
-  return html`${pageHead(`Cash book · ${dayName(day)}`, `Every cash entry of the day, what the drawer should hold, the counts and the deposits held. Cash in and out, changing the cashier and the counts are done here.`)}
-    <div class="row" style="margin-bottom:10px"><a class="btn" href="#/cashbook/${addDays(day, -1)}">‹ ${dayName(addDays(day, -1))}</a>
+  return html`${pageHead('Cash book', 'Every rupee into and out of the cash drawer', html`<div class="acts"><button class="btn" type="button" data-act="cbCsv">Download</button><button class="btn ghost" type="button" data-act="cbPrint">Print</button>
+      <a class="btn" href="#/cashbook/${addDays(day, -1)}" aria-label="Day before">‹</a>
       <input class="in" type="date" style="max-width:170px" value="${day}" max="${today}" data-act-change="cbDayPick" aria-label="Day">
-      ${day < today ? html`<a class="btn" href="#/cashbook/${addDays(day, 1)}">${dayName(addDays(day, 1))} ›</a>` : ''}
-      <span class="grow"></span><button class="btn ghost" type="button" data-act="cbPrint">Print</button><button class="btn ghost" type="button" data-act="cbCsv">Download</button></div>
+      ${day < today ? html`<a class="btn" href="#/cashbook/${addDays(day, 1)}" aria-label="Day after">›</a>` : html`<span class="btn" aria-disabled="true" title="Today" style="opacity:.45">›</span>`}</div>`)}
     ${errorBox()}
     ${cb.uncounted && cb.counting ? html`<div class="msg warn" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><span class="grow"><strong>${dayName(cb.uncounted.shift_day)} closed by itself at ${time(cb.uncounted.closed_at)}, drawer not counted.</strong> Count it now: the count goes to Bookr for ${dayName(cb.uncounted.shift_day)}.</span>
       <button class="btn pri" type="button" data-act="cbForm" data-f="count" data-for="${cb.uncounted.shift_day}">Count now</button></div>` : ''}
@@ -4888,7 +4884,8 @@ function cashBookView() {
     ${view === 'day' ? html`<div class="kpis">${kpi('Opening cash', rs(cb.opening), 'at the day\'s start')}${kpi('Cash in', rs(inSum), plural(cb.list.filter((r) => r.inPaise).length, 'entry', 'entries'))}${kpi('Cash out', rs(outSum), plural(cb.list.filter((r) => r.outPaise).length, 'entry', 'entries'))}
       ${day === today && cd0 ? kpi('Over / short at changes', changesDiff ? `${changesDiff > 0 ? '+' : '−'}${rs(Math.abs(changesDiff))}` : '₹0', changesDiff ? (changesDiff > 0 ? 'over' : 'short') : 'all agreed', changesDiff < 0 ? 'warn' : '')
         : kpi('Should hold', rs(cb.closing), day === today ? 'now' : 'at the day\'s close')}
-      ${kpi('Counted', cb.closed?.countedPaise != null ? rs(cb.closed.countedPaise) : cb.closed ? 'Not counted' : 'Day open', cb.closed?.countedPaise != null ? (cb.closed.differencePaise ? `${cb.closed.differencePaise < 0 ? 'short' : 'over'} ${rs(Math.abs(cb.closed.differencePaise))}` : 'agrees') : cb.closed?.auto ? 'closed by itself' : '', cb.closed && cb.closed.countedPaise == null ? 'warn' : '')}</div>
+      ${cb.closed ? kpi('Counted', cb.closed.countedPaise != null ? rs(cb.closed.countedPaise) : 'Not counted', cb.closed.countedPaise != null ? (cb.closed.differencePaise ? `${cb.closed.differencePaise < 0 ? 'short' : 'over'} ${rs(Math.abs(cb.closed.differencePaise))}` : 'agrees') : cb.closed.auto ? 'closed by itself' : '', cb.closed.countedPaise == null ? 'warn' : '')
+        : kpi('Deposits held', rs(cb.held.reduce((t, d) => t + d.amountPaise, 0)), cb.held.length ? `${plural(cb.held.length, 'deposit')} to give back` : 'none', cb.held.length ? 'warn' : '')}</div>
     <div class="two" style="margin-top:12px">
       <section class="panel"><h2>Cash in</h2><div class="sums">${sumRow(`Restaurant bills paid in cash (${g('bills').n})`, g('bills').inPaise)}${sumRow(`Room and credit receipts in cash (${g('receipts').n})`, g('receipts').inPaise)}
         ${kindIn.filter(([k]) => g(k).n).map(([k, t]) => sumRow(`${t} (${g(k).n})`, g(k).inPaise))}${sumRow('Total in', inSum, 'big')}</div></section>
