@@ -862,7 +862,7 @@ function counterDesk(f) {
       <p class="small quiet" style="margin:0">Teal in house · amber arriving · grey leaving · dashed free · red outline dirty</p>` : ''}
     ${group('Arriving today', f.arrivals.length, '#/rooms', f.arrivals.slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="goCheckin" data-kind="${x.kind}" data-id="${x.id}"><span class="grow"><strong>${x.guestName ?? 'No name'}</strong>
       <small>${x.kind === 'reservation' ? x.rooms : `${x.roomType ?? '?'}${x.roomLabels ? ` ${x.roomLabels}` : ''}`} · till ${dayName(x.checkOut)}</small></span><span class="dright">${due(x.duePaise)}<span class="btn sm">Check in</span></span></button>`), 'No more arrivals today.')}
-    ${group('Leaving today', f.leaving.length, '#/rooms', f.leaving.slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="counterBill" data-id="${x.id}"><span class="grow"><strong>${x.room} · ${x.guestName}</strong><small>check-out 11 am</small></span>
+    ${group('Leaving today', f.leaving.length, '#/rooms', f.leaving.slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="counterBill" data-id="${x.id}"><span class="grow"><strong>${x.room} · ${x.guestName}</strong><small style="${x.plan && x.plan < today ? 'color:var(--bad)' : ''}">${x.plan && x.plan < today ? `overdue · was due out ${dayName(x.plan)}` : 'check-out 11 am'}</small></span>
       <span class="dright">${owes(x.balancePaise)}<span class="btn sm">Check out</span></span></button>`), 'Nobody is due to leave today.')}
     ${group('In house with money owed', owing.length, '#/rooms', owing.slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="counterBill" data-id="${x.id}"><span class="grow"><strong>${x.room} · ${x.guestName}</strong><small>${x.plan ? `till ${dayName(x.plan)}` : 'no check-out date'}</small></span>
       <span class="dright">${owes(x.balancePaise)}<span class="btn sm">Room bill</span></span></button>`), 'Nobody in house owes anything.')}`;
@@ -2309,8 +2309,10 @@ function todayView() {
       : html`${dupTag(all.some((x) => twiceStay.has(x.id)))}${dj ? html`<span class="status info">Paid in Djubo ${rs(dj)}</span> ` : ''}${owes(bal - dj)}`;
     // A guest who left the room with the bill open (27 Nov 2026): still in house, tagged, until checked out.
     const left = all.some((x) => String(x.room).endsWith(' (left room)'));
-    const sub = left ? 'left the room · bill open, check out when paid' : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`;
-    const tag = left ? html` <span class="status warn">Left room</span>` : all.some((x) => (fd.autoExtended ?? []).includes(x.id)) ? html` <span class="status ok">Extended by itself</span>` : '';
+    // Past the check-out date (4 Dec 2026): a guest due out on an earlier day shows as overdue, not as leaving today.
+    const late = kind === 'out' && first.plan && first.plan < me.business.shiftDay;
+    const sub = left ? 'left the room · bill open, check out when paid' : late ? `was due out ${dayName(first.plan)} · no booking after that` : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`;
+    const tag = left ? html` <span class="status warn">Left room</span>` : late ? html` <span class="status bad">Overdue</span>` : all.some((x) => (fd.autoExtended ?? []).includes(x.id)) ? html` <span class="status ok">Extended by itself</span>` : '';
     // One tile per guest or party (27 Nov 2026): a group's beds or bills open inside its own tile.
     if (all.length === 1) return html`<div class="dtile ${left ? 'left' : ''}">${row(html`data-act="roomBill" data-id="${first.id}"`, html`<strong>${roomShow(first.room)} · ${first.guestName}${tag}</strong><small>${sub}</small>`, right)}</div>`;
     const two = t.bills.length > 1;
