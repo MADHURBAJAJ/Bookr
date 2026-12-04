@@ -8,7 +8,8 @@
 // backfill). They wait in the outbox until Bookr stores them (BOOKR_ROOMS = '1').
 //
 // Room account lines: amountPaise as on the room account, positive adds to what the guest owes, negative takes off.
-//   rent                 room rent (bookingNo when from a booking, note when added by hand)
+//   rent                 room rent (bookingNo when from a booking; else byHand: true, note, enteredBy (staff name, or null when
+//                        the POS wrote it itself) and at)
 //   bill                 a food or bar bill charged to the room (Bookr has it as bill_settled, mode room)
 //   bill_credit_note     a credit note on such a bill
 //   paid_to_ota          one net line per booking: what the OTA (ota) was paid before arrival
@@ -28,6 +29,8 @@ import { shiftDayAt } from './billing';
 import type { Env } from './types';
 
 export const ROOM_KINDS = ['room_invoice', 'room_credit_note', 'room_no_invoice'] as const;
+/** The room messages' version: 2 added who entered rent by hand (4 Dec 2026). */
+export const ROOM_V = 2;
 export const roomsOn = (env: Env) => env.BOOKR_ROOMS === '1';
 
 const PENDING_NOTE = 'Advance (booking team), pending confirmation';
@@ -35,7 +38,7 @@ const BEFORE_NOTE = 'Advance paid before arrival (booking team)';
 
 type Entry = { id: string; kind: string; amount_paise: number; at: number; note: string | null; bill_id: string | null; bill_no: string | null; bill_day: string | null;
   payment_id: string | null; mode: string | null; via: string | null; receipt_no: string | null; advance_id: string | null; booking_id: string | null;
-  booking_no: string | null; room: string; cancelled: number; other_id: string | null; other_name: string | null; other_kind: string | null };
+  booking_no: string | null; room: string; cancelled: number; other_id: string | null; other_name: string | null; other_kind: string | null; by_name: string | null };
 
 /** The stay's bookings (and its group's), as Bookr knows them: number, source, channel. */
 export async function stayBookingsOf(db: DB, stayId: string) {
@@ -56,10 +59,10 @@ export async function roomAccountLines(db: DB, stayId: string) {
   const es = await all<Entry>(db, `SELECT e.id, e.kind, e.amount_paise, e.at, e.note, e.bill_id, b.bill_no, b.shift_day AS bill_day, e.payment_id, p.mode, p.via,
       st.receipt_no, st.advance_id, e.booking_id, k.ext_ref AS booking_no, s.room,
       EXISTS (SELECT 1 FROM receipt_cancels rc WHERE rc.settlement_id = st.id) AS cancelled,
-      o.id AS other_id, o.name AS other_name, o.kind AS other_kind
+      o.id AS other_id, o.name AS other_name, o.kind AS other_kind, sf.name AS by_name
     FROM debtor_entries e JOIN debtor_accounts d ON d.id = e.account_id JOIN stays s ON s.id = d.stay_id
     LEFT JOIN bills b ON b.id = e.bill_id LEFT JOIN payments p ON p.id = e.payment_id LEFT JOIN settlements st ON st.id = p.settlement_id
-    LEFT JOIN bookings k ON k.id = e.booking_id
+    LEFT JOIN bookings k ON k.id = e.booking_id LEFT JOIN staff sf ON sf.id = e.by_staff
     -- A move's other side: the same moment, the opposite amount, on another account.
     LEFT JOIN debtor_accounts o ON e.kind = 'transfer' AND o.id = (SELECT x.account_id FROM debtor_entries x WHERE x.business_id = e.business_id AND x.kind = 'transfer'
       AND x.at = e.at AND x.amount_paise = -e.amount_paise AND x.account_id <> e.account_id LIMIT 1)
@@ -84,7 +87,9 @@ export async function roomAccountLines(db: DB, stayId: string) {
     }
     const pay = e.payment_id ? { paymentId: e.payment_id, receiptNo: e.receipt_no, mode: e.via === 'bank' ? 'bank' : e.mode, ...(e.cancelled ? { cancelled: true } : {}) } : {};
     switch (e.kind) {
-      case 'room_rent': lines.push({ kind: 'rent', ...base, ...(e.booking_no ? { bookingNo: e.booking_no } : { note: e.note }) }); break;
+      // Rent not from a booking (4 Dec 2026, for Bookr to list): added or taken off by hand, with who did it (null when the POS
+      // wrote it itself, e.g. rent moved between bills) and when (at).
+      case 'room_rent': lines.push({ kind: 'rent', ...base, ...(e.booking_no ? { bookingNo: e.booking_no } : { note: e.note, byHand: true, enteredBy: e.by_name }) }); break;
       case 'charge': lines.push({ kind: 'bill', ...base, billId: e.bill_id, billNo: e.bill_no, billDay: e.bill_day }); break;
       case 'credit_note': lines.push({ kind: e.bill_id ? 'bill_credit_note' : 'other', posKind: e.kind, ...base, billId: e.bill_id, billNo: e.bill_no, note: e.note }); break;
       case 'advance': lines.push({ kind: e.advance_id ? 'booking_team_advance' : 'advance', ...base, ...(e.advance_id ? { advanceId: e.advance_id } : {}), ...pay, note: e.note }); break;
@@ -131,7 +136,7 @@ export async function invoiceMessage(db: DB, inv: Inv) {
   const bk = await stayBookingsOf(db, inv.stay_id);
   const account = await roomAccountLines(db, inv.stay_id);
   return {
-    ref: inv.id, invoiceId: inv.id, invoiceNo: inv.invoice_no, shiftDay: inv.shift_day, at: inv.at, stayId: inv.stay_id,
+    v: ROOM_V, ref: inv.id, invoiceId: inv.id, invoiceNo: inv.invoice_no, shiftDay: inv.shift_day, at: inv.at, stayId: inv.stay_id,
     billingName: { id: inv.entity_id, name: inv.entity_name, gstin: inv.gstin },
     bookingNos: bk.bookings.filter((b) => b.status !== 'cancelled').map((b) => b.bookingNo), bookings: bk.bookings, source: bk.source, channel: bk.channel,
     guestName: inv.guest_name, phone: inv.phone, room: inv.room, checkIn: inv.check_in, checkOut: inv.check_out, nights: inv.nights,
@@ -154,11 +159,20 @@ const put = (db: DB, bid: string, kind: string, body: unknown, t: number) =>
 
 /**
  * Queues every room invoice, room credit note and no-invoice check-out not yet in the outbox (oldest first, up to `limit`
- * of each). Returns how many were queued.
+ * of each), and rebuilds held ones from an older version. Returns how many were queued or rebuilt.
  */
 export async function queueRoomMessages(db: DB, bid: string, limit = 50): Promise<number> {
   const t = now();
   const stmts: D1PreparedStatement[] = [];
+  // Held messages from before a change to the room account lines (v < ROOM_V) are rebuilt once, before Bookr sees them.
+  const stale = await all<{ id: string; kind: string; ref: string }>(db, `SELECT id, kind, json_extract(body, '$.ref') AS ref FROM outbox WHERE business_id = ? AND sent_at IS NULL
+    AND kind IN ('room_invoice', 'room_no_invoice') AND coalesce(json_extract(body, '$.v'), 1) < ? LIMIT ?`, bid, ROOM_V, limit);
+  for (const m of stale) {
+    const body = m.kind === 'room_invoice' ? await one<Inv>(db, `${INV_SQL} WHERE i.id = ?`, m.ref).then((inv) => inv && invoiceMessage(db, inv))
+      : await one<Record<string, unknown>>(db, 'SELECT body FROM outbox WHERE id = ?', m.id).then(async (r) => {
+          const b = JSON.parse(String(r!.body)); return { ...b, v: ROOM_V, account: await roomAccountLines(db, String(b.stayId)) }; });
+    if (body) stmts.push(stmt(db, 'UPDATE outbox SET body = ? WHERE id = ? AND sent_at IS NULL', JSON.stringify(body), m.id));
+  }
   const invDone = await queued(db, bid, 'room_invoice');
   const invs = (await all<Inv>(db, `${INV_SQL} WHERE i.business_id = ? ORDER BY i.at, i.seq`, bid)).filter((i) => !invDone.has(i.id)).slice(0, limit);
   for (const inv of invs) stmts.push(put(db, bid, 'room_invoice', await invoiceMessage(db, inv), t));
@@ -187,7 +201,7 @@ export async function queueRoomMessages(db: DB, bid: string, limit = 50): Promis
     const live = bk.bookings.filter((b) => b.status !== 'cancelled');
     const outs = live.map((b) => b.checkOut).filter((x): x is string => !!x).sort();
     stmts.push(put(db, bid, 'room_no_invoice', {
-      ref: s.id, stayId: s.id, shiftDay: shiftDayAt(s.checked_out_at, h), checkedOutAt: s.checked_out_at, checkedOutBy: s.by_name, approvedBy: s.approved_by,
+      v: ROOM_V, ref: s.id, stayId: s.id, shiftDay: shiftDayAt(s.checked_out_at, h), checkedOutAt: s.checked_out_at, checkedOutBy: s.by_name, approvedBy: s.approved_by,
       why: s.rent_unknown ? 'rent_unknown' : 'no_rent',   // rent_unknown: a booking from Djubo's daily report with no total; no_rent: no room rent on the bill
       bookingNos: live.map((b) => b.bookingNo), bookings: bk.bookings, source: bk.source, channel: bk.channel,
       guestName: s.guest_name, phone: s.phone, room: s.room, checkIn: s.check_in, checkOut: outs[outs.length - 1] ?? s.check_out_plan ?? shiftDayAt(s.checked_out_at, h),

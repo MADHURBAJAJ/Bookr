@@ -138,6 +138,12 @@ describe('room invoices to Bookr', () => {
     expect(await queueRoomMessages(env.DB, businessId)).toBe(1);
     expect(await queueRoomMessages(env.DB, businessId)).toBe(0);
     expect(await msgs(businessId, 'room_invoice')).toMatchObject([{ stayId: st, source: 'desk', totalPaise: 150_000,
-      account: { lines: [{ kind: 'rent', amountPaise: 150_000, note: 'Room rent' }, { kind: 'receipt', amountPaise: -150_000, mode: 'cash' }], balancePaise: 0 } }]);
+      account: { lines: [{ kind: 'rent', amountPaise: 150_000, note: 'Room rent', byHand: true, enteredBy: 'Ravi', at: expect.any(Number) },
+        { kind: 'receipt', amountPaise: -150_000, mode: 'cash' }], balancePaise: 0 } }]);
+    // A held message from before who-entered-it was sent (v 1) is rebuilt once; a sent one is left as it went.
+    await q("UPDATE outbox SET body = json_remove(json_remove(body, '$.v'), '$.account') WHERE business_id = ? AND kind = 'room_invoice'", businessId);
+    expect(await queueRoomMessages(env.DB, businessId)).toBe(1);
+    expect(await queueRoomMessages(env.DB, businessId)).toBe(0);
+    expect((await msgs(businessId, 'room_invoice'))[0]).toMatchObject({ v: 2, account: { lines: [{ kind: 'rent', byHand: true, enteredBy: 'Ravi' }, { kind: 'receipt' }] } });
   });
 });
