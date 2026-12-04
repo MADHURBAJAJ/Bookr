@@ -9418,7 +9418,7 @@ function pfAdvSentHits(hits) {
 }
 // Several bookings on one screenshot, several screenshots on one advance (4 Dec 2026). Bookr takes them from c68c928;
 // set false to go back to one booking and one screenshot.
-const ADV_MULTI = true;
+const ADV_MULTI = false;   // on once Bookr c68c928 (several bookings per screenshot) is live
 function proofAdvances(sv, d) {
   if (sv.screen === 'thread') return pfThreadView(sv);
   const advs = d.advances ?? [];
