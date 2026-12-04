@@ -893,17 +893,17 @@ async function tablesScreen() {
     const rest = ui.orders.filter((o) => !(showGrid && o.kind === 'table')).sort((a, b) => rank[orderState(a)] - rank[orderState(b)] || a.openedAt - b.openedAt);
     const n = (s) => ui.orders.filter((o) => orderState(o) === s).length;
     const onFloor = ui.orders.filter((o) => o.status !== 'billed').reduce((t, o) => t + o.itemsPaise, 0);
+    // One row an order (front mock, 4 Dec 2026): where and what, its state, the amount.
     const card = (o) => {
       const s = orderState(o);
-      return html`<a class="ocard ${s}" href="${orderHref(o)}">
-        <div class="top-l"><div><div class="kind">${KIND_TEXT[o.kind] ?? o.kind}</div><div class="pl">${o.place}</div></div>
-          <span class="amt">${rs(o.status === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span></div>
-        <div class="row" style="gap:6px">${carriedTag(o)}${svTile(o)}<span class="badge ${s}">${s === 'billed' ? `Bill ${o.bill?.billNo} · to pay` : s === 'tab' ? `Tab since ${dayName(o.openedShiftDay)}` : STATE_TEXT[s]}</span></div>
-        <span class="small quiet">${o.guestName ? o.guestName + ' · ' : ''}${plural(o.lines.reduce((t, l) => t + l.qty, 0), 'item')} · opened ${time(o.openedAt)} (${since(o.openedAt)})</span></a>`;
+      const [tone, tag] = ORDER_TAG(o);
+      return html`<a class="orow" href="${orderHref(o)}"><span class="grow"><strong>${KIND_TEXT[o.kind] && o.place !== KIND_TEXT[o.kind] ? `${KIND_TEXT[o.kind]} · ` : ''}${o.place}</strong>
+        <small>${o.guestName ? o.guestName + ' · ' : ''}${plural(o.lines.reduce((t, l) => t + l.qty, 0), 'item')} · ${since(o.openedAt)}${s === 'billed' && o.bill?.billNo ? ` · bill ${o.bill.billNo}` : ''}</small></span>
+        <span class="orow-tags">${carriedTag(o)}${svTile(o)}<span class="status ${tone}">${tag}</span></span><strong class="num">${rs(s === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</strong></a>`;
     };
     paint(shell('#/', html`
       <div class="floorbar">
-        <div><h1>Tables and orders</h1><p class="sub quiet" style="margin-top:4px">Tap a free table to start an order. Tap a busy one to add dishes or take payment.</p></div>
+        <div><h1>Tables</h1><p class="sub quiet" style="margin-top:4px">Tap a free table to start an order. Tap a busy one to add dishes or take payment.</p></div>
         ${can('orders.edit') ? html`<div class="startbar" role="group" aria-label="Start an order">
           ${can('serve.manage') ? html`<a class="btn ghost" href="#/serving">Serving times</a>` : ''}
           <details class="topdd newdd"><summary class="btn pri">+ New order${ui.picking ? html` · ${{ table: 'Table', room: 'Room service', takeaway: 'Takeaway' }[ui.picking]}` : ''} ▾</summary>
@@ -919,10 +919,7 @@ async function tablesScreen() {
       ${ui.picking ? newOrderForm() : ''}
       ${ui.advForm ? advanceTakeForm() : ''}
       <div class="row between" style="margin-bottom:14px;align-items:center">
-        <div class="counts" style="margin:0">
-          <span class="badge billed">${n('billed')} to pay</span><span class="badge new">${n('new')} not sent</span>
-          <span class="badge open">${n('open')} with kitchen</span><span class="badge tab">${plural(n('tab'), 'tab')}</span>${n('empty') ? html`<span class="badge empty">${n('empty')} empty</span>` : ''}
-          <span class="small quiet" style="align-self:center">Running total ${rs(onFloor)}</span></div>
+        <span class="small quiet">Running total <strong>${rs(onFloor)}</strong> · ${plural(n('tab'), 'tab')} open</span>
         ${can('bills.print') ? html`<form class="findbill" role="search"><label class="vh" for="findNo">Search</label><input class="in" id="findNo" data-model="findNo" placeholder="Search: bill no., guest name, phone, table or room" value="${ui.findNo ?? ''}" inputmode="search" autocomplete="off">
           <button class="btn" type="submit" data-act="findBill" data-submit>Search</button></form>` : ''}
       </div>
@@ -931,7 +928,7 @@ async function tablesScreen() {
       ${(ui.radv ?? []).length ? advancesHeldList() : ''}
       <div class="sect"><h2>${showGrid ? 'Room service, takeaway and tabs' : 'Open orders'}</h2>
         ${rest.length ? html`<span class="small quiet">Bills to pay first, then oldest</span>` : ''}</div>
-      ${rest.length ? html`<div class="olist">${rest.map(card)}</div>` : html`<p class="empty">${showGrid ? 'No room service, takeaway or tab open.' : 'No open orders. Start one above.'}</p>`}`));
+      ${rest.length ? html`<div class="olist2">${rest.map(card)}</div>` : html`<p class="empty">${showGrid ? 'No room service, takeaway or tab open.' : 'No open orders. Start one above.'}</p>`}`));
   };
   rerender();
 }
@@ -966,50 +963,50 @@ function tableGrid() {
   const stayAt = (t) => cache.stays?.find((x) => roomKeyOf(x.room) === roomKeyOf(t)) ?? null;
   const nightOf = (st) => Math.max(1, Math.round((Date.parse(me.business.shiftDay) - Date.parse(st.checkIn)) / 86_400_000) + 1);
   const isRoom = (kind) => kind === 'rooms' || kind === 'dorms';
+  // A table card (front mock, 4 Dec 2026): name and amount, then who or how long, then its state; a coloured edge on the
+  // left says the state at a glance. Free tables are dashed.
   const cell = (t, kind, blocked, label = t) => {
     const o = busy.get(t.toLowerCase());
     const nc = kind === 'nc';
-    if (!o && blocked) return html`<span class="tcell free blocked" aria-label="${t}: ${blocked}"><span class="tn">${label}</span><span class="ts">${blocked}</span></span>`;
+    if (!o && blocked) return html`<span class="tcell free blocked" aria-label="${t}: ${blocked}"><span class="tn">${label}</span><span class="tt">${blocked}</span></span>`;
     const guest = isRoom(kind) ? stayAt(t) : null;
     if (!o) {
       // A guest staying: the order goes on their folio. An empty room or bed: a walk-in order.
       return html`<button type="button" class="tcell free ${nc ? 'nc' : ''} ${guest ? 'stay' : ''}" data-act="quickTable" data-place="${t}" aria-label="${t}, ${guest ? `${guest.guestName} staying` : 'empty'}: start an order">
-        <span class="tn">${label}</span>${guest ? html`<span class="tg">${guest.guestName}</span><span class="ts">Staying · night ${nightOf(guest)}</span>`
-          : html`<span class="ts">${nc ? html`<span class="ncbadge">NC</span> Free` : label !== t ? 'Empty' : isRoom(kind) ? 'Empty · tap for walk-in' : 'Free'}</span>`}</button>`;
+        <span class="tn">${label}</span>${guest ? html`<span class="tg">${guest.guestName}</span><span class="tt">Staying · night ${nightOf(guest)}</span>`
+          : html`<span class="tt">${nc ? html`<span class="ncbadge">NC</span> Free` : label !== t ? 'Empty' : isRoom(kind) ? 'Empty · tap for walk-in' : 'Free'}</span>`}</button>`;
     }
     return html`${ordersAt(t).map((o) => {
       const s = orderState(o);
       const who = guest?.guestName ?? o.guestName;
-      return html`<a class="tcell ${s} ${nc ? 'nc' : ''} ${svWorst(o.id)?.state === 'late' ? 'svlate' : ''}" href="${orderHref(o)}" aria-label="${t}${who ? `, ${who}` : ''}, ${STATE_TEXT[s]}${o.notSent ? ', not sent yet' : ''}">${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}<span class="tn">${label}</span>${who ? html`<span class="tg">${who}</span>` : ''}
-      <span class="ta">${rs(s === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span><span class="ts">${nc ? html`<span class="ncbadge">NC</span> ` : ''}${STATE_SHORT[s]} · ${since(o.openedAt)}</span>${svTile(o)}</a>`;
+      const late = svWorst(o.id)?.state === 'late';
+      const [tone, tag] = ORDER_TAG(o);
+      const items = o.lines.reduce((n, l) => n + l.qty, 0);
+      return html`<a class="tcell ${s} ${nc ? 'nc' : ''} ${late ? 'svlate' : ''}" href="${orderHref(o)}" aria-label="${t}${who ? `, ${who}` : ''}, ${tag}${o.notSent ? ', not sent yet' : ''}">
+        <span class="r1"><span class="tn">${label}</span><span class="ta">${rs(s === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span></span>
+        ${who ? html`<span class="tg">${who}</span>` : ''}<span class="tt">${s === 'billed' ? `Bill printed · ${since(o.openedAt)}` : `${plural(items, 'item')} · ${since(o.openedAt)}`}</span>
+        <span class="tbadges">${nc ? html`<span class="ncbadge">NC</span>` : ''}<span class="status ${tone}">${tag}</span>${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}${svTile(o)}</span></a>`;
     })}`;
   };
   const used = (t) => busy.has(t.toLowerCase()) || !!stayAt(t);
-  const free = all.flatMap((x) => x.tables).filter((t) => !busy.has(t.toLowerCase())).length;
-  const total = all.flatMap((x) => x.tables).length;
-  // Opens on Running tables: every table, room or bed with an order now (22 Nov 2026).
-  ui.tSec ??= tSecMemo;
-  // Tabs: Running tables, then by kind: Private rooms, Dorms, Out House, NC (and Tables for any other section).
   const rooms = all.filter((x) => x.kind === 'rooms');
   const dorms = all.filter((x) => x.kind === 'dorms');
   const bedsOf = (x) => x.tables.filter((t) => !/ · whole$/.test(t));
-  const roomList = rooms.flatMap((x) => x.tables);
-  const bedList = dorms.flatMap(bedsOf);
-  const KIND_TAB = [['rooms', 'Private rooms'], ['dorms', 'Dorms'], ['outhouse', 'Out House'], ['nc', 'NC'], ['other', 'Tables']];
   // A bed is taken when someone stays in it, it has an order, or its dorm room has a whole-room order.
   const dormOfBed = new Map(dorms.flatMap((x) => (x.dorms ?? []).flatMap((d) => Array.from({ length: d.beds }, (_, i) => [bedName(d, i).toLowerCase(), d.name]))));
   const bedTaken = (t) => used(t) || busy.has(`${dormOfBed.get(t.toLowerCase()) ?? t} · whole`.toLowerCase());
-  const countOf = (k) => (k === 'rooms' ? `${roomList.length} · ${roomList.filter(used).length} occupied`
-    : k === 'dorms' ? `${bedList.length} beds · ${bedList.filter(bedTaken).length} taken`
-    : String(all.filter((x) => x.kind === k).reduce((n, x) => n + x.tables.length, 0)));
-  const tabList = KIND_TAB.filter(([k]) => all.some((x) => x.kind === k));
-  const running = all.flatMap((x) => x.tables).filter((t) => busy.has(t.toLowerCase()));
-  const tabs = html`<div class="secttabs" role="group" aria-label="Sections"><button type="button" data-act="tSec" data-name="running" aria-pressed="${ui.tSec === 'running'}">Running tables<span class="n">${running.length}</span></button>
-    ${tabList.map(([k, t]) => html`<button type="button" data-act="tSec" data-name="${k}" aria-pressed="${ui.tSec === k}">${t}<span class="n">${countOf(k)}</span></button>`)}</div>`;
+  // Filter chips (front mock): All, Running, To pay, Not sent, Free, each with its count.
+  ui.tF ??= tSecMemo;
+  const f = ui.tF;
+  const places = all.flatMap((x) => x.tables.filter((t) => !/ · whole$/.test(t) || busy.has(t.toLowerCase())));
+  const hasState = (t, st) => ordersAt(t).some((o) => orderState(o) === st);
+  const match = (t) => (f === 'all' ? true : f === 'free' ? !busy.has(t.toLowerCase()) && !/ · whole$/.test(t) : f === 'running' ? busy.has(t.toLowerCase()) : hasState(t, f === 'pay' ? 'billed' : 'new'));
+  const cnt = (k) => places.filter((t) => (k === 'all' ? true : k === 'free' ? !busy.has(t.toLowerCase()) && !/ · whole$/.test(t) : k === 'running' ? busy.has(t.toLowerCase()) : hasState(t, k === 'pay' ? 'billed' : 'new'))).length;
+  const chips = html`<div class="fchips" role="group" aria-label="Show">${[['all', 'All'], ['running', 'Running'], ['pay', 'To pay'], ['ns', 'Not sent'], ['free', 'Free']].map(([k, t]) => html`<button type="button" class="fchip" data-act="tSec" data-name="${k}" aria-pressed="${f === k}">${t}<b>${cnt(k)}</b></button>`)}</div>`;
   // Small room types (1 or 2 rooms) share one row, where the first of them comes.
   const groups = [];
   let small = null;
-  for (const x of all.filter((y) => ui.tSec === 'running' || y.kind === ui.tSec)) {
+  for (const x of all) {
     if (x.kind === 'rooms' && x.tables.length <= 2) {
       if (small) { small.names.push(x.name); small.tables.push(...x.tables); continue; }
       small = { ...x, names: [x.name], tables: [...x.tables] }; groups.push(small); continue;
@@ -1026,35 +1023,35 @@ function tableGrid() {
       <div class="tgrid ${d.beds === 4 ? 'four' : ''}">${beds.map((b, i) => cell(b, 'dorms', wholeBusy ? 'In the whole-room order' : null, bedLabel(d, i)))}</div>
       <div class="wholebtn">${cell(whole, 'dorms', bedBusy ? 'Beds have their own orders' : null, 'Order for the whole room')}</div></div>`;
   };
-  const head = (x) => {
-    const occ = x.kind === 'rooms' ? `${x.tables.filter(used).length} of ${x.tables.length} occupied` : x.kind === 'dorms' ? `${bedsOf(x).filter(bedTaken).length} of ${bedsOf(x).length} beds taken` : SECTION_NOTE[x.kind];
+  const head = (x, n) => {
+    const occ = x.kind === 'rooms' ? `${x.tables.filter(used).length} of ${x.tables.length} occupied` : x.kind === 'dorms' ? `${bedsOf(x).filter(bedTaken).length} of ${bedsOf(x).length} beds taken` : SECTION_NOTE[x.kind] || plural(n, 'table');
     return html`<div class="grouph"><h3>${x.names.join(', ')}</h3>${occ ? html`<span class="small quiet">${occ}</span>` : ''}</div>`;
   };
-  // Running tables: only what has an order, beds by their full name.
-  if (ui.tSec === 'running') {
-    for (const g of groups) g.tables = g.tables.filter((t) => busy.has(t.toLowerCase()));
-    const live = groups.filter((g) => g.tables.length);
-    // Carried over first, oldest first (24 Nov 2026), then the rest in the order of the sections.
-    const carried = live.flatMap((x) => x.tables.map((t) => [t, x.kind])).filter(([t]) => ordersAt(t).some(isCarried))
-      .sort((a, b) => ordersAt(a[0])[0].openedAt - ordersAt(b[0])[0].openedAt);
-    const carriedSet = new Set(carried.map(([t]) => t));
-    return html`<div class="sect"><h2>Tables <span class="small quiet" style="font-weight:500">· ${free} free of ${total}</span></h2></div>${tabs}
-      ${carried.length ? html`<div class="grouph"><h3>Carried over</h3><span class="small quiet">${plural(carried.length, 'table')} from an earlier day or cashier: settle these first</span></div>
-        <div class="tgrid roomgrid">${carried.map(([t, k]) => cell(t, k, null))}</div>` : ''}
-      ${live.length > 0 && running.length > carried.length ? html`<div class="grouph"><span class="small quiet">${plural(running.length - carried.length, 'running order')}, in the order of your sections</span></div>
-        <div class="tgrid roomgrid">${live.flatMap((x) => x.tables.filter((t) => !carriedSet.has(t)).map((t) => cell(t, x.kind, null)))}</div>` : carried.length ? ''
-        : html`<p class="empty">No table, room or bed has an order right now. Choose Private rooms, Dorms, Out House or NC to start one.</p>`}`;
-  }
-  const body = (x) => (x.kind === 'dorms' ? html`<div class="dormcards">${(x.dorms ?? []).map(dormCard)}</div>`
-    : html`<div class="tgrid ${x.kind === 'rooms' ? 'roomgrid' : ''}">${x.tables.map((t) => cell(t, x.kind, null))}</div>`);
-  return html`<div class="sect"><h2>Tables <span class="small quiet" style="font-weight:500">· ${free} free of ${total}</span></h2>
-      <div class="legend" aria-hidden="true"><span><i class="free"></i>Free</span>${roomList.length || bedList.length ? html`<span><i class="stay"></i>Guest staying, no order</span>` : ''}<span><i class="new"></i>Not sent</span><span><i class="open"></i>With kitchen</span><span><i class="billed"></i>To pay</span><span><i class="tab"></i>Tab</span></div></div>
+  // Carried over first, oldest first (24 Nov 2026): settle these before the day closes.
+  const carried = f === 'free' ? [] : groups.flatMap((x) => x.tables.map((t) => [t, x.kind])).filter(([t]) => match(t) && ordersAt(t).some(isCarried))
+    .sort((a, b) => ordersAt(a[0])[0].openedAt - ordersAt(b[0])[0].openedAt);
+  const carriedSet = new Set(carried.map(([t]) => t));
+  const body = (x) => {
+    if (x.kind === 'dorms' && f === 'all') return html`<div class="dormcards">${(x.dorms ?? []).map(dormCard)}</div>`;
+    const list = x.tables.filter((t) => match(t) && !carriedSet.has(t) && (f !== 'all' || !/ · whole$/.test(t) || busy.has(t.toLowerCase())));
+    return list.length ? html`<div class="tgrid ${x.kind === 'rooms' || x.kind === 'dorms' ? 'roomgrid' : ''}">${list.map((t) => cell(t, x.kind, null))}</div>` : '';
+  };
+  const shownGroups = groups.map((x) => [x, body(x)]).filter(([, b]) => b);
+  return html`${chips}
     ${ui.tablesFixed ? '' : html`<p class="small quiet" style="margin:-4px 0 10px">Showing tables used lately. Set your own tables, in sections, in Settings, Rooms and tables.</p>`}
-    ${tabs}
-    ${groups.map((x) => html`${all.length > 1 ? head(x) : ''}${body(x)}`)}`;
+    ${carried.length ? html`<div class="grouph"><h3>Carried over</h3><span class="small quiet">${plural(carried.length, 'table')} from an earlier day or cashier: settle these first</span></div>
+      <div class="tgrid roomgrid">${carried.map(([t, k]) => cell(t, k, null))}</div>` : ''}
+    ${shownGroups.length ? shownGroups.map(([x, b]) => html`${head(x, x.tables.length)}${b}`)
+      : carried.length ? '' : html`<p class="empty">${f === 'free' ? 'Every table has an order.' : f === 'all' ? 'No tables set up yet.' : 'None right now.'}</p>`}`;
 }
-let tSecMemo = 'running';   // the Tables tab last chosen, kept while moving between screens
-actions.tSec = (d) => { ui.tSec = tSecMemo = d.name; rerender(); };
+/** A running order's state, as the tables and the list show it: a coloured pill and its word. */
+const ORDER_TAG = (o) => {
+  const s = orderState(o);
+  if (svWorst(o.id)?.state === 'late') return ['bad', 'Slow'];
+  return { billed: ['ok', 'To pay'], new: ['warn', 'Not sent'], open: ['info', 'With kitchen'], tab: ['mute', `Tab since ${dayName(o.openedShiftDay)}`], empty: ['mute', 'Empty'] }[s] ?? ['mute', STATE_TEXT[s] ?? s];
+};
+let tSecMemo = 'all';   // the Tables filter last chosen, kept while moving between screens
+actions.tSec = (d) => { ui.tF = tSecMemo = d.name; rerender(); };
 actions.quickTable = async (d) => { const r = await api('POST', B() + '/orders', { kind: 'table', place: d.place }); go(`#/order/${r.id}`); };
 /** In-house guests, found by name, room or phone (21 Nov 2026): for room service and for putting a bill on a room. */
 function stayPicker(act, chosen, idOf) {
