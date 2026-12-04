@@ -1995,3 +1995,71 @@ tr.rowsel.on td { background: var(--pri-tint); }
 @media (max-width: 900px) { .ap-cards { grid-template-columns: 1fr; } .ap-row { flex-wrap: wrap; } .ap-t { flex-basis: 60%; } }
 
 .pf-view-wait { color: #fff; font-weight: 600; padding: 24px; text-align: center; }
+
+/* ---------- Staff app, redone (approved mocks, 4 Dec 2026): a light look with large titles, the Admin | Staff switch and
+   the person's initial on top, line icons, a bottom bar with short labels and badges, and Home with what needs you. */
+body.st-on { background: var(--bg); }
+body.st-on .sv { background: transparent; }
+.svi { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.st-head { position: sticky; top: 0; z-index: 4; max-width: 520px; margin: 0 auto; background: var(--bg); padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 6px; }
+.st-head[hidden] { display: none; }
+.st-hrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; }
+.st-head .st-biz { border: 0; padding: 0; text-align: left; font-size: 13.5px; font-weight: 600; color: var(--quiet); }
+.st-tg { display: inline-flex; background: var(--line); border-radius: 999px; padding: 3px; }
+.st-tg button { all: unset; cursor: pointer; padding: 7px 18px; border-radius: 999px; font-weight: 700; font-size: 14px; color: var(--quiet); }
+.st-tg button[aria-pressed="true"] { background: var(--ink); color: var(--panel); }
+.st-tg.st button[aria-pressed="true"] { background: var(--pri); color: var(--on-pri); }
+.st-tg button:focus-visible, .st-av:focus-visible { outline: 2px solid var(--focus, var(--pri)); outline-offset: 2px; }
+.st-av { all: unset; cursor: pointer; width: 40px; height: 40px; border-radius: 50%; background: var(--pri); color: var(--on-pri); display: grid; place-items: center; font-weight: 750; font-size: 16px; flex: none; }
+.st-av.big { width: 48px; height: 48px; font-size: 19px; cursor: default; }
+.st-seg { display: flex; background: var(--line); border-radius: 12px; padding: 3px; margin-top: 10px; }
+.st-seg button { all: unset; cursor: pointer; flex: 1; text-align: center; padding: 8px 0; border-radius: 9px; font-weight: 650; font-size: 14px; color: var(--quiet); }
+.st-seg button[aria-selected="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 3px var(--shadow); }
+.st-seg i { font-style: normal; background: var(--bad); color: #fff; border-radius: 9px; font-size: 11px; padding: 1px 6px; margin-left: 6px; }
+/* The screens' own title bars become large titles while the bar is shown; Sign out moves to the initial's sheet. */
+body.st-on .sv-top, body.st-on .pf-top { position: static; background: transparent; color: var(--ink); padding: 4px 18px 6px; font-size: 28px; font-weight: 750; letter-spacing: -.02em; line-height: 1.15; }
+body.st-on .pf-top .t { font-size: 28px; font-weight: 750; padding-right: 0; } body.st-on .pf-top .s { color: var(--quiet); font-size: 14px; font-weight: 500; opacity: 1; letter-spacing: 0; padding-right: 0; }
+body.st-on .sv-top [data-act="svOut"], body.st-on .pf-out, body.st-on .pf-top [data-act="svOut"] { display: none; }
+body.st-on .sv-top button:not([data-act="svOut"]) { color: var(--pri); border-color: var(--pri-line); font-size: 14px; letter-spacing: 0; }
+body.st-on .pf-tot { top: 0; border-radius: 12px; margin: 4px 16px 0; border: 0; }
+/* Cards and lists, softer. */
+body.st-on .ca-card, body.st-on .sv-kot, body.st-on .sv-check, body.st-on .st-job { border: 0; border-radius: 16px; box-shadow: 0 1px 2px var(--shadow); }
+body.st-on .sv-kot.soon { box-shadow: inset 4px 0 0 var(--warn), 0 1px 2px var(--shadow); } body.st-on .sv-kot.late { box-shadow: inset 4px 0 0 var(--bad), 0 1px 2px var(--shadow); }
+body.st-on .ca-card.sent_back { box-shadow: inset 4px 0 0 var(--bad), 0 1px 2px var(--shadow); } body.st-on .ca-card.draft { box-shadow: inset 4px 0 0 var(--warn), 0 1px 2px var(--shadow); }
+/* The bottom bar. */
+.st-bar { background: color-mix(in srgb, var(--panel) 96%, transparent); backdrop-filter: blur(8px); }
+.st-bar .st-tabs button { min-height: 62px; gap: 3px; font-size: 12px; padding: 7px 2px 6px; }
+.st-pi { width: 56px; height: 30px; border-radius: 15px; display: grid; place-items: center; }
+.st-tabs button[aria-current="page"] { color: var(--pri); box-shadow: none; }
+.st-tabs button[aria-current="page"] .st-pi { background: var(--pri-tint); }
+.st-bar .st-n { top: 2px; left: calc(50% + 9px); border: 2px solid var(--panel); height: 19px; line-height: 15px; }
+body.st-on.st-one .sv { padding-bottom: 32px; }
+body.st-on .sv { padding-bottom: 96px; }
+/* The initial's sheet. */
+.st-sheet-wrap[hidden] { display: none; }
+.st-dim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); }
+.st-sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 31; max-width: 520px; margin: 0 auto; background: var(--panel); border-radius: 22px 22px 0 0; padding: 10px 18px calc(22px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -8px 30px var(--shadow); }
+.st-grab { width: 40px; height: 5px; border-radius: 3px; background: var(--line); margin: 0 auto 14px; }
+.st-who { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; } .st-who b { display: block; font-size: 17px; } .st-who small { color: var(--quiet); }
+.st-opt { all: unset; box-sizing: border-box; cursor: pointer; display: block; width: 100%; padding: 14px 4px; border-top: 1px solid var(--line); font-weight: 650; font-size: 16px; }
+.st-opt.bad { color: var(--bad); }
+/* Home. */
+.st-home .sv-body { padding-top: 0; gap: 10px; }
+.st-title small { display: block; color: var(--quiet); font-size: 14px; } .st-title h1 { margin: 2px 0 0; font-size: 30px; letter-spacing: -.02em; }
+.st-sec { margin: 12px 4px 0; font-size: 12.5px; font-weight: 700; color: var(--quiet); text-transform: uppercase; letter-spacing: .05em; }
+.st-need-c, .st-qa, .st-tile { all: unset; box-sizing: border-box; cursor: pointer; background: var(--panel); border-radius: 18px; box-shadow: 0 1px 2px var(--shadow); }
+.st-need-c { display: flex; align-items: center; gap: 12px; padding: 14px; }
+.st-need-c .t { flex: 1; min-width: 0; } .st-need-c b { display: block; font-size: 15.5px; } .st-need-c small { color: var(--quiet); font-size: 13px; }
+.st-need-c .chev { color: var(--quiet); font-size: 22px; }
+.st-need-c:focus-visible, .st-qa:focus-visible, .st-tile:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+.st-nic { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; flex: none; }
+.st-nic.pri { background: var(--pri-tint); color: var(--pri); } .st-nic.bad { background: var(--bad-tint); color: var(--bad); } .st-nic.warn { background: var(--warn-tint); color: var(--warn); }
+.st-clear { display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: 18px; background: var(--go-tint); color: var(--go-dark); }
+.st-clear .svi { width: 28px; height: 28px; } .st-clear b { display: block; } .st-clear small { color: var(--go-dark); opacity: .85; }
+.st-skel { height: 70px; border-radius: 18px; background: linear-gradient(90deg, var(--line) 0%, var(--soft) 50%, var(--line) 100%); background-size: 200% 100%; animation: stSk 1.2s infinite linear; opacity: .7; }
+@keyframes stSk { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .st-skel { animation: none; } }
+.st-tiles, .st-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.st-tile { padding: 14px; display: grid; gap: 4px; } .st-tile small { color: var(--quiet); } .st-tile b { font-size: 21px; font-variant-numeric: tabular-nums; }
+.st-qa { padding: 14px; display: grid; gap: 8px; align-content: start; } .st-qa b { font-size: 15px; } .st-qa small { color: var(--quiet); font-size: 12.5px; margin-top: -4px; }
+.st-tiles .st-tile:last-child:nth-child(odd) { grid-column: 1 / -1; }

@@ -8591,16 +8591,32 @@ const staffPath = () => (/^\/(?:staff|serve|count)\/([0-9a-f-]{36})\/?$/i.exec(l
 const staffFirstJob = () => (/^\/(serve|count)\//i.exec(location.pathname) ?? [])[1]?.toLowerCase() ?? '';
 /** The jobs from the person's ticks, in the order they show. Housekeeping joins here once it is built. */
 const STAFF_JOBS = [
-  { key: 'serve', icon: '🍽', name: 'Serve', has: (a) => a.includes('serve'), note: 'Mark food served' },
-  { key: 'count', icon: '🍾', name: 'Bar count', has: (a) => a.some((x) => x.endsWith('_count')), note: 'Count stock, approve counts' },
+  { key: 'serve', ic: 'serve', tab: 'Serve', name: 'Serve', has: (a) => a.includes('serve'), note: 'Mark food served' },
+  { key: 'count', ic: 'count', tab: 'Count', name: 'Bar count', has: (a) => a.some((x) => x.endsWith('_count')), note: 'Count stock, approve counts' },
   // Payment proof (30 Nov 2026): the desk's UPI screenshots; the booking team's Djubo advances. Bookr reads and matches.
-  { key: 'proof', icon: '🧾', name: 'Payment proof', has: (a) => a.includes('payment_proof'), note: 'UPI screenshots for bills and receipts' },
-  { key: 'advances', icon: '📒', name: 'Booking advances', has: (a) => a.includes('booking_advances'), note: 'Proof for Djubo advances' },
+  { key: 'proof', ic: 'proof', tab: 'Proof', name: 'Payment proof', has: (a) => a.includes('payment_proof'), note: 'UPI screenshots for bills and receipts' },
+  { key: 'advances', ic: 'adv', tab: 'Advances', name: 'Booking advances', has: (a) => a.includes('booking_advances'), note: 'Proof for Djubo advances' },
   // Reports (1 Dec 2026): the day's rooms, bookings, sales, money, arrivals and the Daily check, read only.
-  { key: 'reports', icon: '📊', name: 'Reports', has: (a) => a.includes('reports'), note: 'Today\'s rooms, sales, money and checks' },
+  { key: 'reports', ic: 'reports', tab: 'Reports', name: 'Reports', has: (a) => a.includes('reports'), note: 'Today\'s rooms, sales, money and checks' },
   // Approve purchases (3 Dec 2026): supplier bills received into stock, approved here and sent to Bookr. Admins only.
-  { key: 'purchases', icon: '🧾', name: 'Approve purchases', has: (a) => a.includes('admin'), note: 'Supplier bills' },
+  { key: 'purchases', ic: 'bill', tab: 'Purchases', name: 'Approve purchases', has: (a) => a.includes('admin'), note: 'Supplier bills' },
+  // Approve (staff app redone, 4 Dec 2026): Admin mode's one tab for counts and supplier bills, with a switch on top.
+  { key: 'approve', ic: 'approve', tab: 'Approve', name: 'Approve', has: (a) => a.includes('admin'), note: 'Counts and supplier bills' },
 ];
+/** The staff app's line icons (4 Dec 2026), drawn for the POS: the same on every phone, unlike emoji. */
+const SV_ICON = {
+  home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-5h4v5"/>',
+  serve: '<path d="M3 17h18"/><path d="M5 17a7 7 0 0 1 14 0"/><path d="M12 7V5"/><path d="M10 5h4"/>',
+  count: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="M8.5 10l1.5 1.5 3-3"/><path d="M8.5 16h7"/>',
+  proof: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10 18h4"/><path d="M9.5 10l2 2 3.5-3.5"/>',
+  adv: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18"/><path d="M8 3v4M16 3v4"/><path d="M9 15l2 2 4-4"/>',
+  reports: '<path d="M4 20h16"/><path d="M7 16v-5"/><path d="M12 16V7"/><path d="M17 16v-8"/>',
+  approve: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/>',
+  bill: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+  cam: '<path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  ok: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/>',
+};
+const svIc = (k) => ({ __html: `<svg class="svi" viewBox="0 0 24 24" aria-hidden="true">${SV_ICON[k] ?? SV_ICON.ok}</svg>` });
 /** This phone's Staff app: the business, who is signed in, their jobs and the job open now. Kept across redraws. */
 let staff = null;
 /**
@@ -8636,16 +8652,16 @@ if (staffPath()) {
  * Admin / Staff switch (1 Dec 2026): an admin sees every staff job in Staff mode, and the admin screens (Reports, Approve
  * counts, and the ones built next) in Admin mode. The phone remembers the switch; the server checks every request anyway.
  */
-const ADMIN_JOBS = ['reports', 'count', 'purchases'];
+const ADMIN_JOBS = ['approve', 'reports'];
 const STAFF_MODE_JOBS = ['serve', 'count', 'proof', 'advances'];
 const staffMode = () => { try { return localStorage.getItem('staffMode') === 'staff' ? 'staff' : 'admin'; } catch { return 'admin'; } };
 const staffJobsOf = (access) => {
-  if (!access.includes('admin')) return STAFF_JOBS.filter((j) => j.has(access));
-  const keys = staffMode() === 'admin' ? ADMIN_JOBS : STAFF_MODE_JOBS;
-  return keys.map((k) => STAFF_JOBS.find((j) => j.key === k)).map((j) => (staffMode() === 'admin' && j.key === 'count'
-    ? { ...j, icon: '✅', name: 'Approve counts', note: 'Bar and kitchen counts' } : j));
+  if (!access.includes('admin')) return STAFF_JOBS.filter((j) => j.key !== 'approve' && j.key !== 'purchases' && j.has(access));
+  return (staffMode() === 'admin' ? ADMIN_JOBS : STAFF_MODE_JOBS).map((k) => STAFF_JOBS.find((j) => j.key === k));
 };
 actions.stMode = (d) => { try { localStorage.setItem('staffMode', d.m); } catch { /* the switch then lasts this visit */ } staffApp(staff.bid, 'start'); };
+/** Approve's switch (4 Dec 2026): counts or supplier bills, both in Admin mode's one Approve tab. */
+actions.stApprove = (d) => { staff.approveTab = d.t; staffApp(staff.bid, 'approve'); };
 async function staffApp(bid, job) {
   document.body.classList.remove('desk');
   document.title = document.querySelector('meta[name="apple-mobile-web-app-title"]')?.getAttribute('content') ?? 'Staff';
@@ -8668,21 +8684,38 @@ async function staffApp(bid, job) {
     ui.sv = { app: 'staff', bid, screen: jobs.length ? 'start' : 'noaccess', err: null, pin: '' };
     ui.sv.tick = () => staffApp(bid, job);
     rerender = paintServe; paintServe();
-    staffNeedCounts(jobs);
+    staff.needsAt = Date.now(); staffNeedCounts(jobs);
     return;
   }
   staff.job = pick;
+  // The tab badges stay fresh while moving between jobs: asked again at most once a minute.
+  if (jobs.length > 1 && Date.now() - (staff.needsAt ?? 0) > 60_000) { staff.needsAt = Date.now(); staffNeedCounts(jobs); }
+  if (pick === 'approve') return staff.approveTab === 'purchases' ? apApp(bid) : countAppScreen(bid);
   return pick === 'serve' ? serveScreen(bid) : pick === 'proof' || pick === 'advances' ? proofApp(bid, pick) : pick === 'reports' ? reportsApp(bid) : pick === 'purchases' ? apApp(bid) : countAppScreen(bid);
 }
 /** The Needs you count of each proof job, for the start screen. Read with the person's own sign-in; the server checks the job. */
 async function staffNeedCounts(jobs) {
+  // What is waiting for this person (Home's "Needs you" and the tab badges, 4 Dec 2026), read with their own sign-in from
+  // the screens' own lists; each is only a hint, so one that fails is left out.
   const sv = ui.sv;
-  await Promise.all(jobs.filter((j) => j.key === 'proof' || j.key === 'advances').map(async (j) => {
-    try { (staff.needs ??= {})[j.key] = pfNeedCount(j.key, await serveCall('GET', `/serve/proof?job=${j.key === 'advances' ? 'booking' : 'desk'}`)); } catch { /* the count is a hint; the job still opens */ }
-  }));
-  if (ui.sv === sv && sv.screen === 'start') paintServe();
+  const has = (k) => jobs.some((j) => j.key === k);
+  const N = (staff.needs ??= {});
+  const tries = [];
+  const get = (path, f) => tries.push(serveCall('GET', path).then(f).catch(() => {}));
+  for (const k of ['proof', 'advances']) if (has(k)) get(`/serve/proof?job=${k === 'advances' ? 'booking' : 'desk'}`, (d) => { N[k] = pfNeedCount(k, d); });
+  if (has('serve')) get('/serve/kots', (d) => { N.serve = d.kots.length; N.serveOldest = d.kots.length ? Math.min(...d.kots.map((x) => x.sentAt)) : null; N.servePlace = d.kots.slice().sort((x, y) => x.sentAt - y.sentAt)[0]?.place ?? null; });
+  if (has('count') || has('approve')) get('/count/me', (d) => { N.count = (d.mine ?? []).filter((x) => x.status === 'sent_back').length; N.countOpen = (d.mine ?? []).filter((x) => x.status === 'draft').length; N.countsWaiting = (d.waiting ?? []).length; N.countWaitingFirst = d.waiting?.[0] ?? null; });
+  if (has('approve')) get('/serve/approve-purchases', (d) => { N.purchases = (d.waiting ?? []).length; N.purchasesPaise = (d.waiting ?? []).reduce((t, x) => t + (x.totalPaise ?? 0), 0); });
+  if (has('reports') && staffMode() === 'admin') {
+    get('/serve/reports/restaurant', (d) => { N.sales = d.paid?.netAfterCreditNotesPaise ?? null; });
+    get('/serve/reports/money', (d) => { N.money = [...(d.payments ?? []), ...(d.team ?? [])].reduce((t, x) => t + (x.amountPaise ?? x.paise ?? 0), 0); });
+    get('/serve/reports/rooms', (d) => { N.rooms = (d.bookings ?? []).length; });
+  }
+  await Promise.all(tries);
+  N.loaded = true;
+  if (ui.sv === sv && sv.screen === 'start') paintServe(); else paintStaffBar();
 }
-/** The start screen (two or more jobs), and the sign-in before anyone is known. */
+/** The start screen (Home, two or more jobs), and the sign-in before anyone is known. */
 function paintStaff() {
   const sv = ui.sv;
   const top = (t, out) => html`<header class="sv-top"><span>${t}</span>${out ? html`<button type="button" data-act="svOut">Sign out</button>` : ''}</header>`;
@@ -8697,12 +8730,36 @@ function paintStaff() {
     root.innerHTML = asHtml(html`<main class="sv">${top(`Hi ${staff?.who?.name ?? ''}`, true)}<p class="sv-body">You are not set up for any job on the phone yet. Ask the owner.</p></main>`);
     return;
   }
+  // Home (approved mock, 4 Dec 2026): what needs you now, then your jobs; in Admin mode, what to approve and today so far.
   const jobs = staffJobsOf(staff.who.access);
-  const mode = staffMode();
-  root.innerHTML = asHtml(html`<main class="sv">${top(`Hi ${staff.who.name}`, true)}<div class="sv-body">
-    ${staff.who.access.includes('admin') ? html`<div class="st-mode" role="group" aria-label="Admin or Staff">${[['admin', 'Admin'], ['staff', 'Staff']].map(([m, l]) => html`<button type="button" data-act="stMode" data-m="${m}" aria-pressed="${mode === m ? 'true' : 'false'}">${l}</button>`)}</div>` : ''}
-    <p class="quiet" style="margin:0">${staff.who.access.includes('admin') && mode === 'staff' ? 'What you do here is saved under your name.' : 'What are you doing now?'}</p>
-    ${jobs.map((j) => html`<button class="st-job" type="button" data-act="stJob" data-j="${j.key}"><span class="st-ic" aria-hidden="true">${j.icon}</span><span><b>${j.name}</b><small>${j.note}</small></span>${staff.needs?.[j.key] ? html`<span class="st-need" aria-label="${staff.needs[j.key]} need you">${NEED_ICON}${staff.needs[j.key]}</span>` : ''}</button>`)}
+  const admin = staff.who.access.includes('admin');
+  const amode = admin && staffMode() === 'admin';
+  const N = staff.needs ?? {};
+  const r0 = (p) => `₹${Math.round((p ?? 0) / 100).toLocaleString('en-IN')}`;
+  const ago = (t) => { const m = Math.max(0, Math.round((Date.now() - t) / 60_000)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+  const day = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+  const card = (tone, ic, title, sub, act, data) => html`<button type="button" class="st-need-c" data-act="${act}" ${Object.entries(data).map(([k, v]) => ({ __html: `data-${k}="${esc(v)}" ` }))}>
+    <span class="st-nic ${tone}">${svIc(ic)}</span><span class="t"><b>${title}</b>${sub ? html`<small>${sub}</small>` : ''}</span><span class="chev" aria-hidden="true">›</span></button>`;
+  const needs = (amode ? [
+    N.countsWaiting ? card('warn', 'count', `${plural(N.countsWaiting, 'count')} to approve`, N.countWaitingFirst ? [N.countWaitingFirst.store, N.countWaitingFirst.list, N.countWaitingFirst.byName].filter(Boolean).join(' · ') : '', 'stApprove', { t: 'count' }) : '',
+    N.purchases ? card('warn', 'bill', `${plural(N.purchases, 'supplier bill')} to approve`, r0(N.purchasesPaise), 'stApprove', { t: 'purchases' }) : '',
+  ] : [
+    jobs.some((j) => j.key === 'serve') && N.serve ? card('pri', 'serve', `${plural(N.serve, 'KOT')} running`, N.serveOldest ? `${N.servePlace ?? 'Oldest'} waiting ${ago(N.serveOldest)}` : '', 'stJob', { j: 'serve' }) : '',
+    jobs.some((j) => j.key === 'proof') && N.proof ? card('bad', 'proof', `${plural(N.proof, 'payment')} with no proof`, 'Add the UPI screenshots', 'stJob', { j: 'proof' }) : '',
+    jobs.some((j) => j.key === 'advances') && N.advances ? card('warn', 'adv', `${plural(N.advances, 'advance')} need proof`, 'Djubo advances', 'stJob', { j: 'advances' }) : '',
+    jobs.some((j) => j.key === 'count') && N.count ? card('bad', 'count', `${plural(N.count, 'count')} sent back`, 'Count those rows again', 'stJob', { j: 'count' }) : '',
+    jobs.some((j) => j.key === 'count') && N.countOpen ? card('warn', 'count', `${plural(N.countOpen, 'count')} not sent yet`, 'Finish and send it', 'stJob', { j: 'count' }) : '',
+    jobs.some((j) => j.key === 'count') && N.countsWaiting ? card('warn', 'count', `${plural(N.countsWaiting, 'count')} to approve`, '', 'stJob', { j: 'count' }) : '',
+  ]).filter(Boolean);
+  const tiles = amode && jobs.some((j) => j.key === 'reports') ? [['Sales', N.sales == null ? '…' : r0(N.sales)], ['Money taken', N.money == null ? '…' : r0(N.money)], ['Rooms tonight', N.rooms == null ? '…' : String(N.rooms)]] : [];
+  const first = staff.who.name.trim().split(/\s+/)[0];
+  root.innerHTML = asHtml(html`<main class="sv st-home"><div class="sv-body">
+    <div class="st-title"><small>${admin && !amode ? 'Working as staff · saved under your name' : `${day} · ${staff.who.business}`}</small><h1>Hi, ${first}</h1></div>
+    <h2 class="st-sec">${amode ? 'To approve' : 'Needs you'}</h2>
+    ${needs.length ? needs : N.loaded ? html`<div class="st-clear">${svIc('ok')}<span><b>All clear</b><small>${amode ? 'Nothing waiting for approval.' : 'Nothing is waiting for you right now.'}</small></span></div>`
+      : html`<div class="st-skel"></div><div class="st-skel"></div>`}
+    ${tiles.length ? html`<h2 class="st-sec">Today so far</h2><div class="st-tiles">${tiles.map(([l, v]) => html`<button type="button" class="st-tile" data-act="stJob" data-j="reports"><small>${l}</small><b>${v}</b></button>`)}</div>` : ''}
+    ${amode ? '' : html`<h2 class="st-sec">Your jobs</h2><div class="st-grid">${jobs.map((j) => html`<button type="button" class="st-qa" data-act="stJob" data-j="${j.key}"><span class="st-nic pri">${svIc(j.ic)}</span><b>${j.name}</b><small>${j.note}</small></button>`)}</div>`}
   </div></main>`);
 }
 actions.stJob = (d) => staffApp(staff.bid, d.j);
@@ -8714,15 +8771,40 @@ actions.stRetry = () => staffApp(staffPath());
 const staffBar = Object.assign(document.createElement('nav'), { className: 'st-bar', hidden: true });
 staffBar.setAttribute('aria-label', 'Jobs');
 document.body.appendChild(staffBar);
+// The top of the staff app (redone 4 Dec 2026): the Admin | Staff switch for admins (switched many times a day, so it is
+// always in sight) and the person's initial, which opens a sheet with their name and Sign out. Above the screen.
+const staffHead = Object.assign(document.createElement('div'), { className: 'st-head', hidden: true });
+document.body.insertBefore(staffHead, root);
+const staffSheet = Object.assign(document.createElement('div'), { className: 'st-sheet-wrap', hidden: true });
+document.body.appendChild(staffSheet);
+const svInitial = (n) => (String(n ?? '').trim().match(/\p{L}|\d/u)?.[0] ?? '?').toUpperCase();
+/** The badge on each tab: what is waiting there. */
+const staffBadge = (k) => (k === 'approve' ? (staff.needs?.countsWaiting ?? 0) + (staff.needs?.purchases ?? 0) : staff.needs?.[k] ?? 0);
 function paintStaffBar() {
   const sv = ui.sv;
   const home = staff?.who && staffPath() && sv && ((sv.app === 'staff' && sv.screen === 'start') || (sv.app === 'count' && sv.screen === 'home') || (sv.app === 'proof' && sv.screen === 'list') || (sv.app === 'reports' && sv.screen === 'list') || (sv.app === 'approve' && sv.screen === 'list') || (!sv.app && sv.screen === 'list'));
-  staffBar.hidden = !home; document.body.classList.toggle('st-on', !!home);
-  if (!home) return;
+  staffBar.hidden = !home; staffHead.hidden = !home; document.body.classList.toggle('st-on', !!home);
+  if (!home) { staffSheet.hidden = true; return; }
   const jobs = staffJobsOf(staff.who.access); const now = sv.app === 'staff' ? '' : staff.job;
-  staffBar.innerHTML = asHtml(html`${jobs.length > 1 ? html`<div class="st-tabs">${[{ key: 'start', icon: '🏠', name: 'Start' }, ...jobs].map((j) => html`<button type="button" data-j="${j.key}" aria-current="${(j.key === 'start' ? !now : j.key === now) ? 'true' : 'false'}"><span aria-hidden="true">${j.icon}</span>${j.name}${staff.needs?.[j.key] ? html`<em class="st-n" aria-label="${staff.needs[j.key]} need you">${staff.needs[j.key]}</em>` : ''}</button>`)}</div>` : ''}
-    <div class="st-biz"><b>${staff.who.business}</b> · Staff</div>`);
+  const admin = staff.who.access.includes('admin');
+  const mode = staffMode();
+  document.body.classList.toggle('st-one', jobs.length < 2); staffBar.hidden = jobs.length < 2;
+  staffBar.innerHTML = asHtml(jobs.length > 1 ? html`<div class="st-tabs">${[{ key: 'start', ic: 'home', tab: 'Home' }, ...jobs].map((j) => {
+    const n = j.key === 'start' ? 0 : staffBadge(j.key); const on = j.key === 'start' ? !now : j.key === now;
+    return html`<button type="button" data-j="${j.key}" aria-current="${on ? 'page' : 'false'}"><span class="st-pi">${svIc(j.ic)}</span>${j.tab}${n ? html`<em class="st-n" aria-label="${n} waiting">${n > 99 ? '99+' : n}</em>` : ''}</button>`; })}</div>` : '');
+  staffHead.innerHTML = asHtml(html`<div class="st-hrow">${admin ? html`<div class="st-tg${mode === 'staff' ? ' st' : ''}" role="group" aria-label="Admin or Staff">${[['admin', 'Admin'], ['staff', 'Staff']].map(([m, l]) => html`<button type="button" data-act="stMode" data-m="${m}" aria-pressed="${mode === m}">${l}</button>`)}</div>` : html`<span class="st-biz">${staff.who.business}</span>`}
+      <button type="button" class="st-av" data-act="stMe" aria-label="${staff.who.name}: your name and Sign out">${svInitial(staff.who.name)}</button></div>
+    ${staff.job === 'approve' && now === 'approve' ? html`<div class="st-seg" role="tablist">${[['count', 'Counts', staff.needs?.countsWaiting], ['purchases', 'Purchases', staff.needs?.purchases]].map(([t, l, n]) => html`<button type="button" role="tab" data-act="stApprove" data-t="${t}" aria-selected="${(staff.approveTab ?? 'count') === t}">${l}${n ? html`<i>${n}</i>` : ''}</button>`)}</div>` : ''}`);
 }
+actions.stMe = () => {
+  staffSheet.hidden = false;
+  staffSheet.innerHTML = asHtml(html`<div class="st-dim" data-act="stMeX"></div><div class="st-sheet" role="dialog" aria-label="You"><div class="st-grab"></div>
+    <div class="st-who"><span class="st-av big">${svInitial(staff.who.name)}</span><div><b>${staff.who.name}</b><small>${staff.who.business}${staff.who.access.includes('admin') ? ` · Admin` : ''}</small></div></div>
+    <button type="button" class="st-opt bad" data-act="svOut">Sign out</button><button type="button" class="st-opt" data-act="stMeX">Close</button></div>`);
+};
+actions.stMeX = () => { staffSheet.hidden = true; };
+// The top and the sheet are outside the screen too: their taps go to the same actions.
+for (const el of [staffHead, staffSheet]) el.addEventListener('click', (ev) => { const b = ev.target.closest('[data-act]'); if (b && actions[b.dataset.act]) Promise.resolve(actions[b.dataset.act]({ ...b.dataset }, b)).catch((e) => alert(e.message)); });
 new MutationObserver(() => paintStaffBar()).observe(root, { childList: true });
 // The bar is outside the screens, so its taps are handled here.
 staffBar.addEventListener('click', (ev) => { const b = ev.target.closest('button[data-j]'); if (b) staffApp(staff.bid, b.dataset.j); });
@@ -9281,7 +9363,7 @@ function paintProof() {
   const d = sv.d;
   const desk = sv.job === 'proof';
   const now = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
-  const head = html`<header class="pf-top"><span class="t">${desk ? 'Payment proof · Reception' : `Booking advances · ${d?.name ?? staff?.who?.name ?? ''}`}</span>
+  const head = html`<header class="pf-top"><span class="t">${desk ? 'Payment proof' : 'Booking advances'}</span>
     <span class="s">${desk ? (d?.shiftDay ? `Shift of ${pfDay(d.shiftDay)} (till 8 am) · now ${now}` : `Now ${now}`) : pfDay(d?.shiftDay ?? '')}</span>
     ${sv.screen === 'list' ? html`<button type="button" class="pf-out" data-act="svOut">Sign out</button>` : ''}</header>`;
   if (!d) { root.innerHTML = asHtml(html`<main class="sv pf">${head}<p class="sv-body quiet">${sv.err ?? 'Loading…'}</p></main>`); return; }
@@ -9875,7 +9957,7 @@ function paintServe() {
     return;
   }
   const recent = (d?.recent ?? []).filter((r) => r.undoUntil > Date.now());
-  root.innerHTML = asHtml(html`<main class="sv">${top(`Serve · ${d?.server.name ?? ''}`, true)}<div class="sv-body">
+  root.innerHTML = asHtml(html`<main class="sv">${top('Serve', true)}<div class="sv-body">
     <div class="row between"><b>Running KOTs</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : `${d.business} · ${time(d.now)}`}</span></div>
     ${sv.pending.length ? html`<div class="msg warn"><div class="row between"><span>${plural(sv.pending.length, 'photo')} not sent.</span><button class="btn" type="button" data-act="svRetry">Retry</button></div></div>` : ''}
     ${recent.map((r) => html`<div class="msg ok"><div class="row between"><span>${r.place}: ${plural(r.items, 'item')} served at ${time(r.at)}</span><button class="btn" type="button" data-act="svUndo" data-b="${r.batch}">Undo</button></div>
@@ -9905,7 +9987,7 @@ actions.svPhoneGo = () => {
   paintServe();
 };
 actions.svPhoneChange = () => { ui.sv.askPhone = true; ui.sv.pin = ''; ui.sv.err = null; paintServe(); };
-actions.svOut = async () => { await serveCall('POST', '/serve/signout', {}).catch(() => {}); if (staff) staff.job = ''; await staffApp(staffPath()); };
+actions.svOut = async () => { staffSheet.hidden = true; await serveCall('POST', '/serve/signout', {}).catch(() => {}); if (staff) staff.job = ''; await staffApp(staffPath()); };
 actions.svOpen = (d) => { Object.assign(ui.sv, { screen: 'kot', open: d.id, whole: d.whole === '1', ticks: {}, shot: null, shotUrl: null, err: null }); paintServe(); };
 actions.svBack = () => { ui.sv.screen = 'list'; paintServe(); ui.sv.tick(); };
 actions.svTick = (d, el) => { ui.sv.ticks[d.n] = el.checked; };
@@ -10098,7 +10180,7 @@ function paintCount() {
   const lastWord = { draft: 'not sent yet', sent_back: 'sent back', waiting: 'waiting for approval', approved: 'approved' };
   // An admin in Admin mode sees only the approving (the Staff side keeps counting); everyone else sees the screen as before.
   if (me.person.access.includes('admin') && staffMode() === 'admin' && me.person.access.includes('approve_counts')) return paintCountApprovals(top);
-  root.innerHTML = asHtml(html`<main class="sv">${top(`Bar Count · ${me?.person.name ?? ''}`, true)}<div class="sv-body">
+  root.innerHTML = asHtml(html`<main class="sv">${top('Bar Count', true)}<div class="sv-body">
     <div class="row between"><b>${me.business}</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : dateTime(me.now)}</span></div>
     ${sv.err ? html`<p class="sv-err" role="alert">${sv.err}</p>` : ''}
     ${me.mine.length ? html`<h3 style="margin:0">Your counts</h3>${me.mine.map((k) => html`<button class="ca-card ${k.status}" type="button" data-act="caOpen" data-id="${k.id}" ${k.status === 'waiting' ? 'disabled' : ''}>
