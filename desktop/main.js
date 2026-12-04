@@ -4,7 +4,7 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { printSlip, printPage } = require('./print');
+const { printSlip, printPage, oneAtATime } = require('./print');
 
 const POS_URL = process.env.BOOKR_POS_URL || 'https://pos.thebajajgroup.co/';
 const POS_ORIGIN = new URL(POS_URL).origin;
@@ -48,7 +48,7 @@ ipcMain.handle('print', async (event, job) => {
     if (!s.report) return { ok: false, error: 'No A4 printer is chosen for reports on this PC.' };
     const installed = await main.webContents.getPrintersAsync();
     if (!installed.some((p) => p.name === s.report)) return { ok: false, error: `The A4 printer "${s.report}" is not found on this PC.` };
-    try { await printPage(doc, s.report); return { ok: true, printer: s.report }; }
+    try { await oneAtATime(() => printPage(doc, s.report)); return { ok: true, printer: s.report }; }
     catch (e) { return { ok: false, error: `${s.report}: ${e.message}` }; }
     finally { refocus(); }
   }
@@ -69,7 +69,7 @@ ipcMain.handle('print', async (event, job) => {
   const installed = await main.webContents.getPrintersAsync();
   if (!installed.some((p) => p.name === printer)) return { ok: false, error: `The printer "${printer}" for ${what} is not found on this PC.` };
   try {
-    await printSlip(html, printer, { paperMm: s.paperMm, copies });
+    await oneAtATime(() => printSlip(html, printer, { paperMm: s.paperMm, copies }));
     return { ok: true, printer };
   } catch (e) {
     return { ok: false, error: `${printer}: ${e.message}` };
