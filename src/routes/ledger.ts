@@ -194,10 +194,10 @@ ledgerRoutes.post(`${P}/proof/book`, requireRole('ledger.post'), async (c) => {
   const data = await body(c);
   const items = Array.isArray(data.items) ? data.items.slice(0, 200) : [];
   const results: { rowIds: string[]; voucherId?: string; error?: string }[] = [];
-  for (const x of items as { rowIds?: unknown; lines?: unknown }[]) {
+  for (const x of items as { rowIds?: unknown; lines?: unknown; remember?: unknown }[]) {
     const rowIds = Array.isArray(x?.rowIds) ? x.rowIds.filter((i): i is string => typeof i === 'string').slice(0, 200) : [];
     const lines = Array.isArray(x?.lines) ? (x.lines as { ledgerId?: unknown; paise?: unknown }[]).map((l) => ({ ledgerId: String(l?.ledgerId ?? ''), paise: Number(l?.paise) })) : [];
-    try { results.push({ rowIds, voucherId: await bookProof(c.env.DB, c.get('businessId'), c.get('user').id, { rowIds, lines }) }); }
+    try { results.push({ rowIds, voucherId: await bookProof(c.env.DB, c.get('businessId'), c.get('user').id, { rowIds, lines, remember: x?.remember === true }) }); }
     catch (e) { if (e instanceof ProofBookError) results.push({ rowIds, error: e.message }); else throw e; }
   }
   return c.json({ results });

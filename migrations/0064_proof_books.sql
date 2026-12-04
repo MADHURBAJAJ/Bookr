@@ -13,3 +13,15 @@ CREATE TABLE proof_books (
   CHECK (voucher_id IS NOT NULL OR length(trim(coalesce(note, ''))) > 0)
 );
 CREATE INDEX proof_books_voucher_idx ON proof_books (voucher_id);
+
+-- "Next time, staff reason <reason> with <less|more> coming is always this ledger" (owner approved 4 Dec 2026, as Cash to
+-- book's rules): checked first when suggesting.
+CREATE TABLE proof_rules (
+  business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  reason      TEXT NOT NULL CHECK (length(reason) > 0),
+  direction   TEXT NOT NULL CHECK (direction IN ('less', 'more')),
+  ledger_id   TEXT NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
+  created_by  TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (business_id, reason, direction)
+);

@@ -1108,9 +1108,7 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 .ldd-none { padding: 8px 10px; opacity: .7; }
 .btb-toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 900; display: flex; gap: 14px; align-items: center; background: #222; color: #fff; padding: 10px 16px; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.25); max-width: calc(100vw - 32px); }
 .btb-toast[hidden] { display: none; }
-/* Proof to book: more came (green), less came (red). */
-.btb-up { color: var(--ok); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.btb-down { color: var(--danger); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
 .btb-toast button { background: none; border: 0; color: #8fd6a8; font-weight: 700; cursor: pointer; font: inherit; font-weight: 700; }
 .btb-phone { display: none; }
 .btb-pills { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 10px; padding-bottom: 2px; }
