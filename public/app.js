@@ -11364,7 +11364,7 @@ function wireCardSource(biz, reload, msg) {
 
 // ---------- POS (approved 14 Nov 2026): what the restaurant POS sent, shift by shift, with the evidence Bookr already holds.
 // Read only for now: these bills are not yet booked as income or shown on Compare sales.
-const POS_MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', room: 'Posted to room', credit: 'On credit', comp: 'Complimentary', advance: 'Advance used' };
+const POS_MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', bank: 'Bank', room: 'Posted to room', credit: 'On credit', comp: 'Complimentary', advance: 'Advance used' };
 async function posView(biz, query = '') {
   const q = new URLSearchParams(query);
   const day = isDay(q.get('day')) ? q.get('day') : (lastDay(biz.id) ?? todayIst());
@@ -11374,6 +11374,17 @@ async function posView(biz, query = '') {
     p.paymentTotalPaise !== p.amountPaise ? `share of ₹ ${money(p.paymentTotalPaise)}` : ''].filter(Boolean).join(' · ');
   const evid = (p) => p.evidence ? html`<div class="tiny">${p.evidence}</div>` : '';
   const total = r.bills.reduce((t, b) => t + b.totalPaise, 0);
+  // Change method (approved 4 Dec 2026): owner and accountant, once the POS day is closed; its history under the payment.
+  const canChange = biz.actions.includes('ledger.post');
+  const closed = !!r.shiftClose;
+  const pmById = new Map();
+  const payLine = (p, ref, onBill) => {
+    pmById.set(p.paymentId, { p, ref, onBill });
+    const can = canChange && ['cash', 'upi', 'card', 'bank'].includes(p.mode);
+    return html`<div class="pm-line"><span>₹ ${money(p.amountPaise)} · ${payText(p)}</span>${can ? html`<button type="button" class="pm-dots" data-pm="${p.paymentId}"
+        aria-label="Change method" title="${closed ? 'Change method…' : 'Change it in the POS: this POS day is still open.'}" ${closed ? '' : 'aria-disabled="true"'}>⋯</button>` : ''}</div>${evid(p)}
+      ${(p.changes ?? []).map((c) => html`<div class="tiny pm-chg">${c.text} · ${when(c.at)}${c.reason ? ` · "${c.reason}"` : ''}</div>`)}`;
+  };
   render(shell(biz, 'pos', 'POS', 'Bills the restaurant POS sent, by shift. Not booked as income yet.', html`
     <div class="row">
       <section class="card grow3">
@@ -11388,11 +11399,11 @@ async function posView(biz, query = '') {
             <td>${b.entityName}${b.gstRegistered ? '' : html`<div class="tiny">no GST</div>`}</td>
             <td>${b.place ?? ''}${b.guestName ? html`<div class="tiny">${b.guestName}</div>` : ''}</td>
             <td class="amount">₹ ${money(b.totalPaise)}${b.discountPaise ? html`<div class="tiny">discount ₹ ${money(b.discountPaise)} · ${b.discountReason}</div>` : ''}</td>
-            <td>${b.payments.map((p) => html`<div>₹ ${money(p.amountPaise)} · ${payText(p)}${evid(p)}</div>`)}${b.paidTogether.length ? html`<div class="tiny">paid together with ${b.paidTogether.join(', ')}</div>` : ''}
+            <td>${b.payments.map((p) => payLine(p, b.billNo, true))}${b.paidTogether.length ? html`<div class="tiny">paid together with ${b.paidTogether.join(', ')}</div>` : ''}
               ${b.settleDiscountPaise ? html`<div class="tiny">discount at payment ₹ ${money(b.settleDiscountPaise)} · ${b.settleDiscountReason}</div>` : ''}${b.tipPaise ? html`<div class="tiny">tip ₹ ${money(b.tipPaise)} (not income)</div>` : ''}</td>
           </tr>`) : html`<tr><td colspan="5" class="note">No POS bills in this shift.</td></tr>`}</tbody>
         </table></div>
-        ${r.receipts.length ? html`<h2>Money received on folios and credit accounts</h2>${r.receipts.map((p) => html`<div>₹ ${money(p.amountPaise)} · ${p.kind === 'advance' ? 'Advance' : 'Payment'} from ${p.debtor} · ${payText(p)}${evid(p)}</div>`)}` : ''}
+        ${r.receipts.length ? html`<h2>Money received on folios and credit accounts</h2>${r.receipts.map((p) => html`<div><div class="tiny">${p.kind === 'advance' ? 'Advance' : 'Payment'} from ${p.debtor}</div>${payLine(p, p.debtor ?? 'Receipt', false)}</div>`)}` : ''}
         ${r.creditNotes?.length ? html`<h2>Credit notes (money given back)</h2>${r.creditNotes.map((n) => html`<div><span class="mono">${n.cnNo}</span> on ${n.billNo} · ₹ ${money(n.totalPaise)} · ${n.reason} · ${n.refundMode}</div>`)}` : ''}
         ${r.drawerOuts?.length ? html`<h2>Paid out of the POS drawer</h2>${r.drawerOuts.map((o) => html`<div>₹ ${money(o.amountPaise)} · ${o.kind === 'refund' ? `Advance refunded to ${o.debtor ?? ''}` : 'Paid out'} · ${o.note}${o.mode === 'upi' ? ' (UPI)' : ''}</div>`)}` : ''}
         ${r.voids.length ? html`<h2>Voided bills</h2>${r.voids.map((v) => html`<div class="mono">${v.billNo} · ₹ ${money(v.totalPaise)} · ${v.reason}</div>`)}` : ''}
@@ -11420,6 +11431,69 @@ async function posView(biz, query = '') {
       <div class="note">Set it on the POS Worker as the BOOKR_KEYS secret: {"${biz.id}": "this key"}. Do not paste it into chat or email. A new key replaces this one.</div></div>`.__html;
   });
   document.getElementById('posunlink')?.addEventListener('click', async () => { await api('POST', `/businesses/${biz.id}/pos/unlink`, {}); posView(biz, query); });
+  document.querySelectorAll('[data-pm]').forEach((b) => b.addEventListener('click', () => {
+    if (!closed) { doneToast(`Change it in the POS. The ${dayLabel(day)} POS day is still open, so the change is made there and Bookr follows.`, null, null); return; }
+    const x = pmById.get(b.dataset.pm);
+    if (x) payMethodPanel(biz, day, x, r.payAccounts ?? [], () => posView(biz, query));
+  }));
+}
+
+/** The Change method panel (mock approved 4 Dec 2026): was, paid by, into, card details, reason, the books moved. */
+function payMethodPanel(biz, day, { p, ref, onBill }, accounts, reload) {
+  document.getElementById('pmdlg')?.remove();
+  const LEDGER = { cash: 'Cash (Counter)', upi: 'UPI to Clear', bank: 'UPI to Clear', card: 'Card to Clear' };
+  const modes = ['cash', 'upi', 'card', 'bank'];
+  let to = modes.find((m) => m !== p.mode && (m !== 'bank' || !onBill));
+  const dlg = document.createElement('dialog');
+  dlg.id = 'pmdlg';
+  dlg.className = 'pm-dlg';
+  dlg.setAttribute('aria-label', 'Change method');
+  document.body.appendChild(dlg);
+  const draw = () => {
+    const needAcct = to === 'upi' || to === 'bank';
+    const word = POS_MODE[to];
+    dlg.innerHTML = html`<form method="dialog" class="pm-form" id="pmform">
+      <h2>Change method · ${ref} · ₹ ${money(p.amountPaise)}</h2>
+      <div class="pm-f"><span class="note">Was</span><strong>${POS_MODE[p.mode] ?? p.mode}${p.account ? ` · ${p.account}` : ''}</strong></div>
+      <div class="pm-f"><span class="note">Paid by</span><div class="seg pm-seg" role="radiogroup">${modes.map((m) => html`<button type="button" role="radio"
+        class="${m === to ? 'on' : ''}" aria-checked="${m === to}" data-to="${m}" ${m === p.mode || (m === 'bank' && onBill) ? 'disabled' : ''}
+        title="${m === 'bank' && onBill ? 'Bank only on receipts' : m === p.mode ? 'It is this now' : ''}">${POS_MODE[m]}</button>`)}</div></div>
+      ${to !== 'cash' ? html`<label class="pm-f"><span class="note">Into${needAcct ? '' : ' (if known)'}</span><select id="pmacct">
+        <option value="">${needAcct ? 'Choose the account' : '—'}</option>${accounts.map((a) => html`<option value="${a.id}" ${a.id === p.accountId ? 'selected' : ''}>${a.name}</option>`)}</select></label>` : ''}
+      ${to === 'card' ? html`<div class="pm-f pm-two"><label><span class="note">Approval code (optional)</span><input id="pmappr" maxlength="20"></label>
+        <label><span class="note">Last 4 digits (optional)</span><input id="pmlast4" maxlength="4" inputmode="numeric"></label></div>` : ''}
+      <label class="pm-f"><span class="note">Reason (needed)</span><input id="pmwhy" maxlength="300" required placeholder="e.g. guest paid by UPI; staff pressed cash"></label>
+      <div class="pm-je"><span>Books for ${dayLabel(day)}, posted again:</span><span>Dr ${LEDGER[to]} ₹ ${money(p.amountPaise)}</span><span>&nbsp;&nbsp;Cr ${LEDGER[p.mode]} ₹ ${money(p.amountPaise)}</span></div>
+      <ul class="tiny pm-notes">${to === 'upi' || to === 'card' ? html`<li>It joins Payment proof, waiting for ${to === 'card' ? 'a card slip' : 'a UPI screenshot'}.</li>` : ''}
+        ${p.mode === 'upi' || p.mode === 'card' ? html`<li>Its ${p.mode === 'card' ? 'card slip' : 'screenshot'} comes off Payment proof.</li>` : ''}
+        <li>The POS is not told; Bookr keeps it from now on.</li></ul>
+      <div class="form-row"><button class="btn primary" type="submit" id="pmgo">Change to ${word}</button><button class="btn plain" type="button" id="pmno">Cancel</button>
+        <span class="form-msg" id="pmmsg"></span></div></form>`.__html;
+    dlg.querySelectorAll('[data-to]').forEach((b) => b.addEventListener('click', () => { const why = dlg.querySelector('#pmwhy').value; to = b.dataset.to; draw(); dlg.querySelector('#pmwhy').value = why; }));
+    dlg.querySelector('#pmno').addEventListener('click', () => dlg.close());
+    dlg.querySelector('#pmform').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = dlg.querySelector('#pmmsg');
+      const reason = dlg.querySelector('#pmwhy').value.trim();
+      const accountId = dlg.querySelector('#pmacct')?.value || null;
+      if (!reason) { msg.textContent = 'Say why the method changes.'; return; }
+      if (needAcct && !accountId) { msg.textContent = 'Choose the account the money went into.'; return; }
+      dlg.querySelector('#pmgo').disabled = true;
+      try {
+        const from = p.mode;
+        await api('POST', `/businesses/${biz.id}/pos/payments/${encodeURIComponent(p.paymentId)}/method`, { toMode: to, accountId, reason,
+          cardApproval: dlg.querySelector('#pmappr')?.value || null, cardLast4: dlg.querySelector('#pmlast4')?.value || null });
+        dlg.close();
+        await reload();
+        doneToast(`Changed to ${word}.`, () => api('POST', `/businesses/${biz.id}/pos/payments/${encodeURIComponent(p.paymentId)}/method`,
+          { toMode: from, accountId: p.accountId ?? null, reason: `Undo: ${reason}`, cardApproval: p.cardApproval ?? null, cardLast4: p.cardLast4 ?? null }), reload);
+      } catch (err) { msg.textContent = err.message; dlg.querySelector('#pmgo').disabled = false; }
+    });
+  };
+  draw();
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.showModal();
+  dlg.querySelector('#pmwhy')?.focus();
 }
 
 async function cardsView(biz, query = '') {
