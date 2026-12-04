@@ -123,10 +123,11 @@ export async function queuePayout(env: Env, bid: string, mailId: string, mail: E
 /** What the OTAs paid out up to a day, per OTA booking, from the payout messages (for the opening). */
 export async function paidOutBy(db: DB, bid: string, day: string) {
   const ms = await all<{ body: string }>(db, "SELECT body FROM outbox WHERE business_id = ? AND kind = 'ota_payout' AND json_extract(body, '$.payoutDay') <= ?", bid, day);
-  const out = new Map<string, { payoutDay: string; grossPaise: number | null; netPaise: number; utr: string }>();
+  const out = new Map<string, { payoutDay: string; grossPaise: number | null; netPaise: number; utr: string; pnrs?: string[] }>();
   for (const m of ms) {
     const b = JSON.parse(m.body);
-    for (const l of b.lines) if (l.otaBookingId) out.set(l.otaBookingId, { payoutDay: b.payoutDay, grossPaise: l.grossPaise, netPaise: l.netPaise, utr: b.utr });
+    for (const l of b.lines) if (l.otaBookingId) out.set(l.otaBookingId, { payoutDay: b.payoutDay, grossPaise: l.grossPaise, netPaise: l.netPaise, utr: b.utr,
+      pnrs: String(l.pnr ?? '').split(/[,\s]+/).filter(Boolean) });
   }
   return out;
 }

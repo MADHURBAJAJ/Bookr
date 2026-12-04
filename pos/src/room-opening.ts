@@ -38,17 +38,22 @@ export async function openingLines(db: DB, bid: string, asOf = OPENING_AS_OF, pa
   const paid = paidOut ?? await paidOutBy(db, bid, asOf);
 
   // Every booking and its OTA copy, once.
-  const bks = await all<{ id: string; source: string; ext_ref: string; channel: string | null; status: string; match_id: string | null; ota_ref: string | null;
+  const bks = await all<{ id: string; source: string; ext_ref: string; channel: string | null; status: string; match_id: string | null; ota_ref: string | null; pnr: string | null;
     check_in: string | null; check_out: string | null; stay_id: string | null; paid_paise: number | null; updated_at: number; created_at: number; room_labels: string | null;
     desk_paid_paise: number | null; desk_paid_at: number | null }>(db,
-    `SELECT id, source, ext_ref, channel, status, match_id, ota_ref, check_in, check_out, stay_id, paid_paise, updated_at, created_at, room_labels, desk_paid_paise, desk_paid_at
+    `SELECT id, source, ext_ref, channel, status, match_id, ota_ref, pnr, check_in, check_out, stay_id, paid_paise, updated_at, created_at, room_labels, desk_paid_paise, desk_paid_at
      FROM bookings WHERE business_id = ?`, bid);
   const byId = new Map(bks.map((b) => [b.id, b]));
   const twinOf = (b: typeof bks[number]) => bks.find((x) => x.id !== b.id && (x.match_id === b.id || x.id === b.match_id)) ?? null;
+  // A booking's OTA id: its own, its MakeMyTrip copy's, else by PNR (Djubo keeps the OTA's PNR; an OTA booking of two rooms
+  // is two Djubo bookings, one PNR each, and one MakeMyTrip copy; the payout mail lists all its PNRs).
+  const byPnr = new Map<string, string>();
+  for (const x of bks) if (x.source === 'mmt' && x.pnr) byPnr.set(x.pnr, x.ota_ref ?? x.ext_ref);
+  for (const [id, p] of paid) for (const n of p.pnrs ?? []) if (!byPnr.has(n)) byPnr.set(n, id);
   const otaIdOf = (b: typeof bks[number]) => {
     if (b.source === 'mmt') return b.ota_ref ?? b.ext_ref;
     const t = twinOf(b);
-    return b.ota_ref ?? (t?.source === 'mmt' ? t.ota_ref ?? t.ext_ref : null);
+    return b.ota_ref ?? (t?.source === 'mmt' ? t.ota_ref ?? t.ext_ref : null) ?? (b.pnr ? byPnr.get(b.pnr) ?? null : null);
   };
   const otaFor = (b: typeof bks[number]) => {
     const id = otaIdOf(b);

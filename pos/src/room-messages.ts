@@ -57,7 +57,8 @@ export async function stayBookingsOf(db: DB, stayId: string) {
     ota_id: string | null; ota_channel: string | null }>(db,
     `SELECT DISTINCT k.ext_ref, k.source, k.channel, k.status, k.check_in, k.check_out,
        CASE WHEN k.source = 'mmt' THEN coalesce(k.ota_ref, k.ext_ref) ELSE coalesce(k.ota_ref,
-         (SELECT coalesce(m.ota_ref, m.ext_ref) FROM bookings m WHERE m.source = 'mmt' AND (m.id = k.match_id OR m.match_id = k.id) LIMIT 1)) END AS ota_id,
+         (SELECT coalesce(m.ota_ref, m.ext_ref) FROM bookings m WHERE m.source = 'mmt' AND (m.id = k.match_id OR m.match_id = k.id) LIMIT 1),
+         (SELECT coalesce(m.ota_ref, m.ext_ref) FROM bookings m WHERE m.source = 'mmt' AND m.business_id = k.business_id AND m.pnr = k.pnr AND k.pnr IS NOT NULL LIMIT 1)) END AS ota_id,
        (SELECT m.channel FROM bookings m WHERE m.source = 'mmt' AND (m.id = k.match_id OR m.match_id = k.id) LIMIT 1) AS ota_channel
      FROM bookings k
      WHERE k.stay_id IN (SELECT id FROM stays WHERE id = ?1 OR group_stay_id = ?1) ORDER BY k.check_in, k.source, k.ext_ref`, stayId);
