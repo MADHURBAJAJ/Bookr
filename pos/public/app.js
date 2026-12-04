@@ -862,7 +862,7 @@ function counterDesk(f) {
       <p class="small quiet" style="margin:0">Teal in house · amber arriving · grey leaving · dashed free · red outline dirty</p>` : ''}
     ${group('Arriving today', f.arrivals.length, '#/rooms', f.arrivals.slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="goCheckin" data-kind="${x.kind}" data-id="${x.id}"><span class="grow"><strong>${x.guestName ?? 'No name'}</strong>
       <small>${x.kind === 'reservation' ? x.rooms : `${x.roomType ?? '?'}${x.roomLabels ? ` ${x.roomLabels}` : ''}`} · till ${dayName(x.checkOut)}</small></span><span class="dright">${due(x.duePaise)}<span class="btn sm">Check in</span></span></button>`), 'No more arrivals today.')}
-    ${group('Leaving today', f.leaving.length, '#/rooms', f.leaving.slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="counterBill" data-id="${x.id}"><span class="grow"><strong>${x.room} · ${x.guestName}</strong><small style="${x.plan && x.plan < today ? 'color:var(--bad)' : ''}">${x.plan && x.plan < today ? `overdue · was due out ${dayName(x.plan)}` : 'check-out 11 am'}</small></span>
+    ${group('Leaving today', f.leaving.length, '#/rooms', [...f.leaving].sort((a, b) => String(a.plan ?? '').localeCompare(String(b.plan ?? ''))).slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="counterBill" data-id="${x.id}"><span class="grow"><strong>${x.room} · ${x.guestName}</strong><small style="${x.plan && x.plan < today ? 'color:var(--bad)' : ''}">${x.plan && x.plan < today ? `overdue · was due out ${dayName(x.plan)}` : 'check-out 11 am'}</small></span>
       <span class="dright">${owes(x.balancePaise)}<span class="btn sm">Check out</span></span></button>`), 'Nobody is due to leave today.')}
     ${group('In house with money owed', owing.length, '#/rooms', owing.slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="counterBill" data-id="${x.id}"><span class="grow"><strong>${x.room} · ${x.guestName}</strong><small>${x.plan ? `till ${dayName(x.plan)}` : 'no check-out date'}</small></span>
       <span class="dright">${owes(x.balancePaise)}<span class="btn sm">Room bill</span></span></button>`), 'Nobody in house owes anything.')}`;
@@ -2296,7 +2296,8 @@ function todayView() {
   const tileHit = (t) => !rq || t.bills.some((b) => [b.head, ...b.members].some((x) => hit(x.guestName, x.room)));
   const arrivals = fd.arrivals.filter((x) => hit(x.guestName, x.roomLabels, x.rooms, x.roomType));
   const inTiles = partyTiles(fd.inHouse).filter(tileHit);
-  const outTiles = partyTiles(fd.leaving).filter(tileHit);
+  // Overdue first (4 Dec 2026): the earliest check-out date at the top.
+  const outTiles = partyTiles([...fd.leaving].sort((a, b) => String(a.plan ?? '').localeCompare(String(b.plan ?? '')))).filter(tileHit);
   const twiceBk = new Set(dup.twice.flatMap((x) => [x.a.id, x.b.id]));
   const twiceStay = new Set(dup.twice.flatMap((x) => [x.a.stayId, x.b.stayId]).filter(Boolean));
   const dupTag = (twice) => (twice ? html`<span class="status bad">Booked twice</span> ` : '');
