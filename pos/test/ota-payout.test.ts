@@ -146,6 +146,21 @@ describe('an opening left behind by a payout', () => {
   });
 });
 
+describe('which businesses get an opening', () => {
+  it('only one that takes room bookings', async () => {
+    const s = await setupBusiness();
+    await env.DB.prepare("INSERT INTO stays (id, business_id, room, guest_name, check_in, created_at) VALUES (?, ?, 'XII', 'Sample Guest', '2026-11-20', 1)")
+      .bind(crypto.randomUUID(), s.businessId).run();
+    const has = async () => (await q("SELECT id FROM outbox WHERE business_id = ? AND kind = 'room_opening'", s.businessId)).length;
+    await env.DB.prepare('UPDATE businesses SET bookings_auto_from = NULL WHERE id = ?').bind(s.businessId).run();
+    await openingAll(env.DB);
+    expect(await has()).toBe(0);
+    await env.DB.prepare('UPDATE businesses SET bookings_auto_from = 1 WHERE id = ?').bind(s.businessId).run();
+    await openingAll(env.DB);
+    expect(await has()).toBe(1);
+  });
+});
+
 describe('card statements to Bookr', () => {
   it('keeps each statement\'s files as one card_report, once, held until Bookr is ready', async () => {
     const s = await setupBusiness();
