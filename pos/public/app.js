@@ -9395,6 +9395,9 @@ function pfAdvSentHits(hits) {
     <span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo}</span><br><span class="m${t === 'n' ? ' warn pf-why' : ''}">${t === 'n' ? `⚠ Needs you · ${x.note ?? 'Bookr could not confirm'}` : `✓ Done${x.receiptNo ? ` · ${x.receiptNo}` : ''}`}</span></span>
     <span class="amt">${rs(x.amountPaise)}</span></button>`)}`;
 }
+// Several bookings on one screenshot, several screenshots on one advance (4 Dec 2026): ready on the phone, off until
+// Bookr takes them (today it allows one booking and one screenshot). Turn on with true once Bookr is updated.
+const ADV_MULTI = false;
 function proofAdvances(sv, d) {
   if (sv.screen === 'thread') return pfThreadView(sv);
   const advs = d.advances ?? [];
@@ -9414,7 +9417,7 @@ function proofAdvances(sv, d) {
     <div class="pf-chk">${sa.map((x) => html`<span class="y">✓ ${x.bookingNo} · ${rs(x.amountPaise)}</span>`)}</div>
     ${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
     ${pfShots(sv.sentRes, sv.added)}
-    ${sv.sentRes?.id ? pfAddShot(sv.sentRes.id) : ''}
+    ${ADV_MULTI && sv.sentRes?.id ? pfAddShot(sv.sentRes.id) : ''}
     ${pfNoteBox(sv, 'Back to advances')}</div>`;
   }
   const dot = (xs) => (pfThreads() && xs.some((x) => x.unread) ? html` <span class="pf-dot"></span>` : '');
@@ -9434,7 +9437,7 @@ function proofAdvances(sv, d) {
     list = rows.length ? rows.map((g) => { const x = g[0]; const many = g.length > 1;
       return html`<div class="pf-row pf-needrow" style="display:grid;gap:4px"><span>${many ? html`<b>${x.guestName}</b> · ${g.length} bookings<br><span class="m">${g.map((y) => `${y.bookingNo} ${rs(y.amountPaise)}`).join(' · ')}</span>` : head(x)}${pfNoteLine(x)}<br><span class="m warn pf-why">${x.note ?? 'Pending: correct the amount in Djubo'}</span></span>
       <span class="amt" style="justify-self:end">${rs(g.reduce((t, y) => t + y.amountPaise, 0))}</span>${pfShots(x)}${links(x, Array.isArray(x.shots) && x.shots.length > 1 ? 'See the screenshots' : undefined)}
-      ${x.uploadId ? pfAddShot(x.uploadId) : ''}
+      ${ADV_MULTI && x.uploadId ? pfAddShot(x.uploadId) : ''}
       ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvWrong" data-id="${x.uploadId}" data-a="${x.id}">Wrong screenshot: upload again</button>` : ''}</div>`; }) : none('Nothing needs you.');
   } else if (tab === 'd') {
     const xs = done.filter(hit);
@@ -9446,13 +9449,13 @@ function proofAdvances(sv, d) {
     // The same guest's bookings together, with "Tick both", as the same table on Payment proof.
     const row = (x) => x.status === 'reading'
       ? html`<div class="pf-row" style="display:grid;gap:4px"><span><span class="pf-spin"></span> Reading… ${head(x)}${pfNoteLine(x)}</span><span class="amt" style="justify-self:end">${rs(x.amountPaise)}</span>${links(x)}</div>`
-      : html`<label class="pf-it"><input type="checkbox" data-act-change="pfTick" data-ref="a:${x.id}" ${sv.sel.has(`a:${x.id}`) ? 'checked' : ''}>
+      : html`<label class="pf-it"><input type="${ADV_MULTI ? 'checkbox' : 'radio'}" name="pfav" data-act-change="pfTick" data-one="${ADV_MULTI ? '' : '1'}" data-ref="a:${x.id}" ${sv.sel.has(`a:${x.id}`) ? 'checked' : ''}>
         <span class="grow">${head(x)}${x.wrongUploadId ? html`<br><span class="m">earlier screenshot marked wrong</span>` : ''}</span><span class="amt">${rs(x.amountPaise)}</span></label>
         ${x.wrongUploadId ? html`<div class="pf-links">${shot({ uploadId: x.wrongUploadId }, 'See the old screenshot')}${pfAdvThread(x)}</div>` : pfThreads() && x.threadCount ? html`<div class="pf-links">${pfAdvThread(x)}</div>` : ''}`;
     const keys = []; const byGuest = new Map();
     for (const x of top) { const k = String(x.guestName ?? '').trim().toLowerCase(); if (!byGuest.has(k)) { byGuest.set(k, []); keys.push(k); } byGuest.get(k).push(x); }
     list = html`${keys.map((k) => { const g = byGuest.get(k); const can = g.filter((x) => x.status !== 'reading');
-      if (can.length < 2) return html`${g.map(row)}`;
+      if (!ADV_MULTI || can.length < 2) return html`${g.map(row)}`;
       const on = can.every((x) => sv.sel.has(`a:${x.id}`));
       return html`<div class="pf-gh"><span>${g[0].guestName} · ${can.length} bookings · ${rs(can.reduce((t, x) => t + x.amountPaise, 0))}</span>
         <button type="button" class="pf-link" data-act="pfTickAll" data-refs="${can.map((x) => `a:${x.id}`).join(',')}" data-on="${on ? '' : '1'}">${can.length === 2 ? (on ? 'Untick both' : 'Tick both') : on ? 'Untick all' : 'Tick all'}</button></div>${g.map(row)}`; })}
@@ -9465,7 +9468,7 @@ function proofAdvances(sv, d) {
     ${ticked.length && tab === 'w' ? pfAct(ticked.length === 1 ? `${ticked[0].guestName} · ${ticked[0].bookingNo}` : `${ticked.length} bookings ticked${new Set(ticked.map((x) => x.guestName)).size === 1 ? ` · ${ticked[0].guestName}` : ''}`, tickedPaise) : ''}`;
 }
 actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; ui.sv.msgOk = false; paintProof(); if (d.t === 'w' && ui.sv.job !== 'advances' && ui.sv.q.trim().length >= 2 && ui.sv.groups === null) { ui.pfQ = ui.sv.q; LIVE_CHECKS.pfQ(); } };
-actions.pfTick = (d, el) => { el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.delete(d.ref); paintProof(); };
+actions.pfTick = (d, el) => { if (d.one) for (const r of [...ui.sv.sel]) if (r.startsWith('a:')) ui.sv.sel.delete(r); el.checked ? ui.sv.sel.add(d.ref) : ui.sv.sel.delete(d.ref); paintProof(); };
 /**
  * The screenshot inside the app (1 Dec 2026): a link opened a browser tab that does not carry the Staff app's sign-in, so
  * the photo is fetched here (with the sign-in) and shown over the screen.
@@ -9624,7 +9627,7 @@ actions.pfShot = (d) => {
   const sv = ui.sv;
   const input = Object.assign(document.createElement('input'), { type: 'file', accept: d.how === 'camera' ? 'image/*' : 'image/*,application/pdf' });
   if (d.how === 'camera') input.setAttribute('capture', 'environment');
-  else input.multiple = true;
+  else if (sv.job === 'proof' || ADV_MULTI) input.multiple = true;
   input.addEventListener('change', async () => {
     const f = input.files?.[0]; if (!f) return;
     const rest = [...input.files].slice(1, 6);
