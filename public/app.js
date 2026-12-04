@@ -316,8 +316,13 @@ async function fillNavCounts(biz) {
     show();
   }
 }
+/** The old way is view only (4 Dec 2026): Today no longer asks for old shift work (bring in, register lines, saving, cash
+ *  and waiting bills on Reconcile, UPI credits to match). Bank lines to book and card days to settle stay. */
+const oldFree = (h) => ({ ...h, bringIn: null, photos: null, cash: [], waitingBills: null, shifts: h.shifts ? { ...h.shifts, list: [], count: 0 } : h.shifts,
+  upi: h.upi ? { ...h.upi, credits: { ...h.upi.credits, count: 0, late: 0 } } : h.upi });
 /** What each menu count shows, from the Today figures. */
 function todayCounts(h, biz) {
+  h = oldFree(h);
   const bank = (h.bookExpenses?.count ?? 0) + (h.upi?.credits.count ?? 0) + (h.cards?.days ?? 0);
   return { shifts: h.shifts?.count ?? 0, bank, today: todayItems(h, biz).length, days: h.days ? h.days.total - h.days.closed : 0 };
 }
@@ -333,6 +338,11 @@ const rememberSheet = (bizId, u) => { try { localStorage.setItem(sheetKey(bizId)
 const screenKey = (bizId) => `bookr.screen.${bizId}`;
 // Compare sales is Reconcile's All bills tab now (approved 10 Nov 2026): the shift has two steps.
 // Bring in is the first step of a shift (approved 14 Nov 2026).
+// The old way is view only (owner approved 4 Dec 2026, no unlock): the old shift screens open with these taken away, so
+// every change button hides, and the server refuses the old writes anyway. Days are checked in Days → Day check now.
+const OLD_WRITES = new Set(['rows.upload', 'rows.edit', 'rows.approve', 'bank.link', 'sales.import', 'sales.decide', 'shift.reopen', 'cash.writeoff', 'rules.edit', 'heads.edit']);
+const oldRo = (biz) => (biz.oldRo ? biz : { ...biz, actions: biz.actions.filter((a) => !OLD_WRITES.has(a)), seeActions: biz.actions, oldRo: true });
+const seeCan = (biz, a) => (biz.seeActions ?? biz.actions).includes(a);
 const SHIFT_SCREENS = [['bringin', 'Bring in', 'rows.upload'], ['review', 'Register', 'rows.edit'], ['reconcile', 'Reconcile', 'sales.view']];
 /** Where a shift screen opens for a day. Review: the sheet last opened, if it is of that day; else the day's first page. */
 function screenHref(biz, key, day) {
@@ -346,7 +356,7 @@ function navHref(biz, key) {
   if (key === 'shifts') {
     let last = null;
     try { last = localStorage.getItem(screenKey(biz.id)); } catch { /* storage unavailable */ }
-    const allowed = SHIFT_SCREENS.filter(([, , need]) => biz.actions.includes(need)).map(([k]) => k);
+    const allowed = SHIFT_SCREENS.filter(([, , need]) => seeCan(biz, need)).map(([k]) => k);
     const k = allowed.includes(last) ? last : allowed.includes('reconcile') ? 'reconcile' : allowed[0] ?? 'reconcile';
     // Review with no day yet: the sheet last opened, else the list.
     if (k === 'review' && !lastDay(biz.id)) { const sh = lastSheet(biz.id); return sh ? `#/b/${biz.id}/review/${sh.id}` : `#/b/${biz.id}/review`; }
@@ -361,15 +371,16 @@ function navHref(biz, key) {
  */
 function shiftBar(biz, day, screen) {
   try { localStorage.setItem(screenKey(biz.id), screen); } catch { /* storage unavailable */ }
-  const tabs = SHIFT_SCREENS.filter(([, , need]) => biz.actions.includes(need));
+  const tabs = SHIFT_SCREENS.filter(([, , need]) => seeCan(biz, need));
   return html`<nav class="shiftbar" aria-label="Shift" data-day="${day}" data-screen="${screen}">
     <div class="sb-day"><a class="btn plain" data-sbstep="-1" href="#" aria-label="Previous shift">‹</a>
       <span class="sb-cal"><button class="btn plain sb-pick" type="button" data-sbpick aria-haspopup="dialog" aria-expanded="false">${dayLabel(day)} shift <span aria-hidden="true">▾</span></button></span>
       <a class="btn plain" data-sbstep="1" href="#" aria-label="Next shift">›</a>
-      ${biz.actions.includes('bank.link') && !biz.cashBooks ? html`<a class="chip mute sb-dayst" data-sbday href="#/b/${biz.id}/days/${day}" hidden></a>` : ''}</div>
+      ${seeCan(biz, 'bank.link') && !biz.cashBooks ? html`<a class="chip mute sb-dayst" data-sbday href="#/b/${biz.id}/days/${day}" hidden></a>` : ''}</div>
     <div class="sb-tabs" role="tablist">${tabs.map(([k, label], i) => html`<a role="tab" class="${k === screen ? 'on' : ''}" aria-selected="${k === screen}" href="${screenHref(biz, k, day)}">
       <span class="sb-i">${i + 1}</span>${label}<span class="sb-n" data-sbn="${k}"></span></a>`)}</div>
-  </nav>`;
+  </nav>${biz.oldRo ? html`<div class="old-ro" role="note"><strong data-oldro-t>View only</strong>
+    <span>The old way of saving days stopped on 4 Dec 2026. This day stays as it was. From 1 Dec, days are checked in <a href="#/b/${biz.id}/days">Days</a> → Day check.</span></div>` : ''}`;
 }
 async function wireShiftBar(biz) {
   const bar = document.querySelector('.shiftbar');
@@ -379,6 +390,8 @@ async function wireShiftBar(biz) {
   const to = (d) => go(screenHref(biz, screen, d));
   const [cal, p] = await Promise.all([shiftCalendar(biz, day.slice(0, 7)), api('GET', `/businesses/${biz.id}/shifts/${day}/progress`).catch(() => null)]);
   if (!bar.isConnected) return;
+  const ro = document.querySelector('.old-ro');
+  if (ro && p && p.status !== 'confirmed') { ro.classList.add('w'); ro.querySelector('[data-oldro-t]').textContent = 'View only · left unsaved'; }
   // ‹ and › go one day at a time, from the books start up to the shift running now (15 Nov 2026).
   const first = cal?.booksStart ?? '0000-00-00';
   const last = cal?.today ?? currentShiftDay();
@@ -490,7 +503,7 @@ function shell(biz, current, title, subtitle, body, opts = {}) {
   const shown = NAV.filter((n) => inMode(biz, n) && (!n.owner || biz.role === 'owner') && (!n.needs || biz.actions.includes(n.needs)) && (!n.when || n.when(biz))
     && (n.key !== 'shifts' || SHIFT_SCREENS.some(([, , need]) => biz.actions.includes(need))));
   const link = (n) => html`<a class="nav ${(n.screens ?? [n.key]).includes(current) ? 'on' : ''}" data-navkey="${n.key}" href="${navHref(biz, n.key)}">
-      <span>${n.label}</span>${n.badge ? html`<span class="nav-n" data-navn="${n.badge}" hidden></span>` : ''}</a>`;
+      <span>${n.label}</span>${n.key === 'shifts' ? html`<span class="vo">view only</span>` : ''}${n.badge ? html`<span class="nav-n" data-navn="${n.badge}" hidden></span>` : ''}</a>`;
   const settings = shown.filter((n) => n.group === 'Settings');
   const inSettings = settings.some((n) => (n.screens ?? [n.key]).includes(current));
   let lastGroup = null;
@@ -621,6 +634,7 @@ function fyDefault() {
 // Today (approved 14 Nov 2026; was the dashboard of 9 Nov): one line for each thing waiting, oldest first, each opening
 // where it is done. What is done folds to one line. Bank and card parts only for Owner and Accountant, as before.
 function todayItems(h, biz) {
+  h = oldFree(h);
   const can = (a) => biz.actions.includes(a);
   const n = (x, one, many = `${one}s`) => `${x} ${x === 1 ? one : many}`;
   const rs = (p) => `₹ ${money(p)}`;
@@ -654,7 +668,8 @@ function todayItems(h, biz) {
 }
 
 async function dashboardView(biz) {
-  const [h, { accounts, heads }] = await Promise.all([api('GET', `/businesses/${biz.id}/home`), api('GET', `/businesses/${biz.id}/dashboard`)]);
+  const [h0, { accounts, heads }] = await Promise.all([api('GET', `/businesses/${biz.id}/home`), api('GET', `/businesses/${biz.id}/dashboard`)]);
+  const h = oldFree(h0);
   navCounts = { bizId: biz.id, at: Date.now(), n: todayCounts(h, biz) };
   const items = todayItems(h, biz);
   const STALE = 36 * 3600000;
@@ -13523,7 +13538,7 @@ async function routeInner() {
       // The business details kept for the session (19 Nov 2026): shown from memory and refreshed in the background
       // after two minutes, so changing pages or dates does not wait on them. The server checks the role on every request.
       const detail = await bizDetail(summary.id);
-      const biz = { ...summary, ...detail, actions: summary.actions };
+      let biz = { ...summary, ...detail, actions: summary.actions };
       const [screen, query = ''] = (parts[2] || 'dashboard').split('?');
       // A school (it has cash books) opens on them; a cashier with one book opens straight on today's page of it.
       if (!parts[2] && biz.cashBooks) {
@@ -13569,6 +13584,7 @@ async function routeInner() {
       const item = NAV.find((n) => n.key === screen || n.screens?.includes(screen));
       if (item?.needs && !biz.actions.includes(item.needs)) return go(home(biz));
       // The old Upload page is gone: Bring in takes every file now.
+      if (!biz.cashBooks && ['review', 'bringin', 'reconcile', 'upi'].includes(screen)) biz = oldRo(biz);
       if (screen === 'upload') { history.replaceState(null, '', `#/b/${biz.id}/bringin`); return route(); }
       if (screen === 'review') {
         if (parts[3]) return reviewView(biz, parts[3], parts[4]);

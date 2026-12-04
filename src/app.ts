@@ -26,6 +26,7 @@ import { directorRoutes } from './routes/directors';
 import { waInboxRoutes, waRoutes } from './routes/wa';
 import { posRoutes } from './routes/pos';
 import { proofRoutes } from './routes/proof';
+import { oldLock } from './oldLock';
 
 export const app = new Hono<AppEnv>().basePath('/api');
 
@@ -93,6 +94,8 @@ app.route('/', authRoutes);
 app.route('/', inviteRoutes);
 app.use('/businesses', requireUser);
 app.use('/businesses/*', requireUser);
+// The old shift engine is view only (4 Dec 2026): its writes are refused before any router sees them.
+app.use('/businesses/*', oldLock);
 app.route('/', businessRoutes);
 app.route('/', memberRoutes);
 app.route('/', bookRoutes);

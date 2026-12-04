@@ -26,6 +26,8 @@ export interface Env {
   OCR_DAILY_PAGE_LIMIT?: string;
   OCR_MAX_PARALLEL?: string;
   ASSETS?: { fetch: typeof fetch };
+  /** Tests only: '1' lets the old shift engine take writes, so tests can build old days. Never set on the Worker. */
+  OLD_ENGINE_OPEN?: string;
 }
 
 export interface SessionUser {
