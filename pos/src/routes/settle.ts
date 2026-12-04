@@ -561,16 +561,27 @@ settleRoutes.post(`${B}/payments/:id/change`, requireAction('bills.settle'), asy
     'SELECT id, mode, amount_paise, shift_day, pay_account_id, card_last4, tendered_paise FROM payments WHERE id = ? AND business_id = ?', id, bid);
   if (!p) fail(404, 'Payment not found.');
   if (!['cash', 'upi', 'card'].includes(p.mode)) fail(409, 'Only cash, UPI and card payments can be changed.');
-  if (await one(db, 'SELECT 1 FROM shift_closes WHERE business_id = ? AND shift_day = ?', bid, p.shift_day)) fail(409, 'That shift is closed, so its payments cannot change now.');
+  // After the day is closed the change is made in Bookr only, by the owner or the accountant (owner, 4 Dec 2026).
+  if (await one(db, 'SELECT 1 FROM shift_closes WHERE business_id = ? AND shift_day = ?', bid, p.shift_day)) fail(409, 'That day is closed: change the method in Bookr (owner or accountant).');
   const data = await body(c);
   const next = await readPayment(db, bid, { ...data, amount: `${Math.floor(p.amount_paise / 100)}.${String(p.amount_paise % 100).padStart(2, '0')}`, tendered: undefined }, 1, ['cash', 'upi', 'card']);
   if (next.mode === p.mode && next.payAccountId === p.pay_account_id && next.mode !== 'card') fail(400, 'That is how it was taken already.');
   const reason = text(data, 'reason', 'A reason for the change', { max: 120 })!;
   const approver = await approval(c, data, 'Changing how a bill was paid', { key: 'pay_change', paise: p.amount_paise });
-  const bills = await all<{ bill_no: string }>(db, 'SELECT b.bill_no FROM allocations a JOIN bills b ON b.id = a.bill_id WHERE a.payment_id = ? ORDER BY b.bill_no', id);
-  const sentAlready = await one(db, "SELECT 1 FROM outbox WHERE business_id = ? AND kind = 'bill_settled' AND sent_at IS NOT NULL AND body LIKE ?", bid, `%${id}%`);
-  if (sentAlready) fail(409, 'This payment has already gone to Bookr. Give the money back with a credit note and bill again.');
-  const pending = await all<{ id: string; body: string }>(db, "SELECT id, body FROM outbox WHERE business_id = ? AND kind = 'bill_settled' AND sent_at IS NULL AND body LIKE ?", bid, `%${id}%`);
+  const bills = await all<{ id: string; bill_no: string }>(db, 'SELECT b.id, b.bill_no FROM allocations a JOIN bills b ON b.id = a.bill_id WHERE a.payment_id = ? ORDER BY b.bill_no', id);
+  const billIds = bills.map((x) => x.id);
+  const receiptNo = bills.length ? null : (await one<{ n: string | null }>(db, 'SELECT s.receipt_no AS n FROM payments y JOIN settlements s ON s.id = y.settlement_id WHERE y.id = ?', id))?.n ?? null;
+  // Once the bill or receipt has gone to Bookr (4 Dec 2026): the owner only, while the cash of that time has not been handed
+  // over or counted, and Bookr is told with payment_method_changed. Before that, the waiting message is changed instead.
+  const sentAlready = await one(db, "SELECT 1 FROM outbox WHERE business_id = ? AND kind IN ('bill_settled', 'receipt') AND sent_at IS NOT NULL AND body LIKE ?", bid, `%${id}%`);
+  if (sentAlready) {
+    if (c.get('staff').role !== 'owner') fail(403, 'This payment has already gone to Bookr: only the owner can change its method now.');
+    const at = (await one<{ at: number }>(db, 'SELECT at FROM payments WHERE id = ?', id))!.at;
+    const handed = await one<{ closed_at: number }>(db, `SELECT closed_at FROM drawers WHERE business_id = ? AND opened_at <= ? AND closed_at IS NOT NULL AND closed_at > ?
+      ORDER BY opened_at DESC LIMIT 1`, bid, at, at);
+    if (handed) fail(409, "Can't change: the cash of that time has been handed over or counted. Fix it with a cash book entry instead.");
+  }
+  const pending = await all<{ id: string; body: string }>(db, "SELECT id, body FROM outbox WHERE business_id = ? AND kind IN ('bill_settled', 'receipt') AND sent_at IS NULL AND body LIKE ?", bid, `%${id}%`);
   const name = (m: string, acc: string | null) => (m === 'upi' ? `UPI${acc ? ` (${acc})` : ''}` : m === 'card' ? 'Card' : 'Cash');
   const fromAcc = p.pay_account_id ? (await one<{ name: string }>(db, 'SELECT name FROM pay_accounts WHERE id = ?', p.pay_account_id))?.name ?? null : null;
   const staff = c.get('staff');
@@ -587,13 +598,18 @@ settleRoutes.post(`${B}/payments/:id/change`, requireAction('bills.settle'), asy
       stmt(db, 'UPDATE payments SET mode = ?, pay_account_id = ?, card_approval = ?, card_last4 = ?, tendered_paise = ? WHERE id = ?',
         next.mode, next.payAccountId, next.cardApproval, next.cardLast4, next.mode === 'cash' ? p.tendered_paise : null, id),
       ...fixed,
-      event(db, bid, 'pay_change', bills.map((x) => x.bill_no).join(', '), p.amount_paise, reason,
+      ...(sentAlready ? [stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'payment_method_changed', json_set(?, '$.receiptNo', (SELECT x.receipt_no FROM payments y JOIN settlements x ON x.id = y.settlement_id WHERE y.id = ?)), ?)",
+        newId(), bid, JSON.stringify({ paymentId: id, billId: billIds[0] ?? null, receiptNo: null, fromMode: p.mode, toMode: next.mode, amountPaise: p.amount_paise,
+          bookrAccountId: next.bookrAccountId ?? null, payAccountName: next.payAccountName ?? null, cardApproval: next.cardApproval ?? null, cardLast4: next.cardLast4 ?? null,
+          reason, changedBy: staff.name, at: t }), id, t)] : []),
+      event(db, bid, 'pay_change', bills.map((x) => x.bill_no).join(', ') || receiptNo || 'Receipt', p.amount_paise, reason,
         `${name(p.mode, fromAcc)} → ${name(next.mode, next.payAccountName)}${isManager(c) ? '' : ` · Approved by ${approver.name}`}`, staff.id, shiftDay),
     ]);
   } catch (e) {
     if (isTrigger(e, 'shift_closed')) fail(409, 'That shift is closed, so its payments cannot change now.');
     throw e;
   }
+  if (sentAlready) sendSoon(c, bid);
   return c.json({ ok: true });
 });
 

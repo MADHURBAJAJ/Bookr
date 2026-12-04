@@ -76,4 +76,24 @@ describe('billing controls', () => {
     // A complimentary payment is never changed.
     expect((await owner.post(`${B}/payments/${pay.id}x/change`, { mode: 'cash', reason: 'x' })).status).toBe(404);
   });
+  it('after the bill has gone to Bookr: owner only, Bookr told, not once the cash is handed over', async () => {
+    const s = await setupBusiness();
+    const { B, owner, counter, ok, mgr } = s;
+    const { bill } = await billed(s, [['Masala Dosa', 1]]);
+    const pay = (await ok(counter.post(`${B}/settlements`, { billIds: [bill.id], payments: [{ mode: 'cash', amount: String(bill.totalPaise / 100) }] }))).bills[0].payments[0];
+    await q("UPDATE outbox SET sent_at = 1 WHERE business_id = ? AND kind = 'bill_settled'", s.businessId);   // Bookr has it
+    const change = { mode: 'upi', payAccountId: s.upiCompany, reason: 'Guest paid by UPI, entered as cash' };
+    expect((await counter.post(`${B}/payments/${pay.id}/change`, { ...change, ...mgr })).status).toBe(403);
+    await ok(owner.post(`${B}/payments/${pay.id}/change`, change));
+    const msg = (await q("SELECT body FROM outbox WHERE business_id = ? AND kind = 'payment_method_changed'", s.businessId)).map((r) => JSON.parse(r.body));
+    expect(msg).toEqual([expect.objectContaining({ paymentId: pay.id, billId: bill.id, fromMode: 'cash', toMode: 'upi', amountPaise: bill.totalPaise,
+      payAccountName: 'Company QR', reason: 'Guest paid by UPI, entered as cash', changedBy: expect.any(String), at: expect.any(Number) })]);
+    expect((await ok(owner.get(`${B}/bills/${bill.id}`))).bill.payments[0]).toMatchObject({ mode: 'upi' });
+    // The drawer of that time handed over: no more changes.
+    await q(`INSERT INTO drawers (id, business_id, held_by, opened_at, opening_paise, opening_from, closed_at, close_kind)
+      VALUES ('00000000-0000-4000-8000-00000000d201', ?, (SELECT id FROM staff WHERE business_id = ? LIMIT 1), 1, 0, 'float', ?, 'handover')`, s.businessId, s.businessId, Date.now() + 60_000);
+    const r = await owner.post(`${B}/payments/${pay.id}/change`, { mode: 'cash', reason: 'Back to cash' });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toMatch(/handed over/);
+  });
 });

@@ -73,7 +73,7 @@ export async function proofList(env: Env, bid: string, day: string, startHour: n
   const link = bookrLink(env, bid);
   const local = { day, bills: bills.map((b) => ({ key: b.key, billNo: b.billNo, kind: b.kind, state: b.state, totalPaise: b.totalPaise, at: b.at, label: b.label,
     receiptNo: b.receiptNo ?? null, stayId: b.stayId ?? null,
-    modes: b.tenders.map((t) => ({ mode: t.mode, amountPaise: t.amountPaise })) })) };
+    modes: b.tenders.map((t) => ({ mode: t.mode, amountPaise: t.amountPaise, paymentId: t.paymentId, totalPaise: t.totalPaise })) })) };
   if (!link) return { connected: false, ...local };
   try {
     const res = await fetcher(`${link.base}/api/pos/proof`, {

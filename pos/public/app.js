@@ -1941,13 +1941,7 @@ async function doneScreen(billId) {
       ${bill.status === 'printed' && can('bills.settle') ? html`<a class="btn go big" href="#/settle/${bill.id}">Take payment</a>` : ''}
       ${bill.status === 'settled' && bill.payments.length ? html`<div class="sums"><div><strong>Paid by</strong></div>${bill.payments.map((p) => html`<div><span>${PAY_NAME[p.mode] ?? p.mode}${p.payAccount ? ` · ${p.payAccount}` : ''}${p.cardLast4 ? ` · ****${p.cardLast4}` : ''}
           ${can('bills.settle') && ['cash', 'upi', 'card'].includes(p.mode) && !ui.pc ? html` <button class="btn ghost" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}">Change</button>` : ''}</span><span>${rs(p.amountPaise)}</span></div>`)}</div>
-        ${ui.pc ? html`<form class="msg warn" style="display:flex;flex-direction:column;gap:10px"><strong>Change how ${rs(bill.payments.find((p) => p.id === ui.pc.id).amountPaise)} was paid</strong>
-          <div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.pc.mode === k}" data-act="pcMode" data-m="${k}">${t}</button>`)}</div>
-          ${ui.pc.mode === 'upi' ? html`${upiSet('payAccountId', ui.done?.entityId, ui.pc)}<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${ui.pc.payAccountId === a.id}" data-act="pcAcc" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', ui.done?.entityId, ui.pc)}` : ''}
-          ${ui.pc.mode === 'card' ? html`<div class="grid2"><label class="f">Approval code (from the slip)<input class="in" data-model="pcAppr" maxlength="6" autocomplete="off"></label><label class="f">Card last 4<input class="in" inputmode="numeric" data-model="pcLast4" maxlength="4" autocomplete="off"></label></div>` : ''}
-          <label class="f">Reason (required)<input class="in" data-model="pcWhy" value="${ui.pcWhy ?? ''}" placeholder="e.g. Guest paid by UPI, entered as cash"></label>
-          <p class="small quiet">Only while this shift is open. A cashier needs a manager's PIN. It shows on the Daily check.</p>
-          <div class="row"><button class="btn pri" type="submit" data-act="pcGo" data-submit>Save change</button><button class="btn" type="button" data-act="pcNo">Cancel</button></div></form>` : ''}` : ''}
+        ${ui.pc ? pcForm(bill.entityId ?? ui.done?.entityId) : ''}` : ''}
       ${bill.creditNotes.length ? html`<div class="sums"><div><strong>Money given back</strong></div>${bill.creditNotes.map((n) => html`<div><span>${n.cnNo} · ${n.reason} · ${n.refundMode}</span><span>${rs(-n.totalPaise)}</span></div>`)}</div>` : ''}
       <p class="quiet">The printed bill cannot be edited. Before payment a mistake is voided and billed again; after payment, money given back is a credit note.</p>
       ${errorBox()}
@@ -1970,14 +1964,33 @@ async function doneScreen(billId) {
   rerender();
 }
 const PAY_NAME = { cash: 'Cash', upi: 'UPI', card: 'Card', room: 'To room', credit: 'On credit', comp: 'Complimentary', advance: 'Advance' };
-actions.pcAsk = (d) => { ui.pc = { id: d.id, mode: d.m === 'cash' ? 'upi' : 'cash', payAccountId: null }; ui.pcWhy = ''; ui.error = null; rerender(); };
+/**
+ * Change how a payment was taken (cash, UPI, card), with a reason; the amount never changes. On a bill's screen, and (owner,
+ * 4 Dec 2026) on Payments for bills and receipts. Once the bill or receipt has gone to Bookr, owner only, and Bookr is told.
+ */
+const pcForm = (entityId) => {
+  const pc = ui.pc;
+  return html`<form class="msg warn pcform" style="display:flex;flex-direction:column;gap:10px"><strong>Change how ${rs(pc.amt)} was paid</strong>
+    <div class="chips">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']].map(([k, t]) => html`<button type="button" class="chip ${k === pc.was ? 'was' : ''}" aria-pressed="${pc.mode === k}" data-act="pcMode" data-m="${k}" ${k === pc.was ? 'disabled' : ''}>${t}</button>`)}</div>
+    ${pc.mode === 'upi' ? html`${upiSet('payAccountId', entityId, pc)}<div class="chips">${cache.payAccounts.filter((a) => a.active).map((a) => html`<button type="button" class="chip" aria-pressed="${pc.payAccountId === a.id}" data-act="pcAcc" data-id="${a.id}">${a.name}</button>`)}</div>${upiPick('payAccountId', entityId, pc)}` : ''}
+    ${pc.mode === 'card' ? html`<div class="grid2"><label class="f">Approval code (from the slip)<input class="in" data-model="pcAppr" maxlength="6" autocomplete="off"></label><label class="f">Card last 4<input class="in" inputmode="numeric" data-model="pcLast4" maxlength="4" autocomplete="off"></label></div>` : ''}
+    <label class="f">Reason (required)<input class="in" data-model="pcWhy" value="${ui.pcWhy ?? ''}" placeholder="e.g. Guest paid by UPI, entered as cash"></label>
+    <p class="small quiet">${pc.was === 'cash' ? `Cash expected in the drawer goes down ${rs(pc.amt)}. ` : pc.mode === 'cash' ? `Cash expected in the drawer goes up ${rs(pc.amt)}. ` : ''}${pc.mode === 'upi' || pc.mode === 'card' ? 'It joins Payment proof, Waiting. ' : ''}Bookr is told if it has the payment already. Not once that cash is handed over, or after the day is closed (then in Bookr). It shows on the Daily check.</p>
+    ${errorBox()}
+    <div class="row"><button class="btn pri" type="submit" data-act="pcGo" data-submit>Change to ${PAY_NAME[pc.mode]}</button><button class="btn" type="button" data-act="pcNo">Cancel</button></div></form>`;
+};
+actions.pcAsk = async (d) => {
+  await load('payAccounts');
+  const amt = Number(d.amt) || ui.done?.payments?.find((p) => p.id === d.id)?.amountPaise || 0;
+  ui.pc = { id: d.id, was: d.m, amt, mode: d.m === 'cash' ? 'upi' : 'cash', payAccountId: null }; ui.pcWhy = ''; ui.error = null; rerender();
+};
 actions.pcMode = (d) => { ui.pc.mode = d.m; rerender(); };
 actions.pcAcc = (d) => { ui.pc.payAccountId = d.id; rerender(); };
 actions.pcNo = () => { ui.pc = null; rerender(); };
 actions.pcGo = async () => {
   const p = ui.pc;
   await api('POST', `${B()}/payments/${p.id}/change`, { mode: p.mode, payAccountId: p.payAccountId ?? undefined, cardApproval: ui.pcAppr, cardLast4: ui.pcLast4, reason: ui.pcWhy });
-  flash = { kind: 'ok', text: 'Payment changed. It shows on the Daily check.' }; route();
+  ui.pc = null; flash = { kind: 'ok', text: 'Payment method changed. It shows on the Daily check.' }; route();
 };
 actions.cnAsk = () => {
   const onAcc = (ui.done.accounts ?? []).filter((a) => a.open && a.leftPaise > 0);
@@ -4216,7 +4229,7 @@ async function paymentsScreen(tab = '') {
     const rowsOf = (d) => {
       const byKey = new Map((d.rows ?? []).map((r) => [r.key, r]));
       // The POS's own receipt number, room and label win over Bookr's echo (29 Nov 2026).
-      return d.bills.map((b) => { const r = byKey.get(b.key); return r ? { ...r, label: b.label ?? r.label, receiptNo: b.receiptNo, stayId: b.stayId } : { ...b, status: 'unknown', proof: [], differences: [], missing: [] }; }).reverse();
+      return d.bills.map((b) => { const r = byKey.get(b.key); return r ? { ...r, label: b.label ?? r.label, receiptNo: b.receiptNo, stayId: b.stayId, pays: b.modes } : { ...b, pays: b.modes, status: 'unknown', proof: [], differences: [], missing: [] }; }).reverse();
     };
     const shifts = all.map((d) => {
       const rows = rowsOf(d);
@@ -4290,6 +4303,9 @@ async function paymentsScreen(tab = '') {
             : sel.modes.every((m) => m.mode === 'cash') && sel.modes.length ? html`<p class="small quiet">Cash: counted in the Cash book, no proof needed.</p>`
             : html`<div class="sp-proof empty">No screenshot or slip yet. Desk staff upload it in the Staff app, Payment proof.</div>`}
           ${[...sel.differences, ...sel.missing].length ? html`<div class="msg bad" style="display:block;margin:0">${[...sel.differences, ...sel.missing].map((x) => html`<div>${x}</div>`)}</div>` : ''}
+          ${me.staff.role === 'owner' ? (sel.pays ?? []).filter((m) => m.paymentId && ['cash', 'upi', 'card'].includes(m.mode)).map((m) => html`<div class="sp-row"><span>${PROOF_MODE[m.mode] ?? m.mode} ${rs(m.totalPaise ?? m.amountPaise)}</span>
+            ${ui.pc?.id === m.paymentId ? '' : html`<button class="btn sm ghost" type="button" data-act="pcAsk" data-id="${m.paymentId}" data-m="${m.mode}" data-amt="${m.totalPaise ?? m.amountPaise}">Change method</button>`}</div>`) : ''}
+          ${ui.pc && (sel.pays ?? []).some((m) => m.paymentId === ui.pc.id) ? pcForm(null) : ''}
           <div class="row">${sel.billNo && sel.kind !== 'receipt' ? html`<a class="btn" href="#/done/${sel.key}">Open the bill</a>` : sel.kind === 'receipt' ? html`<a class="btn" href="#/history/receipt/${sel.key}">Open the receipt</a>` : ''}</div></div></aside>`;
     })() : '';
     const body0 = p.mode === 'one' ? html`<section class="panel">${tableOf(shifts[0])}</section>${earlierOf(shifts[0])}`

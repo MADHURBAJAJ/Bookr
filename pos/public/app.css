@@ -1947,3 +1947,5 @@ tr.rowsel.on td { background: var(--pri-tint); }
 .prfail .prrow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .prfail .prrow > span:last-child { display: flex; gap: 6px; }
 .kds-wrap > .prfail { margin: 10px; }
+/* The method a payment was taken in, struck out while choosing the new one (4 Dec 2026). */
+.chip.was { text-decoration: line-through; opacity: .55; }
