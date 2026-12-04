@@ -2058,24 +2058,43 @@ function printReceipt(b) { printJobs([{ kind: 'bill', label: `Bill ${b.billNo ??
  * If the app cannot print one (no printer chosen, printer off or not answering), it is kept in a red bar with Print again
  * (4 Dec 2026: the Windows print box opened instead, hidden behind the full-screen POS, and the POS looked stuck).
  */
-let printFails = [];   // [{ id, j, error }] slips the app could not print, until printed again or put away
+// Slips not printed (owner, 4 Dec 2026, print audit): kept on this PC across a reload (they were lost before), noted on the
+// server for looking into later, and, new, a slip Windows took while the printer shows a fault is listed too ("check it came
+// out"), since Windows then keeps it in its queue and nothing prints.
+const PF_KEY = 'bookrPrintFails';
+let printFails = (() => { try { const x = JSON.parse(localStorage.getItem(PF_KEY) ?? '[]'); return Array.isArray(x) ? x.slice(-12) : []; } catch { return []; } })();
+const savePrintFails = () => { try { localStorage.setItem(PF_KEY, JSON.stringify(printFails.slice(-12))); } catch { /* full or blocked: this visit only */ } };
+function notePrintFails(list) {
+  // Only a note for later: never stops or slows printing, and a failure to send it is ignored.
+  if (!list.length || !me?.business?.id) return;
+  fetch(`/api/businesses/${me.business.id}/print-failures`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+    body: JSON.stringify({ items: list.map((f) => ({ kind: f.warn ? 'warn' : f.j.kind, station: f.j.station ?? null, label: slipName(f.j), printer: f.printer ?? null, error: f.error, at: f.at })) }) }).catch(() => {});
+}
 async function printJobs(jobs) {
   if (!jobs.length) return;
   const browserPrint = (list) => { printArea.innerHTML = list.map((j) => Array.from({ length: j.copies ?? 1 }, () => j.html).join('')).join(''); window.print(); };
   if (!window.bookrDesktop?.print) { browserPrint(jobs); return; }
-  let failed = 0;
+  const added = [];
   for (const j of jobs) {
     const r = await window.bookrDesktop.print(j).catch((e) => ({ ok: false, error: String(e?.message ?? e) }));
-    if (!r?.ok) { failed++; printFails = [...printFails, { id: Math.random().toString(36).slice(2), j, error: r?.error ?? 'the printer did not answer' }].slice(-8); }
+    if (r?.ok && r.skipped) continue;   // a station set to "Don't print" on this PC
+    if (!r?.ok || r.warn) added.push({ id: Math.random().toString(36).slice(2), j, error: r?.ok ? r.warn : r?.error ?? 'the printer did not answer', warn: !!r?.ok, printer: r?.printer ?? null, at: Date.now() });
   }
-  if (failed) rerender();
+  if (!added.length) return;
+  printFails = [...printFails, ...added].slice(-12); savePrintFails();
+  notePrintFails(added);
+  rerender();
 }
-const slipName = (j) => j.label ?? (j.kind === 'kot' ? 'A KOT' : 'A slip');
-/** The red bar for slips not printed: on every screen of the POS and on a station's own screen. */
-const printBar = () => printFails.length ? html`<div class="msg bad prfail" role="alert"><div><strong>Not printed.</strong> Check the printer is on and has paper, then Print again. Printers: Ctrl+Shift+P.</div>
-  ${printFails.map((f) => html`<div class="prrow"><span><b>${slipName(f.j)}</b> · ${f.error}</span><span><button type="button" class="btn sm pri" data-act="prAgain" data-i="${f.id}">Print again</button><button type="button" class="btn sm ghost" data-act="prDrop" data-i="${f.id}">Put away</button></span></div>`)}</div>` : '';
-actions.prAgain = async (d) => { const f = printFails.find((x) => x.id === d.i); if (!f) return; printFails = printFails.filter((x) => x !== f); rerender(); await printJobs([f.j]); };
-actions.prDrop = (d) => { printFails = printFails.filter((x) => x.id !== d.i); rerender(); };
+const slipName = (j) => j.label ?? (j.kind === 'kot' ? `A KOT${j.station ? ` · ${j.station}` : ''}` : 'A bill or receipt');
+/** The bar for slips not printed: on every screen of the POS and on a station's own screen. */
+const printBar = () => {
+  if (!printFails.length) return '';
+  const bad = printFails.some((f) => !f.warn);
+  return html`<div class="msg ${bad ? 'bad' : 'warn'} prfail" role="alert"><div><strong>${bad ? 'Not printed.' : 'Check these came out.'}</strong> ${bad ? 'Check the printer is on and has paper, then Print again.' : 'Windows took them, but says the printer has a problem.'} Printers: Ctrl+Shift+P.</div>
+  ${printFails.map((f) => html`<div class="prrow"><span><b>${slipName(f.j)}</b>${f.at ? html` <span class="quiet">· ${time(f.at)}</span>` : ''} · ${f.error}</span><span><button type="button" class="btn sm pri" data-act="prAgain" data-i="${f.id}">Print again</button><button type="button" class="btn sm ghost" data-act="prDrop" data-i="${f.id}">${f.warn ? 'It came out' : 'Put away'}</button></span></div>`)}</div>`;
+};
+actions.prAgain = async (d) => { const f = printFails.find((x) => x.id === d.i); if (!f) return; printFails = printFails.filter((x) => x !== f); savePrintFails(); rerender(); await printJobs([f.j]); };
+actions.prDrop = (d) => { printFails = printFails.filter((x) => x.id !== d.i); savePrintFails(); rerender(); };
 /** One KOT slip (counter or station printer). A cancel KOT says CANCEL in large type. */
 const kotSlip = (k) => {
   const cancel = k.lines.some((l) => l.cancelled);

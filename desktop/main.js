@@ -4,7 +4,9 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { printSlip, printPage, oneAtATime } = require('./print');
+const { printSlip, printPage, oneAtATime, printerFault } = require('./print');
+// A station set to "Don't print" in Printers (4 Dec 2026, print audit): its KOTs are not printed on this PC, and no "Not printed" shows.
+const NO_PRINT = '__none__';
 
 const POS_URL = process.env.BOOKR_POS_URL || 'https://pos.thebajajgroup.co/';
 const POS_ORIGIN = new URL(POS_URL).origin;
@@ -65,12 +67,18 @@ ipcMain.handle('print', async (event, job) => {
   const stationPrinter = Object.entries(s.stations).find(([k, v]) => v && same(k, station))?.[1];
   const printer = kind === 'kot' ? stationPrinter || s.otherKot : s.bill;
   const what = kind === 'kot' ? `${station || 'KOT'} KOTs` : 'bills';
+  if (kind === 'kot' && printer === NO_PRINT) return { ok: true, skipped: true };
   if (!printer) return { ok: false, error: `No printer is chosen for ${what} on this PC.` };
   const installed = await main.webContents.getPrintersAsync();
-  if (!installed.some((p) => p.name === printer)) return { ok: false, error: `The printer "${printer}" for ${what} is not found on this PC.` };
+  const info = installed.find((p) => p.name === printer);
+  if (!info) return { ok: false, error: `The printer "${printer}" for ${what} is not found on this PC.` };
+  const label = str(job?.label);
+  const title = [label || (kind === 'kot' ? 'KOT' : 'Bill'), kind === 'kot' ? station : ''].filter(Boolean).join(' · ');
   try {
-    await oneAtATime(() => printSlip(html, printer, { paperMm: s.paperMm, copies }));
-    return { ok: true, printer };
+    await oneAtATime(() => printSlip(html, printer, { paperMm: s.paperMm, copies, title }));
+    // Printed as before; only a warning is added when Windows says the printer has a fault (it never stops a slip).
+    const fault = printerFault(info);
+    return fault ? { ok: true, printer, warn: `Windows says "${printer}" ${fault}. It may be stuck in the Windows print queue.` } : { ok: true, printer };
   } catch (e) {
     return { ok: false, error: `${printer}: ${e.message}` };
   } finally {
@@ -106,6 +114,7 @@ ipcMain.handle('settings:test', async (event, printer, label) => {
   if (!fromPrinters(event)) return { ok: false };
   const p = str(printer);
   if (!p) return { ok: false, error: 'Choose a printer first.' };
+  if (p === NO_PRINT) return { ok: false, error: 'This station is set to Don\'t print.' };
   if (str(label) === 'Reports (A4)') {
     const when = new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
     const doc = `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14pt "Segoe UI",sans-serif;margin:0}h1{font-size:20pt}</style></head>
@@ -117,7 +126,11 @@ ipcMain.handle('settings:test', async (event, printer, label) => {
     <div class="rl"><span>Printer</span><span>${escape(p)}</span></div><div class="rl"><span>When</span><span>${escape(when)}</span></div><hr>
     <div class="rl"><span>|1234567890</span><span>1234567890|</span></div>
     <div class="c">If both | marks print, nothing is cut off.</div></div>`;
-  try { await printSlip(body, p, { paperMm: loadSettings().paperMm }); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
+  try {
+    await printSlip(body, p, { paperMm: loadSettings().paperMm, title: `Test print · ${str(label)}` });
+    const fault = printerFault((await printersWin.webContents.getPrintersAsync()).find((x) => x.name === p));
+    return fault ? { ok: true, warn: `Sent, but Windows says this printer ${fault}. If no slip came out, check it in Windows Printers & scanners.` } : { ok: true };
+  } catch (e) { return { ok: false, error: e.message }; }
 });
 const escape = (t) => t.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 
