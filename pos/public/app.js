@@ -8592,7 +8592,7 @@ const staffFirstJob = () => (/^\/(serve|count)\//i.exec(location.pathname) ?? []
 /** The jobs from the person's ticks, in the order they show. Housekeeping joins here once it is built. */
 const STAFF_JOBS = [
   { key: 'serve', ic: 'serve', tab: 'Serve', name: 'Serve', has: (a) => a.includes('serve'), note: 'Mark food served' },
-  { key: 'count', ic: 'count', tab: 'Count', name: 'Bar count', has: (a) => a.some((x) => x.endsWith('_count')), note: 'Count stock, approve counts' },
+  { key: 'count', ic: 'count', tab: 'Count', name: 'Count', has: (a) => a.some((x) => x.endsWith('_count')), note: 'Count stock, approve counts' },
   // Payment proof (30 Nov 2026): the desk's UPI screenshots; the booking team's Djubo advances. Bookr reads and matches.
   { key: 'proof', ic: 'proof', tab: 'Proof', name: 'Payment proof', has: (a) => a.includes('payment_proof'), note: 'UPI screenshots for bills and receipts' },
   { key: 'advances', ic: 'adv', tab: 'Advances', name: 'Booking advances', has: (a) => a.includes('booking_advances'), note: 'Proof for Djubo advances' },
@@ -8702,7 +8702,7 @@ async function staffNeedCounts(jobs) {
   const N = (staff.needs ??= {});
   const tries = [];
   const get = (path, f) => tries.push(serveCall('GET', path).then(f).catch(() => {}));
-  for (const k of ['proof', 'advances']) if (has(k)) get(`/serve/proof?job=${k === 'advances' ? 'booking' : 'desk'}`, (d) => { N[k] = pfNeedCount(k, d); });
+  for (const k of ['proof', 'advances']) if (has(k)) get(`/serve/proof?job=${k === 'advances' ? 'booking' : 'desk'}`, (d) => { N[k] = pfNeedCount(k, d); if (k === 'proof') N.proofWaiting = (d?.waiting ?? []).length; });
   if (has('serve')) get('/serve/kots', (d) => { N.serve = d.kots.length; N.serveOldest = d.kots.length ? Math.min(...d.kots.map((x) => x.sentAt)) : null; N.servePlace = d.kots.slice().sort((x, y) => x.sentAt - y.sentAt)[0]?.place ?? null; });
   if (has('count') || has('approve')) get('/count/me', (d) => { N.count = (d.mine ?? []).filter((x) => x.status === 'sent_back').length; N.countOpen = (d.mine ?? []).filter((x) => x.status === 'draft').length; N.countsWaiting = (d.waiting ?? []).length; N.countWaitingFirst = d.waiting?.[0] ?? null; });
   if (has('approve')) get('/serve/approve-purchases', (d) => { N.purchases = (d.waiting ?? []).length; N.purchasesPaise = (d.waiting ?? []).reduce((t, x) => t + (x.totalPaise ?? 0), 0); });
@@ -8745,7 +8745,8 @@ function paintStaff() {
     N.purchases ? card('warn', 'bill', `${plural(N.purchases, 'supplier bill')} to approve`, r0(N.purchasesPaise), 'stApprove', { t: 'purchases' }) : '',
   ] : [
     jobs.some((j) => j.key === 'serve') && N.serve ? card('pri', 'serve', `${plural(N.serve, 'KOT')} running`, N.serveOldest ? `${N.servePlace ?? 'Oldest'} waiting ${ago(N.serveOldest)}` : '', 'stJob', { j: 'serve' }) : '',
-    jobs.some((j) => j.key === 'proof') && N.proof ? card('bad', 'proof', `${plural(N.proof, 'payment')} with no proof`, 'Add the UPI screenshots', 'stJob', { j: 'proof' }) : '',
+    jobs.some((j) => j.key === 'proof') && N.proof ? card('bad', 'proof', `${plural(N.proof, 'payment')} to check`, N.proof === 1 ? 'Bookr could not match it' : 'Bookr could not match them', 'stJob', { j: 'proof' }) : '',
+    jobs.some((j) => j.key === 'proof') && N.proofWaiting ? card('pri', 'proof', `${plural(N.proofWaiting, 'payment')} with no proof`, 'Add the UPI screenshots', 'stJob', { j: 'proof' }) : '',
     jobs.some((j) => j.key === 'advances') && N.advances ? card('warn', 'adv', `${plural(N.advances, 'advance')} need proof`, 'Djubo advances', 'stJob', { j: 'advances' }) : '',
     jobs.some((j) => j.key === 'count') && N.count ? card('bad', 'count', `${plural(N.count, 'count')} sent back`, 'Count those rows again', 'stJob', { j: 'count' }) : '',
     jobs.some((j) => j.key === 'count') && N.countOpen ? card('warn', 'count', `${plural(N.countOpen, 'count')} not sent yet`, 'Finish and send it', 'stJob', { j: 'count' }) : '',
@@ -9347,14 +9348,14 @@ async function proofApp(bid, job) {
 // count, the other tabs carry a strip that opens it, and the Staff app start screen shows the same count on the job.
 const NEED_ICON = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17h.01"/></svg>`;
 const pfNeedTab = (on, n, dot) => (n
-  ? html`<button type="button" class="pf-need${on ? ' on' : ''}" data-act="pfTab" data-t="n">${NEED_ICON}Needs you<span class="pf-n" aria-label="${n} waiting">${n}</span>${dot}</button>`
-  : html`<button type="button" class="${on ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you 0${dot}</button>`);
-const pfNeedStrip = (n, what, why) => (n ? html`<button type="button" class="pf-strip" data-act="pfTab" data-t="n">${NEED_ICON}<span>${n} ${n === 1 ? `${what} needs` : `${what}s need`} you · ${why}</span><span class="go">Open</span></button>` : '');
+  ? html`<button type="button" class="pf-need${on ? ' on' : ''}" data-act="pfTab" data-t="n">${NEED_ICON}To check<span class="pf-n" aria-label="${n} waiting">${n}</span>${dot}</button>`
+  : html`<button type="button" class="${on ? 'on' : ''}" data-act="pfTab" data-t="n">To check 0${dot}</button>`);
+const pfNeedStrip = (n, what, why) => (n ? html`<button type="button" class="pf-strip" data-act="pfTab" data-t="n">${NEED_ICON}<span>${n} ${n === 1 ? what : `${what}s`} to check · ${why}</span><span class="go">Open</span></button>` : '');
 /** What is pending under Needs you for a job, from what the proof screen loaded. */
 const pfNeedCount = (job, d) => (job === 'advances' ? (d?.advances ?? []).filter((x) => x.status === 'pending' || x.status === 'needs').length : (d?.needs ?? []).length);
 async function proofLoad() {
   const sv = ui.sv;
-  try { sv.d = await serveCall('GET', `/serve/proof?job=${sv.job === 'advances' ? 'booking' : 'desk'}`); sv.err = null; if (staff) (staff.needs ??= {})[sv.job] = pfNeedCount(sv.job, sv.d); }
+  try { sv.d = await serveCall('GET', `/serve/proof?job=${sv.job === 'advances' ? 'booking' : 'desk'}`); sv.err = null; if (staff) { (staff.needs ??= {})[sv.job] = pfNeedCount(sv.job, sv.d); if (sv.job === 'proof') staff.needs.proofWaiting = (sv.d?.waiting ?? []).length; } }
   catch (e) { if (e.status === 401) { stopProofApp(); return staffApp(sv.bid, sv.job); } sv.err = e.message; }
   if (ui.sv === sv && sv.screen === 'list') paintProof();
 }
@@ -9424,7 +9425,7 @@ function proofDesk(sv, d) {
       : card ? [['part_cash', `Rest in cash (${rs(Math.abs(u.diffPaise ?? 0))})`], ['discount', 'Discount'], ['wrong', wrong]]
       : [['discount', 'Discount'], ['part_cash', `${rs(Math.abs(u.diffPaise ?? 0))} paid in cash`], ['wrong', wrong]];
     const many = Array.isArray(u.shots) && u.shots.length > 1;
-    return html`<div class="sv-body pf-body">${bills}<div class="pf-toast warn">In Needs you: ${many ? pfShotText(u) || `${u.shots.length} screenshots` : `${card ? 'card slip' : 'screenshot'} ${rs(u.amountPaise ?? 0)}`}${many ? ` = ${rs(u.amountPaise ?? 0)}` : ''}, ticked ${rs(u.tickedPaise ?? 0)}</div>
+    return html`<div class="sv-body pf-body">${bills}<div class="pf-toast warn">To check: ${many ? pfShotText(u) || `${u.shots.length} screenshots` : `${card ? 'card slip' : 'screenshot'} ${rs(u.amountPaise ?? 0)}`}${many ? ` = ${rs(u.amountPaise ?? 0)}` : ''}, ticked ${rs(u.tickedPaise ?? 0)}</div>
       ${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
       ${many ? pfShots(u) : u.id ? html`<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${u.id}">${card ? 'See the slip' : 'See the screenshot'}</button>` : ''}
       <div class="pf-ask">Why ${rs(Math.abs(u.diffPaise ?? 0))} ${more ? 'more' : 'less'}?</div>
@@ -9466,7 +9467,7 @@ function proofDesk(sv, d) {
   const needs = pfFilter(d.needs ?? [], q2); const done = pfFilter(d.done ?? [], q2);
   const none = (empty) => html`<div class="pf-quiet">${q2.length >= 2 ? 'Nothing found.' : empty}</div>`;
   if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row pf-needrow" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${pfWho(u)}${pfShotText(u) ? html`<br><span class="m">${pfShotText(u)}</span>` : ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}<br><span class="m pf-why">${u.diffPaise == null ? (u.note ?? 'Bookr could not use this screenshot') : `${rs(Math.abs(u.diffPaise))} ${u.diffPaise > 0 ? 'more' : 'less'} than the bill · say why`}</span>${u.diffPaise != null && u.note ? html`<br><span class="m">${u.note}</span>` : ''}${pfThreads() && u.threadCount ? html`<br><span class="m">Thread (${u.threadCount})</span>` : ''}${pfThreadTag(u)}</span></button>`)
-    : none('Nothing needs you.');
+    : none('Nothing to check.');
   else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x, i) => html`${i ? ' + ' : ''}${pfNo(x.no)}`)}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}${pfWho(u) ? ` · ${pfWho(u)}` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfShotText(u) ? ` · ${pfShotText(u)}` : ''}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
       ${pfNoteLine(u)}
       ${u.id ? html`<br>${Array.isArray(u.shots) && u.shots.length > 1 ? u.shots.map((x, i) => html`${i ? ' · ' : ''}<button type="button" class="pf-link" data-act="pfSeeShot" data-id="${u.id}" data-n="${i + 1}">See ${u.mode === 'card' ? 'slip' : 'screenshot'} ${i + 1}</button>`)
@@ -9508,7 +9509,7 @@ const pfSentHit = (u, q) => {
   return words.includes(t) || (num.length >= 3 && (amts.includes(num) || words.replace(/\D+/g, ' ').split(' ').some((w) => w.length >= 3 && w.includes(num))));
 };
 function pfSentHits(d, q) {
-  const hits = [['n', 'Needs you', d.needs], ['r', 'Reading', d.reading], ['d', 'Done', d.done]]
+  const hits = [['n', 'To check', d.needs], ['r', 'Reading', d.reading], ['d', 'Done', d.done]]
     .flatMap(([t, name, list]) => (list ?? []).filter((u) => pfSentHit(u, q)).map((u) => ({ t, name, u })));
   if (!hits.length) return '';
   return html`<div class="pf-gh"><span>Already has a screenshot · ${hits.length}</span></div>${hits.map(({ t, name, u }) => html`<button type="button" class="pf-row pf-found${t === 'n' ? ' pf-needrow' : ''}" data-act="pfFound" data-t="${t}" data-id="${u.id}">
@@ -9525,7 +9526,7 @@ function pfOlderHits(d, groups) {
   const older = (groups ?? []).flatMap((g) => (Array.isArray(g.proved) ? g.proved : []))
     .filter((p) => p?.uploadId && !known.has(String(p.uploadId)) && !seen.has(p.uploadId) && seen.add(p.uploadId));
   if (!older.length) return '';
-  const where = (st) => (st === 'needs' ? '⚠ Needs you' : st === 'reading' ? 'Reading' : st === 'explained' ? 'Reason given' : '✓ Done');
+  const where = (st) => (st === 'needs' ? '⚠ To check' : st === 'reading' ? 'Reading' : st === 'explained' ? 'Reason given' : '✓ Done');
   return html`<div class="pf-gh"><span>Earlier this week · ${older.length}</span></div>${older.map((p) => { const its = p.items ?? []; const need = p.status === 'needs';
     return html`<button type="button" class="pf-row pf-found${need ? ' pf-needrow' : ''}" data-act="pfSeeShot" data-id="${p.uploadId}">
     <span class="grow"><b>${its.map((x) => x.no).join(' + ')}</b>${its[0] && (its[0].place || its[0].guest) ? ` · ${[...new Set(its.map((x) => x.place).filter(Boolean))].join(', ')}${its[0].guest ? ` · ${its[0].guest}` : ''}` : ''}<br>
@@ -9541,7 +9542,7 @@ actions.pfFound = (d) => {
 function pfAdvSentHits(hits) {
   if (!hits.length) return '';
   return html`<div class="pf-gh"><span>Already has a screenshot · ${hits.length}</span></div>${hits.map(([t, x]) => html`<button type="button" class="pf-row pf-found${t === 'n' ? ' pf-needrow' : ''}" data-act="pfTab" data-t="${t}">
-    <span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo}</span><br><span class="m${t === 'n' ? ' warn pf-why' : ''}">${t === 'n' ? `⚠ Needs you · ${x.note ?? 'Bookr could not confirm'}` : `✓ Done${x.receiptNo ? ` · ${x.receiptNo}` : ''}`}</span></span>
+    <span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo}</span><br><span class="m${t === 'n' ? ' warn pf-why' : ''}">${t === 'n' ? `⚠ To check · ${x.note ?? 'Bookr could not confirm'}` : `✓ Done${x.receiptNo ? ` · ${x.receiptNo}` : ''}`}</span></span>
     <span class="amt">${rs(x.amountPaise)}</span></button>`)}`;
 }
 // Several bookings on one screenshot, several screenshots on one advance (4 Dec 2026). Bookr takes them from c68c928;
@@ -9578,7 +9579,7 @@ function proofAdvances(sv, d) {
     const x = g[0]; const booked = g.reduce((t, y) => t + y.amountPaise, 0); const read = x.readPaise;
     const diff = read != null ? read - booked : null; const less = diff != null && diff < 0;
     return html`<div class="sv-body pf-body"><div class="m"><b>${x.guestName}</b> · ${g.map((y) => `${y.bookingNo} ${rs(y.amountPaise)}`).join(' + ')}</div>
-      <div class="pf-toast warn">In Needs you: ${read != null ? `screenshot ${rs(read)}, ${g.length > 1 ? 'bookings' : 'booking'} ${rs(booked)}` : x.note ?? 'Bookr could not use this screenshot.'}</div>
+      <div class="pf-toast warn">To check: ${read != null ? `screenshot ${rs(read)}, ${g.length > 1 ? 'bookings' : 'booking'} ${rs(booked)}` : x.note ?? 'Bookr could not use this screenshot.'}</div>
       ${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}
       ${pfShots(x)}<button type="button" class="pf-opt small" data-act="pfSeeShot" data-id="${x.uploadId}">See the screenshot</button>
       ${diff ? html`<div class="pf-ask">Why ${rs(Math.abs(diff))} ${less ? 'less' : 'more'}?</div>
@@ -9604,7 +9605,7 @@ function proofAdvances(sv, d) {
     list = rows.length ? rows.map((g) => { const x = g[0]; const many = g.length > 1;
       return html`<div class="pf-row pf-needrow" style="display:grid;gap:4px;cursor:pointer" data-act="pfAdvOpen" data-id="${x.uploadId ?? ''}"><span>${many ? html`<b>${x.guestName}</b> · ${g.length} bookings<br><span class="m">${g.map((y) => `${y.bookingNo} ${rs(y.amountPaise)}`).join(' · ')}</span>` : head(x)}${pfNoteLine(x)}<br><span class="m warn pf-why">${x.note ?? 'Pending: correct the amount in Djubo'}</span></span>
       <span class="amt" style="justify-self:end">${rs(g.reduce((t, y) => t + y.amountPaise, 0))}</span>${pfShots(x)}${links(x, Array.isArray(x.shots) && x.shots.length > 1 ? 'See the screenshots' : undefined)}
-      ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvOpen" data-id="${x.uploadId}">${x.readPaise != null && x.readPaise !== g.reduce((t, y) => t + y.amountPaise, 0) ? `Why ${rs(Math.abs(x.readPaise - g.reduce((t, y) => t + y.amountPaise, 0)))} ${x.readPaise < g.reduce((t, y) => t + y.amountPaise, 0) ? 'less' : 'more'}? Open` : 'Open'}</button>` : ''}</div>`; }) : none('Nothing needs you.');
+      ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvOpen" data-id="${x.uploadId}">${x.readPaise != null && x.readPaise !== g.reduce((t, y) => t + y.amountPaise, 0) ? `Why ${rs(Math.abs(x.readPaise - g.reduce((t, y) => t + y.amountPaise, 0)))} ${x.readPaise < g.reduce((t, y) => t + y.amountPaise, 0) ? 'less' : 'more'}? Open` : 'Open'}</button>` : ''}</div>`; }) : none('Nothing to check.');
   } else if (tab === 'd') {
     const xs = done.filter(hit);
     list = xs.length ? xs.map((x) => html`<div class="pf-row" style="display:grid;gap:4px"><span>${head(x)}<br><span class="m">${x.mode === 'bank' ? 'bank transfer' : 'UPI'} · confirmed${x.receiptNo ? ` · ${x.receiptNo}` : ''}</span>${pfNoteLine(x)}</span>
@@ -9925,6 +9926,8 @@ function phoneSignIn(sv, title) {
     <div class="sv-pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((d) => (d ? html`<button type="button" data-act="svKey" data-k="${d}" aria-label="${d === '⌫' ? 'Delete' : d}">${d}</button>` : html`<span></span>`))}</div>
     <p class="small quiet">Only the PIN the owner gave you for your phone works here. Ask the manager if you have none.</p></div></main>`;
 }
+/** A table or room in two or three letters for the KOT badge: "Table 4" → T4, "Room 212" → R212, else the first letters. */
+const svShort = (p) => { const m = String(p ?? '').match(/^\s*(\S)\S*\s+(\S{1,4})/); return m ? `${m[1].toUpperCase()}${m[2]}` : String(p ?? '').slice(0, 3); };
 function paintServe() {
   if (ui.sv.app === 'count') return paintCount();
   if (ui.sv.app === 'staff') return paintStaff();
@@ -9958,15 +9961,18 @@ function paintServe() {
   }
   const recent = (d?.recent ?? []).filter((r) => r.undoUntil > Date.now());
   root.innerHTML = asHtml(html`<main class="sv">${top('Serve', true)}<div class="sv-body">
-    <div class="row between"><b>Running KOTs</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : `${d.business} · ${time(d.now)}`}</span></div>
+    <div class="row between"><b>Waiting${d.kots.length ? ` · ${d.kots.length}` : ''}</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : `Oldest first · ${time(d.now)}`}</span></div>
     ${sv.pending.length ? html`<div class="msg warn"><div class="row between"><span>${plural(sv.pending.length, 'photo')} not sent.</span><button class="btn" type="button" data-act="svRetry">Retry</button></div></div>` : ''}
     ${recent.map((r) => html`<div class="msg ok"><div class="row between"><span>${r.place}: ${plural(r.items, 'item')} served at ${time(r.at)}</span><button class="btn" type="button" data-act="svUndo" data-b="${r.batch}">Undo</button></div>
       <span class="small">Undo is here for 2 minutes. After that, ask a manager.</span></div>`)}
-    ${d.kots.length ? d.kots.map((k) => { const left = k.items.filter((i) => i.servedAt === null); return html`<div class="sv-kot ${k.state}">
-      <div class="row between"><span><b>${k.place} · KOT ${k.kotNo}</b><span class="small quiet"> · ${time(k.sentAt)}</span></span>${svChip(left.sort((a, b) => a.leftMins - b.leftMins)[0])}</div>
+    ${d.kots.length ? d.kots.slice().sort((a, b) => a.sentAt - b.sentAt).map((k) => { const left = k.items.filter((i) => i.servedAt === null);
+      // Minutes since the KOT went (owner, 4 Dec 2026): green under 15, amber 15 to 30, red over 30.
+      const mins = Math.max(0, Math.floor(((d.now ?? Date.now()) - k.sentAt) / 60_000)); const age = mins >= 30 ? 'b' : mins >= 15 ? 'w' : 'ok';
+      return html`<div class="sv-kot ${k.state} age-${age}">
+      <div class="sv-kh"><span class="sv-tb">${svShort(k.place)}</span><span class="grow"><b>${k.place}</b><span class="small quiet">KOT ${k.kotNo} · ${time(k.sentAt)}</span></span><span class="sv-age">${mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`}</span></div>
       <ul class="sv-items">${k.items.map((i) => (i.servedAt !== null ? html`<li class="done"><span><span class="sv-tick" aria-hidden="true">✓</span> ${i.qty} × ${i.name}</span><span class="small">served ${time(i.servedAt)}</span></li>`
         : html`<li><span>${i.qty} × ${i.name}</span></li>`))}</ul>
-      <div class="sv-btns"><button class="btn pri" type="button" data-act="svOpen" data-id="${k.kotId}" data-whole="1">${left.length > 1 ? 'Complete' : 'Served'}</button>${left.length > 1 ? html`<button class="btn" type="button" data-act="svOpen" data-id="${k.kotId}" data-whole="0">Part</button>` : ''}</div></div>`; })
+      <div class="sv-btns"><button class="btn pri" type="button" data-act="svOpen" data-id="${k.kotId}" data-whole="1">Mark served</button>${left.length > 1 ? html`<button class="btn" type="button" data-act="svOpen" data-id="${k.kotId}" data-whole="0">Part</button>` : ''}</div></div>`; })
       : html`<p class="quiet">Nothing waiting.</p>`}</div></main>`);
 }
 actions.svKey = async (d) => {
@@ -10161,14 +10167,14 @@ function caSync() { const el = document.getElementById('caSync'); if (el) el.inn
 function paintCount() {
   const sv = ui.sv;
   const top = (title, out) => html`<header class="sv-top"><span>${title}</span>${out ? html`<button type="button" data-act="svOut">Sign out</button>` : ''}</header>`;
-  if (sv.screen === 'loading') { root.innerHTML = asHtml(html`<main class="sv">${top('Bar Count')}<p class="sv-body quiet">Loading…</p></main>`); return; }
+  if (sv.screen === 'loading') { root.innerHTML = asHtml(html`<main class="sv">${top('Count')}<p class="sv-body quiet">Loading…</p></main>`); return; }
   if (sv.screen === 'pin') { root.innerHTML = asHtml(phoneSignIn(sv, 'Bar Count')); return; }
   if (sv.screen === 'noaccess') { root.innerHTML = asHtml(html`<main class="sv">${top('Bar Count', true)}<p class="sv-body">${sv.err ?? 'You are not set up for the Bar Count app. Ask the owner.'}</p></main>`); return; }
   const me = sv.me;
   if (sv.screen === 'count' && sv.ck) return paintCountSheet(top);
   if (sv.screen === 'check' && sv.ck) return paintCountCheck(top);
   if (sv.screen === 'sent') {
-    root.innerHTML = asHtml(html`<main class="sv">${top('Bar Count · sent', true)}<div class="sv-body sv-pin">
+    root.innerHTML = asHtml(html`<main class="sv">${top('Count sent', true)}<div class="sv-body sv-pin">
       <h2 style="margin:0">Sent to the owner</h2><p>${sv.sentText ?? ''}</p>
       <p class="small quiet">If the owner sends rows back, they show here marked "count again".</p>
       <button class="btn pri big wide" type="button" data-act="caHome" style="width:min(320px,100%)">Done</button></div></main>`);
@@ -10180,23 +10186,36 @@ function paintCount() {
   const lastWord = { draft: 'not sent yet', sent_back: 'sent back', waiting: 'waiting for approval', approved: 'approved' };
   // An admin in Admin mode sees only the approving (the Staff side keeps counting); everyone else sees the screen as before.
   if (me.person.access.includes('admin') && staffMode() === 'admin' && me.person.access.includes('approve_counts')) return paintCountApprovals(top);
-  root.innerHTML = asHtml(html`<main class="sv">${top('Bar Count', true)}<div class="sv-body">
-    <div class="row between"><b>${me.business}</b><span class="small quiet">${sv.offline ? 'Not connected: trying again' : dateTime(me.now)}</span></div>
+  // Bar · Kitchen · Supplier bill (owner, 4 Dec 2026): one switch over the stores this person counts, and the supplier bill.
+  const stores = [...new Set(me.lists.map((l) => l.store))];
+  const billOk = me.person.access.includes('bar_count') || me.person.access.includes('admin');
+  const segs = [...stores, ...(billOk ? ['__bill'] : [])];
+  if (!segs.includes(sv.cseg)) sv.cseg = segs[0];
+  const seg = segs.length > 1 ? sv.cseg : null;
+  const listsIn = seg && seg !== '__bill' ? me.lists.filter((l) => l.store === seg) : me.lists;
+  const names = new Set(listsIn.map((l) => l.name));
+  const mineIn = seg && seg !== '__bill' ? me.mine.filter((k) => !k.list || names.has(k.list)) : me.mine;
+  const badge = (st) => me.mine.filter((k) => (k.status === 'sent_back' || k.status === 'draft') && me.lists.some((l) => l.store === st && l.name === k.list)).length;
+  const segBar = seg ? html`<div class="st-seg2" role="tablist">${segs.map((x) => html`<button type="button" role="tab" class="${x === seg ? 'on' : ''}" data-act="caSeg" data-s="${x}">${x === '__bill' ? 'Supplier bill' : x}${x !== '__bill' && badge(x) ? html`<i>${badge(x)}</i>` : ''}</button>`)}</div>` : '';
+  const billCard = html`<button class="ca-card" type="button" data-act="puOpen"><span><b>Receive a supplier bill</b></span><span class="small quiet">Photograph the bill, check the lines, and it goes into the Bar store</span></button>`;
+  root.innerHTML = asHtml(html`<main class="sv">${top('Count', true)}<div class="sv-body">
+    ${segBar}
+    ${sv.offline ? html`<p class="small quiet">Not connected: trying again</p>` : ''}
     ${sv.err ? html`<p class="sv-err" role="alert">${sv.err}</p>` : ''}
-    ${me.mine.length ? html`<h3 style="margin:0">Your counts</h3>${me.mine.map((k) => html`<button class="ca-card ${k.status}" type="button" data-act="caOpen" data-id="${k.id}" ${k.status === 'waiting' ? 'disabled' : ''}>
+    ${seg === '__bill' ? billCard : html`
+    ${mineIn.length ? html`<h3 class="st-sec">Your counts</h3>${mineIn.map((k) => html`<button class="ca-card ${k.status}" type="button" data-act="caOpen" data-id="${k.id}" ${k.status === 'waiting' ? 'disabled' : ''}>
       <span class="row between"><b>${k.list ?? 'Count'} · ${caDay(k.day)}</b><span class="status ${statusOf[k.status][0]}">${statusOf[k.status][1]}</span></span>
       <span class="small quiet">Started ${time(k.createdAt)} · ${plural(k.rows, 'row')} counted${k.again ? ` · ${plural(k.again, 'item')} to count again` : ''}</span>
       ${k.note ? html`<span class="small">Owner: ${k.note}</span>` : ''}</button>`)}` : ''}
-    ${me.lists.length ? html`<h3 style="margin:0">Start a count</h3>${me.lists.map((l) => html`<button class="ca-card" type="button" data-act="caStart" data-id="${l.id}">
+    ${listsIn.length ? html`<h3 class="st-sec">Start a count</h3>${listsIn.map((l) => html`<button class="ca-card" type="button" data-act="caStart" data-id="${l.id}">
       <span><b>${l.name}</b></span><span class="small quiet">${l.store} · ${plural(l.items, 'item')}</span>
       <span class="small">${l.last ? `Last counted ${caDay(l.last.day)}${l.last.by ? `, by ${l.last.by}` : ''} · ${lastWord[l.last.status] ?? l.last.status}` : 'Not counted in the last week'}</span></button>`)}`
       : me.person.access.some((a) => a.endsWith('_count')) ? html`<p class="quiet">No count list yet. The manager makes one in Stock › Count.</p>` : ''}
-    ${me.person.access.includes('approve_counts') ? html`<h3 style="margin:0">Waiting for approval</h3>${me.waiting.length ? me.waiting.map((k) => html`<button class="ca-card" type="button" data-act="caCheck" data-id="${k.id}">
+    ${me.person.access.includes('approve_counts') ? html`<h3 class="st-sec">Waiting for approval</h3>${me.waiting.length ? me.waiting.map((k) => html`<button class="ca-card" type="button" data-act="caCheck" data-id="${k.id}">
       <span class="row between"><b>${k.list ?? k.store} · ${caDay(k.day)}</b><span class="small">${plural(k.rows, 'row')}</span></span>
       <span class="small quiet">By ${k.byName ?? '—'} · sent ${time(k.sentAt)}</span></button>`) : html`<p class="quiet">Nothing waiting.</p>`}
       <p class="small quiet">A count left waiting stops nothing: the next count and the day close go ahead.</p>` : ''}
-    ${me.person.access.includes('bar_count') || me.person.access.includes('admin') ? html`<h3 style="margin:0">Bar purchase</h3>
-      <button class="ca-card" type="button" data-act="puOpen"><span><b>Receive a supplier bill</b></span><span class="small quiet">Photograph the bill, check the lines, and it goes into the Bar store</span></button>` : ''}
+    ${billOk && !seg ? html`<h3 class="st-sec">Bar purchase</h3>${billCard}` : ''}`}
     <p class="small quiet">Counts show here for a week. Older ones stay on the PC.</p>
   </div></main>`);
 }
@@ -10230,6 +10249,7 @@ const clock12 = (hm) => { const [h, m] = hm.split(':').map(Number); return `${h 
 const cameAtOf = (v) => { const ms = v ? Date.parse(`${v}:00+05:30`) : NaN; return Number.isFinite(ms) && ms < Date.now() - 15 * 60_000 ? ms : undefined; };
 const cameField = (where, v) => html`<label class="f">Goods came on<input class="in" type="datetime-local" ${where === 'phone' ? html`data-pu="came"` : html`data-model="rcCame"`} value="${v ?? localDT(Date.now())}" min="${localDT(Date.now() - 7 * 86_400_000)}" max="${localDT(Date.now())}"></label>`;
 async function puLoad() { ui.sv.pu = { ...(ui.sv.pu ?? {}), data: await serveCall('GET', '/serve/purchase') }; }
+actions.caSeg = (d) => { ui.sv.cseg = d.s; paintCount(); };
 actions.puOpen = async () => { const sv = ui.sv; sv.screen = 'pu'; sv.pu = { msg: null }; paintCount(); try { await puLoad(); } catch (e) { sv.pu.msg = e.message; } paintCount(); };
 actions.puHome = async () => { const sv = ui.sv; sv.screen = 'pu'; sv.pu.msg = null; paintCount(); try { await puLoad(); } catch (e) { sv.pu.msg = e.message; } paintCount(); };
 /** The read bill as lines to check: each with its stock item (if matched), packs, price a pack and the line as printed. */
