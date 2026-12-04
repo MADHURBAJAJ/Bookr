@@ -1,3 +1,4 @@
+import { RoomMsgError, roomDay, seenRoom } from '../roomSales';
 import { Hono } from 'hono';
 import { requireRole } from '../auth';
 import type { AppEnv } from '../types';
@@ -234,11 +235,12 @@ ledgerRoutes.post(`${P}/bank-in/book`, requireRole('ledger.post'), async (c) => 
   const data = await body(c);
   const items = Array.isArray(data.items) ? data.items.slice(0, 100) : [];
   const results: { rowIds: string[]; voucherId?: string; error?: string }[] = [];
-  for (const x of items as { rowIds?: unknown; lines?: unknown; remember?: unknown; pairRowId?: unknown }[]) {
+  for (const x of items as { rowIds?: unknown; lines?: unknown; remember?: unknown; pairRowId?: unknown; payoutRef?: unknown }[]) {
     const rowIds = Array.isArray(x?.rowIds) ? x.rowIds.filter((i): i is string => typeof i === 'string').slice(0, 200) : [];
     const lines = Array.isArray(x?.lines) ? (x.lines as { ledgerId?: unknown; paise?: unknown }[]).map((l) => ({ ledgerId: String(l?.ledgerId ?? ''), paise: Number(l?.paise) })) : [];
     try { results.push({ rowIds, voucherId: await bookIn(c.env.DB, c.get('businessId'), c.get('user').id,
-      { rowIds, lines, remember: x?.remember === true, pairRowId: typeof x?.pairRowId === 'string' ? x.pairRowId : null }) }); }
+      { rowIds, lines, remember: x?.remember === true, pairRowId: typeof x?.pairRowId === 'string' ? x.pairRowId : null,
+        payoutRef: typeof x?.payoutRef === 'string' ? x.payoutRef.slice(0, 120) : null }) }); }
     catch (e) { if (e instanceof MoneyInError) results.push({ rowIds, error: e.message }); else throw e; }
   }
   return c.json({ results });
@@ -249,6 +251,20 @@ ledgerRoutes.post(`${P}/bank-in/skip`, requireRole('ledger.post'), async (c) => 
   const rowId = text(data, 'rowId', 'Bank line')!;
   const note = text(data, 'note', 'Why', { max: 200 })!;
   try { await skipIn(c.env.DB, c.get('businessId'), c.get('user').id, rowId, note); } catch (e) { if (e instanceof MoneyInError) fail(400, e.message); throw e; }
+  return c.json({ ok: true });
+});
+
+/** Room sales (4 Dec 2026): the POS's room invoices of a day, how each was paid, and what is left to look at. */
+ledgerRoutes.get(`${P}/rooms/:day`, requireRole('ledger.view'), async (c) => {
+  const day = c.req.param('day');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < LEDGER_START) fail(400, 'Choose a day from 1 Dec 2026.');
+  return c.json(await roomDay(c.env.DB, c.get('businessId'), day));
+});
+
+ledgerRoutes.post(`${P}/rooms/seen`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  try { await seenRoom(c.env.DB, c.get('businessId'), c.get('user').id, { kind: text(data, 'kind', 'What')!, id: text(data, 'id', 'Which')! }); }
+  catch (e) { if (e instanceof RoomMsgError) fail(400, e.message); throw e; }
   return c.json({ ok: true });
 });
 

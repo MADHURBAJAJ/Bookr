@@ -63,6 +63,14 @@ const SYSTEM: [key: string, name: string, grp: Group][] = [
   ['sales_rooms', 'Sales: Rooms', 'sales'],
   ['suspense', 'Suspense', 'suspense'],
   ['opening_diff', 'Opening difference', 'capital'],
+  // Room sales (4 Dec 2026): a debtor per OTA, and what an OTA payout takes off (GST on commission is not claimed: a cost).
+  ['ota_makemytrip', 'Make My Trip', 'sundry_debtors'],
+  ['ota_goibibo', 'Goibibo', 'sundry_debtors'],
+  ['ota_cleartrip', 'Cleartrip', 'sundry_debtors'],
+  ['ota_commission', 'OTA commission', 'indirect_expenses'],
+  ['ota_commission_gst', 'GST on OTA commission', 'indirect_expenses'],
+  ['tcs_receivable', 'TCS receivable', 'current_assets'],
+  ['tds_receivable', 'TDS receivable', 'current_assets'],
 ];
 
 /** A first guess for a menu section's sales ledger (the owner can move any): bar, beverages, rooms, else food. */
@@ -79,7 +87,7 @@ export function guessSection(section: string): string {
  * Ledger names (owner, 3 Dec 2026): each word starts with a capital, the rest small ("ALCHOHAL PURCHASE" → "Alchohal
  * Purchase"). Short joining words stay small after the first word, and known short forms stay in capitals (UPI, CGST, HUF).
  */
-const CAPS = new Set(['upi', 'cgst', 'sgst', 'igst', 'gst', 'tds', 'huf', 'icici', 'hdfc', 'sbi', 'pnb', 'idfc', 'au', 'neft', 'imps', 'rtgs', 'pos', 'ac', 'ca', 'llp', 'pvt', 'xoxo', 'nc', 'ro', 'tv']);
+const CAPS = new Set(['upi', 'cgst', 'sgst', 'igst', 'gst', 'tds', 'tcs', 'ota', 'huf', 'icici', 'hdfc', 'sbi', 'pnb', 'idfc', 'au', 'neft', 'imps', 'rtgs', 'pos', 'ac', 'ca', 'llp', 'pvt', 'xoxo', 'nc', 'ro', 'tv']);
 const SMALL = new Set(['to', 'of', 'and', 'for', 'the', 'in', 'on', 'by', 'from', 'with', 'at', 'a', 'an', 'or']);
 export function tidyName(name: string): string {
   let first = true;
@@ -276,7 +284,11 @@ export async function catchUp(db: DB, bid: string, day: string): Promise<number>
   const recs = await all<{ payment_id: string }>(db, `SELECT DISTINCT l.payment_id FROM pos_payment_lines l WHERE l.business_id = ? AND l.shift_day = ? AND l.bill_id IS NULL
     AND l.kind IN ('receipt', 'advance') AND NOT EXISTS (SELECT 1 FROM vouchers v WHERE v.business_id = l.business_id AND v.source_kind = 'pos_receipt' AND v.source_id = l.payment_id)`, bid, day);
   for (const r of recs.slice(0, budget)) await postReceipt(db, bid, r.payment_id, bk);
-  return Math.max(bills.length + recs.length - CATCH_UP_MAX, 0);
+  budget -= Math.min(recs.length, budget);
+  // Room invoices and credit notes (4 Dec 2026), loaded here only when asked for, as roomSales.ts imports this module.
+  const { catchUpRooms } = await import('./roomSales');
+  const rooms = await catchUpRooms(db, bid, day, bk, budget);
+  return Math.max(bills.length + recs.length - CATCH_UP_MAX, 0) + rooms;
 }
 
 /** The Day book: every voucher of the day with its lines, and the day's total per ledger by voucher type. */
@@ -595,4 +607,4 @@ export async function mapSection(db: DB, bid: string, section: string, ledgerId:
   for (const b of ids) await postBill(db, bid, b.id, bk);
   return ids.length;
 }
-export { write as writeVoucher };
+export { write as writeVoucher, settle as settleLines, dr as drLine, cr as crLine, type Line };

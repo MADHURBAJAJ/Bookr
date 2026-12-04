@@ -177,7 +177,7 @@ describe('book bank: money in', () => {
     expect([by(card).s.state, name(by(card).s.ledgerId)]).toEqual(['sure', 'card to clear']);
     expect([by(qr).s.state, name(by(qr).s.ledgerId)]).toEqual(['sure', 'upi to clear']);
     expect([by(inn).s.state, name(by(inn).s.ledgerId), by(inn).s.pairRowId]).toEqual(['transfer', 'test icici hostel', out]);
-    expect([by(mmt).s.state, name(by(mmt).s.ledgerId)]).toEqual(['ask', 'suspense']);
+    expect([by(mmt).s.state, name(by(mmt).s.ledgerId)]).toEqual(['check', 'make my trip']);   // no POS payout yet: the OTA debtor, to check
     expect([by(mohak).s.state, name(by(mohak).s.ledgerId)]).toEqual(['check', 'mehra family (capital)']);
     expect(by(odd).s.state).toBe('ask');
 

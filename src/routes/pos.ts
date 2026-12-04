@@ -4,6 +4,7 @@
 //
 // The POS proves which business it is with a key the Owner made here (shown once; only its hash is kept). The key travels
 // server to server as a Worker secret on the POS, never through a browser.
+import { ROOM_KINDS, fileRoomMessage, postRoomCreditNote, postRoomInvoice } from '../roomSales';
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { requireRole } from '../auth';
@@ -395,7 +396,7 @@ posRoutes.post('/pos/messages', async (c) => {
     if (!id) { results.push({ id: String(m.id ?? ''), result: 'rejected', error: 'Message id must be a UUID.' }); continue; }
     const have = await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_event_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_advance_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_cash_messages WHERE id = ? UNION ALL SELECT business_id FROM pos_purchase_messages WHERE id = ?', id, id, id, id, id)
       // D1 allows at most 5 terms in one compound SELECT.
-      ?? await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_payment_changes WHERE id = ?', id);
+      ?? await one<{ business_id: string }>(db, 'SELECT business_id FROM pos_payment_changes WHERE id = ? UNION ALL SELECT business_id FROM pos_room_messages WHERE id = ?', id, id);
     if (have) { results.push({ id, result: have.business_id === bid ? 'duplicate' : 'rejected', ...(have.business_id === bid ? {} : { error: 'Message id already used.' }) }); continue; }
     const kind = typeof m.kind === 'string' ? m.kind : '';
     const body = m.body && typeof m.body === 'object' ? (m.body as Obj) : null;
@@ -422,6 +423,16 @@ posRoutes.post('/pos/messages', async (c) => {
     // A payment's method changed in the POS while its day was open (4 Dec 2026): kept in pos_payment_changes.
     if (kind === 'payment_method_changed') {
       const r = await filePayChange(db, bid, id, body, t);
+      results.push(r.ok ? { id, result: 'stored' } : { id, result: 'rejected', error: r.error });
+      continue;
+    }
+    // Room invoices, room credit notes, check-outs with no invoice and OTA payouts (4 Dec 2026): kept in pos_room_messages
+    // and their own tables; invoices and credit notes from 1 Dec are booked as they come.
+    if ((ROOM_KINDS as readonly string[]).includes(kind)) {
+      const r = await fileRoomMessage(db, bid, id, kind, body, t);
+      if (r.ok && r.post) {
+        try { await (r.post.kind === 'invoice' ? postRoomInvoice(db, bid, r.post.id) : postRoomCreditNote(db, bid, r.post.id)); } catch (e) { console.error('room to books', e); }
+      }
       results.push(r.ok ? { id, result: 'stored' } : { id, result: 'rejected', error: r.error });
       continue;
     }

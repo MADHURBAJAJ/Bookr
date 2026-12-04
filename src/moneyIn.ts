@@ -12,9 +12,10 @@ import { all, newId, now, one, stmt, type DB } from './db';
 import { LEDGER_START, books } from './ledger';
 import { istToMs, shiftWindow } from './time';
 import { oldHeadLedgers } from './bankBook';
+import { RoomMsgError, otaKey, otaPayoutLines, payoutFor } from './roomSales';
 
 type Row = { id: string; account_id: string; posted_at: number; day: string; description: string; amount_paise: number; kind: string; remark: string | null; vpa: string | null };
-export type InSuggest = { state: 'sure' | 'check' | 'ask' | 'transfer'; ledgerId: string | null; why: string; pairRowId?: string | null };
+export type InSuggest = { state: 'sure' | 'check' | 'ask' | 'transfer'; ledgerId: string | null; why: string; pairRowId?: string | null; payoutRef?: string | null };
 export class MoneyInError extends Error {}
 
 const letters = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '');
@@ -87,6 +88,12 @@ export async function moneyIn(db: DB, bid: string) {
       description: `${rs.length} payment${rs.length > 1 ? 's' : ''}, ${hm(rs[0].posted_at)} to ${hm(rs[rs.length - 1].posted_at)}`, key: null,
       s: { state: 'sure', ledgerId: bk.sys.upi_clear, why: 'after midnight, before the 8 am close: the old shift' } });
   }
+  // OTA payouts (4 Dec 2026): the POS sends each with its breakdown per booking; booked from it, Cr the OTA's debtor at gross.
+  const payouts = new Map<string, Awaited<ReturnType<typeof payoutFor>>>();
+  for (const r of rows) if (/make\s*my\s*trip|goibibo|ibibo|clear\s*trip/i.test(r.description) || r.amount_paise >= 100_000) {
+    const p = await payoutFor(db, bid, r);
+    if (p) payouts.set(r.id, p);
+  }
   items.push(...rows.map((r) => {
     const key = partyOf(r);
     const own = ownFrom(r);
@@ -95,8 +102,13 @@ export async function moneyIn(db: DB, bid: string) {
     let s: InSuggest = { state: 'ask', ledgerId: bk.sys.suspense ?? null, why: 'no clue · Suspense for now' };
     if (r.kind === 'card_settlement') s = { state: 'sure', ledgerId: bk.sys.card_clear, why: 'card settlement' };
     else if (/collection settlement/i.test(r.description)) s = { state: 'sure', ledgerId: bk.sys.upi_clear, why: 'UPI QR settlement' };
-    else if (own) s = { state: 'transfer', ledgerId: bk.byAccount.get(own.accountId) ?? null, why: own.pair ? 'own account · both lines booked' : 'own account', pairRowId: own.pair };
+    else if (payouts.get(r.id)) {
+      const p = payouts.get(r.id)!;
+      s = { state: p.utrMatch ? 'sure' : 'check', ledgerId: bk.sys[otaKey(p.ota) ?? 'suspense'] ?? null, payoutRef: p.ref,
+        why: `${p.ota} payout · ${p.bookings} booking${p.bookings === 1 ? '' : 's'} from the POS${p.utrMatch ? '' : ' · same ₹, check the date'}` };
+    } else if (own) s = { state: 'transfer', ledgerId: bk.byAccount.get(own.accountId) ?? null, why: own.pair ? 'own account · both lines booked' : 'own account', pairRowId: own.pair };
     else if (key && rules.has(key)) s = { state: 'sure', ledgerId: rules.get(key)!, why: 'your rule' };
+    else if (otaKey(r.description)) s = { state: 'check', ledgerId: bk.sys[otaKey(r.description)!] ?? null, why: 'OTA payout · none in the POS yet: books net to the debtor' };
     else if (p) {
       const [ledgerId, n] = [...p.entries()].sort((a, b) => b[1] - a[1])[0];
       s = p.size > 1 ? { state: 'ask', ledgerId: null, why: `party booked to ${p.size} ledgers` } : { state: n >= 2 ? 'sure' : 'check', ledgerId, why: `same party ${n}×` };
@@ -110,7 +122,7 @@ export async function moneyIn(db: DB, bid: string) {
 }
 
 /** Books one line of money in: Dr the bank, Cr the ledgers given. A Contra marks the paired line out of the other account too. */
-export async function bookIn(db: DB, bid: string, userId: string, item: { rowIds: string[]; lines: { ledgerId: string; paise: number }[]; remember?: boolean; pairRowId?: string | null }) {
+export async function bookIn(db: DB, bid: string, userId: string, item: { rowIds: string[]; lines: { ledgerId: string; paise: number }[]; remember?: boolean; pairRowId?: string | null; payoutRef?: string | null }) {
   const ids = [...new Set(item.rowIds)];
   if (!ids.length || ids.length > 200) throw new MoneyInError('Choose the bank lines.');
   const rows = await all<Row>(db, `SELECT id, account_id, posted_at, day, description, amount_paise, kind, remark, vpa FROM bank_rows
@@ -121,6 +133,7 @@ export async function bookIn(db: DB, bid: string, userId: string, item: { rowIds
   if (rows.length > 1 && (rows.some((x) => x.kind !== 'upi_in') || new Set(rows.map((x) => x.account_id)).size > 1)) throw new MoneyInError('Book one line at a time.');
   const r = { ...rows[0], amount_paise: rows.reduce((a, x) => a + x.amount_paise, 0) };
   if (await one(db, 'SELECT 1 FROM bank_row_books WHERE bank_row_id IN (SELECT value FROM json_each(?))', JSON.stringify(ids))) throw new MoneyInError('A bank line is already booked.');
+  if (item.payoutRef) return bookPayout(db, bid, userId, r, rows.length, item.payoutRef);
   if (!item.lines.length || item.lines.length > 20 || item.lines.some((l) => !Number.isSafeInteger(l.paise) || l.paise <= 0)) throw new MoneyInError('Each amount is above zero.');
   if (item.lines.reduce((s, l) => s + l.paise, 0) !== r.amount_paise) throw new MoneyInError('The ledgers do not add up to the bank line.');
   const bk = await books(db, bid);
@@ -174,4 +187,27 @@ export async function doneIn(db: DB, bid: string, limit = 500) {
        (SELECT group_concat(g.name, ' + ') FROM voucher_lines l JOIN ledgers g ON g.id = l.ledger_id WHERE l.voucher_id = k.voucher_id AND l.cr_paise > 0) AS ledgers
      FROM bank_row_books k JOIN bank_rows r ON r.id = k.bank_row_id
      WHERE k.business_id = ? AND r.direction = 'CR' AND (r.kind <> 'upi_in' OR r.posted_at < ?) ORDER BY k.done_at DESC, r.posted_at DESC LIMIT ?`, bid, firstShift(), limit);
+}
+
+/** Books an OTA payout from the POS's breakdown: Dr the bank (net), commission, GST on it, TCS, TDS; Cr the OTA's debtor per booking. */
+async function bookPayout(db: DB, bid: string, userId: string, r: Row, count: number, ref: string) {
+  if (count !== 1) throw new MoneyInError('Book one line at a time.');
+  const bk = await books(db, bid);
+  const bank = bk.byAccount.get(r.account_id);
+  if (!bank) throw new MoneyInError('This bank account has no ledger.');
+  let built: Awaited<ReturnType<typeof otaPayoutLines>>;
+  try { built = await otaPayoutLines(db, bid, ref, r.amount_paise, bk); } catch (e) { if (e instanceof RoomMsgError) throw new MoneyInError(e.message); throw e; }
+  const id = newId(), t = now();
+  const batch = [
+    stmt(db, `INSERT INTO vouchers (id, business_id, day, type, ref, narration, source_kind, source_id, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, 'receipt', NULL, ?, 'bank', ?, ?, ?, ?)`, id, bid, r.day, `${built.ota} payout · ${built.n} bookings · ${r.description.slice(0, 80)}`.slice(0, 200), r.id, userId, t, t),
+    stmt(db, 'INSERT INTO voucher_lines (id, voucher_id, business_id, ledger_id, dr_paise, cr_paise) VALUES (?, ?, ?, ?, ?, 0)', newId(), id, bid, bank, r.amount_paise),
+    ...built.lines.map((l) => stmt(db, 'INSERT INTO voucher_lines (id, voucher_id, business_id, ledger_id, dr_paise, cr_paise, party, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      newId(), id, bid, l.ledger, l.dr, l.cr, l.party ?? null, l.note ?? null)),
+    stmt(db, 'INSERT INTO bank_row_books (bank_row_id, business_id, voucher_id, done_by, done_at) VALUES (?, ?, ?, ?, ?)', r.id, bid, id, userId, t),
+    stmt(db, 'UPDATE pos_ota_payouts SET voucher_id = ? WHERE business_id = ? AND ref = ? AND voucher_id IS NULL', id, bid, ref),
+  ];
+  try { await db.batch(batch); }
+  catch (e) { if (String((e as Error)?.message).includes('UNIQUE')) throw new MoneyInError('A bank line is already booked.'); throw e; }
+  return id;
 }

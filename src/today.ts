@@ -2,6 +2,7 @@
  * Today (owner, 4 Dec 2026, mock approved): the oldest day not yet closed in the new books, and what each of its four
  * steps still has. Closed is worked out, not saved: no proof waiting, nothing to book, and the UPI statement reconciled.
  */
+import { roomCounts } from './roomSales';
 import { all, type DB } from './db';
 import { LEDGER_START } from './ledger';
 import { cashToBook } from './cashToBook';
@@ -21,12 +22,14 @@ export async function todayFlow(db: DB, bid: string, nowMs = Date.now()) {
   const cashBy = count(cash.items), outBy = count(out.items), inBy = count(inn.items);
   const box = (v: Awaited<ReturnType<typeof upiView>>) => ({ pos: v.pos.paise, diffs: v.diffs.paise + v.bankOnly.paise, bank: v.bank.paise, bankLines: v.bank.count,
     accounts: v.recv.accounts.map((a) => a.account), qr: v.qr.expected, qrSettled: v.qr.settled, qrOn: v.qr.on[0] ?? null, notYet: v.notInBank.paise - v.qr.expected });
-  const out_: { day: string; proofs: number; cash: number; bankOut: number; moneyIn: number; upi: number; agrees: boolean; reconciled: boolean; closed: boolean; box: ReturnType<typeof box> }[] = [];
+  const out_: { day: string; proofs: number; cash: number; bankOut: number; moneyIn: number; upi: number; agrees: boolean; reconciled: boolean; closed: boolean; box: ReturnType<typeof box>;
+    rooms: Awaited<ReturnType<typeof roomCounts>> }[] = [];
   for (const day of days) {
     const v = await upiView(db, bid, day, nowMs);
     const r = { day, proofs: proofs.get(day) ?? 0, cash: cashBy.get(day) ?? 0, bankOut: outBy.get(day) ?? 0, moneyIn: inBy.get(day) ?? 0, upi: v.toBook, agrees: v.agrees,
-      reconciled: v.reconciled, closed: false, box: box(v) };
-    r.closed = !r.proofs && !r.cash && !r.bankOut && !r.moneyIn && v.reconciled;
+      reconciled: v.reconciled, closed: false, box: box(v), rooms: await roomCounts(db, bid, day) };
+    // Room sales (4 Dec 2026): a day closes only with nothing left to ask on its room invoices and check-outs.
+    r.closed = !r.proofs && !r.cash && !r.bankOut && !r.moneyIn && v.reconciled && !r.rooms.ask;
     out_.push(r);
   }
   // The shift still open: only its UPI so far, for the box on Book bank.

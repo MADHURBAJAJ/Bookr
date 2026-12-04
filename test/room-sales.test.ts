@@ -1,0 +1,159 @@
+// Room sales (4 Dec 2026, mock approved): the POS's room invoices, credit notes, check-outs with no invoice and OTA
+// payouts, booked into the new books. Invented data only.
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { istToMs } from '../src/time';
+import { businessWithAllRoles, Client, resetDb, sql } from './helpers';
+
+vi.setConfig({ testTimeout: 60_000 });
+afterAll(() => sql.end());
+
+let bid: string, key: string, owner: Client, staff: Client, icici: string, msg: string;
+let n = 0;
+const P = () => `/businesses/${bid}/ledger`;
+const pos = (messages: unknown[]) => new Client().call('POST', '/pos/messages', { businessId: bid, messages }, { Authorization: `Bearer ${key}` });
+const send = async (kind: string, body: unknown) => (await pos([{ id: crypto.randomUUID(), kind, body }])).json.results[0];
+const entry = async (sourceId: string) => sql`SELECT lower(g.name) AS name, l.dr_paise AS dr, l.cr_paise AS cr, l.party FROM voucher_lines l JOIN ledgers g ON g.id = l.ledger_id
+  JOIN vouchers v ON v.id = l.voucher_id WHERE v.business_id = ${bid} AND v.source_kind = 'pos_bill' AND v.source_id = ${sourceId} ORDER BY l.dr_paise DESC, l.cr_paise DESC, g.name`;
+const plain = (rows: { name: string; dr: number; cr: number; party?: string | null }[]) => rows.map((r) => [r.name, r.dr, r.cr]);
+
+/** A POS advance Bookr already has (booked Cr Advances from guests). */
+async function advance(rupees: number, day: string) {
+  const pid = 'pay-' + ++n;
+  await sql`INSERT INTO pos_payment_lines (id, business_id, message_id, bill_id, payment_id, kind, mode, amount_paise, payment_total_paise, account_id, paid_at, shift_day)
+    VALUES (${'pl-' + n}, ${bid}, ${msg}, NULL, ${pid}, 'advance', 'upi', ${rupees * 100}, ${rupees * 100}, ${icici}, 1, ${day})`;
+  return pid;
+}
+const invoice = (o: { id: string; no: string; day: string; total: number; lines: unknown[]; room?: string }) => ({
+  v: 2, ref: `inv:${o.id}`, invoiceId: o.id, invoiceNo: o.no, shiftDay: o.day, stayId: 'stay-' + o.id, room: o.room ?? 'VII', guestName: 'Asha Test', checkIn: '2026-12-01',
+  checkOut: o.day, nights: 1, gstRateBp: 500, taxablePaise: Math.round(o.total * 100 / 1.05), cgstPaise: Math.round(o.total * 100 * 0.025 / 1.05),
+  sgstPaise: o.total * 100 - Math.round(o.total * 100 / 1.05) - Math.round(o.total * 100 * 0.025 / 1.05), totalPaise: o.total * 100,
+  lines: [{ name: 'Room VII · 1 night', amountPaise: o.total * 100 }], account: { lines: o.lines, balancePaise: 0 },
+});
+
+beforeEach(async () => {
+  await resetDb();
+  const h = await businessWithAllRoles('Test Hostel');
+  bid = h.bid;
+  ({ owner, entry_staff: staff } = h.clients);
+  icici = crypto.randomUUID();
+  await sql`INSERT INTO accounts (id, business_id, name, kind, opening_balance_paise, opening_date, created_at) VALUES (${icici}, ${bid}, 'Test ICICI Hostel', 'bank', 0, '2026-04-01', 1)`;
+  msg = crypto.randomUUID();
+  await sql`INSERT INTO pos_messages (id, business_id, kind, body, outcome, received_at) VALUES (${msg}, ${bid}, 'bill_settled', '{}', 'stored', 1)`;
+  key = (await owner.post(`/businesses/${bid}/pos/link`)).json.key;
+  await owner.get(`${P()}/ledgers`);
+});
+
+describe('room invoices', () => {
+  it('books the sale and how the room bill was paid; food and desk money only checked; nothing before 1 Dec', async () => {
+    const adv = await advance(1000, '2026-11-30');
+    const body = invoice({ id: 'i1', no: 'CR9-0001', day: '2026-12-02', total: 4000, lines: [
+      { kind: 'rent', amountPaise: 400000, bookingNo: 'B1' },
+      { kind: 'bill', amountPaise: 30000, billId: 'b1', billNo: 'F1' },
+      { kind: 'paid_to_ota', amountPaise: -150000, ota: 'MAKE MY TRIP', bookingNo: 'NH1' },
+      { kind: 'booking_team_before', amountPaise: -50000, bookingNo: 'B1' },
+      { kind: 'advance', amountPaise: -100000, paymentId: adv, receiptNo: 'R1', mode: 'upi' },
+      { kind: 'receipt', amountPaise: -130000, paymentId: 'pay-x', receiptNo: 'R2', mode: 'cash' },
+      { kind: 'receipt', amountPaise: -5000, paymentId: 'pay-c', cancelled: true },
+    ] });
+    expect((await send('room_invoice', body)).result).toBe('stored');
+    expect(plain(await entry('room:i1'))).toEqual([
+      ['room accounts', 400000, 0], ['make my trip', 150000, 0], ['advances from guests', 100000, 0], ['advances from guests', 50000, 0],
+      ['sales: rooms', 0, 380952], ['room accounts', 0, 300000], ['output cgst', 0, 9524], ['output sgst', 0, 9524],
+    ]);
+    // The same message again is a duplicate; a v: 2 resend under a new id replaces the row and the voucher.
+    const r2 = await pos([{ id: crypto.randomUUID(), kind: 'room_invoice', body: { ...body, room: 'VII B' } }]);
+    expect(r2.json.results[0].result).toBe('stored');
+    expect((await sql`SELECT count(*) AS n FROM pos_room_invoices WHERE business_id = ${bid}`)[0].n).toBe(1);
+    expect((await sql`SELECT narration FROM vouchers WHERE business_id = ${bid} AND source_id = 'room:i1'`)[0].narration).toBe('Room VII B · Asha Test');
+    // Before the books start: kept, not booked.
+    await send('room_invoice', invoice({ id: 'i0', no: 'CR9-0000', day: '2026-11-30', total: 1000, lines: [{ kind: 'rent', amountPaise: 100000 }, { kind: 'receipt', amountPaise: -100000 }] }));
+    expect(await entry('room:i0')).toHaveLength(0);
+    // A refused message is kept with why.
+    expect((await send('room_invoice', { invoiceId: 'bad' })).result).toBe('rejected');
+    expect((await sql`SELECT outcome, note FROM pos_room_messages WHERE business_id = ${bid} AND outcome = 'rejected'`)[0].note).toMatch(/missing/);
+
+    expect((await staff.get(`${P()}/rooms/2026-12-02`)).status).toBe(403);
+    const v = (await owner.get(`${P()}/rooms/2026-12-02`)).json;
+    expect(v.figures).toMatchObject({ count: 1, totalPaise: 400000, otaPaise: 150000, advancesPaise: 150000, deskPaise: 130000 });
+    expect(v.invoices[0]).toMatchObject({ invoiceNo: 'CR9-0001', team: true, other: false });
+    expect(v.invoices[0].entry.length).toBe(8);
+    expect(v.asks).toBe(0);
+  });
+
+  it('lists rent changed by hand, a line Bookr does not know, and a moved bill; Seen clears them', async () => {
+    await send('room_invoice', invoice({ id: 'i2', no: 'CR9-0002', day: '2026-12-02', total: 2000, lines: [
+      { kind: 'rent', amountPaise: 300000, bookingNo: 'B2' },
+      { kind: 'rent', amountPaise: -100000, byHand: true, note: 'Mistake by desk', enteredBy: 'Ravi', at: istToMs(2026, 12, 2, 13, 17) },
+      { kind: 'moved', amountPaise: -150000, account: { id: 'ca1', name: 'Sample Travels', kind: 'credit' } },
+      { kind: 'other', posKind: 'mystery', amountPaise: -50000 },
+    ] }));
+    expect(plain(await entry('room:i2'))).toEqual([
+      ['room accounts', 200000, 0], ['guest credit accounts', 150000, 0], ['suspense', 50000, 0],
+      ['room accounts', 0, 200000], ['sales: rooms', 0, 190476], ['output cgst', 0, 4762], ['output sgst', 0, 4762],
+    ]);
+    let v = (await owner.get(`${P()}/rooms/2026-12-02`)).json;
+    expect(v.invoices[0].hand).toEqual([expect.objectContaining({ note: 'Mistake by desk', paise: -100000, by: 'Ravi' })]);
+    expect(v.asks).toBe(1);
+    const t = (await owner.get(`${P()}/today`)).json;
+    expect(t.days.find((d: { day: string }) => d.day === '2026-12-02').rooms).toMatchObject({ count: 1, ask: 1 });
+    expect((await staff.post(`${P()}/rooms/seen`, { kind: 'invoice', id: 'i2' })).status).toBe(403);
+    expect((await owner.post(`${P()}/rooms/seen`, { kind: 'invoice', id: 'i2' })).status).toBe(200);
+    v = (await owner.get(`${P()}/rooms/2026-12-02`)).json;
+    expect(v.asks).toBe(0);
+  });
+
+  it('books credit notes: refunded, moved to a credit account, or left on the room (Ask); lists a check-out with rent and no invoice', async () => {
+    await send('room_invoice', invoice({ id: 'i3', no: 'CR9-0003', day: '2026-12-03', total: 2100, room: 'XI', lines: [{ kind: 'rent', amountPaise: 210000 }, { kind: 'receipt', amountPaise: -210000 }] }));
+    const cn = (id: string, extra: object) => ({ ref: `cn:${id}`, cnId: id, cnNo: `CN-${id}`, invoiceId: 'i3', invoiceNo: 'CR9-0003', stayId: 'stay-i3', shiftDay: '2026-12-03',
+      at: 1, reason: 'Short stay', gstRateBp: 500, taxablePaise: 100000, cgstPaise: 2500, sgstPaise: 2500, totalPaise: 105000, ...extra });
+    await send('room_credit_note', cn('c1', { refundMode: 'cash', creditTo: 'guest_refund' }));
+    await send('room_credit_note', cn('c2', { refundMode: 'none', creditTo: 'nobody', movedTo: [{ id: 'ca1', name: 'Sample Travels', kind: 'credit', amountPaise: 105000 }] }));
+    await send('room_credit_note', cn('c3', { refundMode: 'none', creditTo: 'nobody' }));
+    expect(plain(await entry('roomcn:c1'))).toEqual([['sales: rooms', 100000, 0], ['output cgst', 2500, 0], ['output sgst', 2500, 0], ['cash (counter)', 0, 105000]]);
+    expect(plain(await entry('roomcn:c2'))).toEqual([['sales: rooms', 100000, 0], ['output cgst', 2500, 0], ['output sgst', 2500, 0], ['guest credit accounts', 0, 105000]]);
+    expect((await entry('roomcn:c3')).at(-1)).toMatchObject({ name: 'room accounts', cr: 105000, party: 'XI' });
+    await send('room_no_invoice', { ref: 'ni:s9', stayId: 's9', shiftDay: '2026-12-03', why: 'rent_unknown', room: 'II A', checkIn: '2026-11-29',
+      account: { lines: [{ kind: 'rent', amountPaise: 240000 }, { kind: 'advance', amountPaise: -240000 }] } });
+    await send('room_no_invoice', { ref: 'ni:s8', stayId: 's8', shiftDay: '2026-12-03', why: 'no_rent', room: 'II C', account: { lines: [] } });
+    const v = (await owner.get(`${P()}/rooms/2026-12-03`)).json;
+    expect(v.creditNotes.map((c: { ask: boolean }) => c.ask)).toEqual([false, false, true]);
+    expect(v.noInvoice.map((x: { room: string; ask: boolean }) => [x.room, x.ask])).toEqual([['II A', true], ['II C', false]]);
+    expect(v.asks).toBe(2);
+    expect(v.figures.creditNotesPaise).toBe(315000);
+  });
+});
+
+describe('OTA payouts', () => {
+  it('suggests the payout in Money in and books it from the POS breakdown; undo frees it', async () => {
+    const line = (id: string, gross: number, net: number) => ({ otaBookingId: id, ourBookingNos: [], grossPaise: gross, commissionPaise: Math.round(gross * 0.17),
+      gstOnCommissionPaise: Math.round(gross * 0.17 * 0.18), tcsPaise: Math.round(gross * 0.005), tdsPaise: Math.round(gross * 0.001), netPaise: net });
+    // Each booking's payable is rounded down to the rupee: ₹1.83 in all to Round off.
+    const body = { ref: 'po:1', ota: 'MakeMyTrip', payoutDate: '2026-12-03', utr: 'HDFCH0000123456', amountPaise: 1054800, bankAccount: 'ICICI',
+      lines: [line('NH1', 1000000, 793300), line('NH2', 329700, 261500)] };
+    expect((await send('ota_payout', body)).result).toBe('stored');
+    expect((await send('ota_payout', { ...body, ota: 'Nobody' })).result).toBe('rejected');
+    const rowId = 'br-1';
+    const at = istToMs(2026, 12, 3, 17, 30);
+    await sql`INSERT INTO bank_rows (id, business_id, account_id, tran_id, value_date, posted_at, day, description, direction, amount_paise, kind, status, created_at)
+      VALUES (${rowId}, ${bid}, ${icici}, 't1', '2026-12-03', ${at}, '2026-12-03', 'NEFT-HDFCH0000123456-MAKEMYTRIP INDIA LIMITED', 'CR', 1054800, 'other', 'unmatched', 1)`;
+    const it0 = (await owner.get(`${P()}/bank-in`)).json.items.find((x: { rowIds: string[] }) => x.rowIds[0] === rowId);
+    expect(it0.s).toMatchObject({ state: 'sure', payoutRef: 'po:1' });
+    expect(it0.s.why).toMatch(/MakeMyTrip payout · 2 bookings/);
+    const res = (await owner.post(`${P()}/bank-in/book`, { items: [{ rowIds: [rowId], lines: [{ ledgerId: it0.s.ledgerId, paise: 1054800 }], payoutRef: 'po:1' }] })).json.results[0];
+    expect(res.error).toBeUndefined();
+    const ls = await sql`SELECT lower(g.name) AS name, l.dr_paise AS dr, l.cr_paise AS cr, l.party FROM voucher_lines l JOIN ledgers g ON g.id = l.ledger_id
+      WHERE l.voucher_id = ${res.voucherId} ORDER BY l.dr_paise DESC, l.cr_paise DESC`;
+    const sum = (f: (r: { dr: number; cr: number }) => number) => ls.reduce((a, r) => a + f(r as unknown as { dr: number; cr: number }), 0);
+    expect(sum((r) => r.dr)).toBe(sum((r) => r.cr));
+    expect(ls.filter((r) => r.name === 'make my trip').map((r) => [r.party, r.cr])).toEqual([['NH1', 1000000], ['NH2', 329700]]);
+    expect(ls.find((r) => r.name === 'test icici hostel')?.dr).toBe(1054800);
+    expect(ls.find((r) => r.name === 'round off')?.dr).toBe(183);
+    expect(ls.map((r) => r.name)).toEqual(expect.arrayContaining(['ota commission', 'gst on ota commission', 'tcs receivable', 'tds receivable']));
+    expect(ls.some((r) => r.name === 'suspense')).toBe(false);
+    expect((await sql`SELECT voucher_id FROM pos_ota_payouts WHERE business_id = ${bid}`)[0].voucher_id).toBe(res.voucherId);
+    // Booked: the POS cannot replace it; undo in Bookr frees it.
+    expect((await send('ota_payout', body)).result).toBe('rejected');
+    expect((await owner.post(`${P()}/bank/undo`, { rowId })).status).toBe(200);
+    expect((await sql`SELECT voucher_id FROM pos_ota_payouts WHERE business_id = ${bid}`)[0].voucher_id).toBeNull();
+  });
+});

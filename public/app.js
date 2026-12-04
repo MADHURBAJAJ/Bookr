@@ -298,6 +298,7 @@ const NEW_NAV = [
   { key: 'banktobook', label: 'Book bank', n: 3, needs: 'ledger.view', group: DAY_GROUP, badge: 'n3' },
   { key: 'closeday', label: 'Close day', n: 4, needs: 'ledger.view', group: DAY_GROUP, badge: 'n4' },
   { key: 'daybook', label: 'Day book', needs: 'ledger.view', group: 'Books' },
+  { key: 'rooms', label: 'Room sales', needs: 'ledger.view', group: 'Books' },
   { key: 'ledgers', label: 'Ledgers', needs: 'ledger.view', group: 'Books' },
   { key: 'reports', label: 'Reports', needs: 'reports.view', group: 'Books', screens: ['reports', 'funds', 'pending', 'statement', 'bills'] },
   { key: 'directors', label: 'Directors · Loans', needs: 'reports.view', group: 'Books', screens: ['directors', 'loans'] },
@@ -13739,6 +13740,7 @@ async function routeInner() {
       if (screen === 'parties') return partiesView(biz, query);
       if (screen === 'directors') return biz.actions.includes('reports.view') ? directorsView(biz) : go(home(biz));
       if (screen === 'loans') return biz.actions.includes('reports.view') ? loansView(biz) : go(home(biz));
+      if (screen === 'rooms') return biz.actions.includes('ledger.view') && !biz.cashBooks ? roomsView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'daybook') return biz.actions.includes('ledger.view') ? dayBookView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'ledgers') return biz.actions.includes('ledger.view') ? ledgersView(biz, parts[3], query) : go(home(biz));
       if (screen === 'opening') return biz.actions.includes('ledger.view') ? openingView(biz) : go(home(biz));
@@ -13771,6 +13773,64 @@ const drcr = (p) => html`<td class="r">${p > 0 ? money(p) : ''}</td><td class="r
 const balWord = (p) => (p ? `${money(Math.abs(p))} ${p > 0 ? 'Dr' : 'Cr'}` : '0.00');
 
 /** Day book: the day's vouchers, first as one line per ledger for each type, then each voucher. */
+/**
+ * Room sales (4 Dec 2026, mock approved): the POS's room invoices of a day, booked by themselves when they come; how each
+ * room bill was paid, its entry, and what is left to look at (rent with no invoice, rent changed by hand, a credit note
+ * on no account, a line Bookr does not know).
+ */
+async function roomsView(biz, day) {
+  const d0 = day ?? (await todayFigures(biz, true).catch(() => null))?.open?.day ?? addDaysIso(todayIst(), -1);
+  const r = await api('GET', `/businesses/${biz.id}/ledger/rooms/${d0}`);
+  const b = `#/b/${biz.id}`;
+  const nav = html`<div style="display:flex;gap:6px;align-items:center">
+    <a class="btn plain" href="${b}/rooms/${addDaysIso(d0, -1)}">‹</a><input type="date" id="rmday" value="${d0}" min="${r.start}" style="width:auto">
+    <a class="btn plain" href="${b}/rooms/${addDaysIso(d0, 1)}">›</a></div>`;
+  const f = r.figures;
+  const fig = (k, v, s) => html`<div class="rm-fig"><div class="s">${k}</div><b>${v}</b><div class="s">${s}</div></div>`;
+  const strip = html`<div class="rm-strip">${fig('Invoices', `${f.count} · ₹ ${money(f.totalPaise)}`, 'GST included')}${fig('Room sales', `₹ ${money(f.taxablePaise)}`, 'taxable')}
+    ${fig('CGST + SGST', `₹ ${money(f.gstPaise)}`, '')}${fig('Paid to OTA', `₹ ${money(f.otaPaise)}`, 'to the OTA debtor')}
+    ${fig('Advances used', `₹ ${money(f.advancesPaise)}`, 'out of Advances from guests')}${fig('Paid at the desk', `₹ ${money(f.deskPaise)}`, 'booked from the POS already')}</div>`;
+  const seenBtn = (kind, id) => html`<button type="button" class="btn plain sm" data-seen="${kind}" data-id="${id}">Seen</button>`;
+  const asks = [
+    ...r.noInvoice.filter((x) => x.ask && !x.seen).map((x) => html`<div class="rm-ask ask"><span class="btb-chip c-ask">Ask</span> <b>${x.room ?? 'A room'}${x.checkIn ? ` · in ${dayLabel(x.checkIn)}` : ''} · checked out with no invoice</b>
+      <div class="s">Rent ₹ ${money(x.rentPaise)} on its room bill, but no invoice. Bookr keeps what was paid where it was booked until an invoice comes.</div>${seenBtn('noinv', x.stayId)}</div>`),
+    ...r.invoices.filter((i) => i.hand.length && !i.seen).map((i) => html`<div class="rm-ask chk"><span class="btb-chip c-check">Check</span> <b>Rent changed by hand · ${i.invoiceNo} · ${i.room}</b>
+      ${i.hand.map((x) => html`<div class="s">“${x.note}” ₹ ${money(x.paise)} · entered by ${x.by}${x.at ? ` · ${new Date(x.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}</div>`)}
+      <div class="s">The invoice is booked as made; this shows who changed the rent.</div>${seenBtn('invoice', i.invoiceId)}</div>`),
+    ...r.invoices.filter((i) => i.other && !i.seen && !i.hand.length).map((i) => html`<div class="rm-ask ask"><span class="btb-chip c-ask">Ask</span> <b>${i.invoiceNo} · ${i.room}: a room bill line Bookr does not know</b>
+      <div class="s">Booked to Suspense. Move it from the Suspense ledger to the right one.</div>${seenBtn('invoice', i.invoiceId)}</div>`),
+    ...r.creditNotes.filter((c) => c.ask && !c.seen).map((c) => html`<div class="rm-ask ask"><span class="btb-chip c-ask">Ask</span> <b>Credit note ${c.cnNo} on ${c.invoiceNo ?? '?'}: ₹ ${money(c.leftPaise)} on no account</b>
+      <div class="s">The POS only reduced the invoice. The room is left in credit: refund owed, or moved?</div>${seenBtn('cn', c.cnId)}</div>`),
+  ];
+  const entry = (e) => html`<table class="dcl" style="margin:6px 0 8px"><tbody>${e.map((l) => html`<tr><td>${l.drPaise ? '' : html`<span style="padding-left:18px"></span>`}${l.ledger}
+    ${l.party ? html`<span class="s"> · ${l.party}</span>` : ''}${l.note ? html`<span class="s w"> · ${l.note}</span>` : ''}</td>
+    <td class="r">${l.drPaise ? money(l.drPaise) : ''}</td><td class="r">${l.crPaise ? money(l.crPaise) : ''}</td></tr>`)}</tbody></table>`;
+  const PCLS = { ota: 'c-wait', team: 'c-check', adv: 'c-sure', desk: '', food: '', moved: 'c-check', other: 'c-ask' };
+  const inv = r.invoices.map((i) => html`<details class="vch rm-inv"><summary><strong class="mono">${i.invoiceNo.slice(-4)}</strong>
+      <span>${i.room}${i.nights ? ` · ${i.nights}n` : ''}</span><span class="r">₹ ${money(i.totalPaise)}</span>
+      <span class="rm-parts">${i.parts.map((p) => html`<span class="btb-chip ${PCLS[p.role] ?? ''}">${p.label} ${money(p.paise)}</span>`)}</span>
+      ${i.other ? html`<span class="btb-chip c-ask">Ask</span>` : i.team ? html`<span class="btb-chip c-wait">opening line</span>` : html`<span class="btb-chip c-sure">nil ✓</span>`}</summary>
+      <div class="s">Room sales ₹ ${money(i.taxablePaise)} · GST ₹ ${money(i.gstPaise)}${i.guest ? ` · ${i.guest}` : ''}</div>
+      ${i.entry.length ? entry(i.entry) : html`<div class="s">Not booked yet.</div>`}</details>`);
+  const folded = r.noInvoice.filter((x) => !x.ask).length;
+  const cns = r.creditNotes.map((c) => html`<details class="vch"><summary><strong class="mono">${c.cnNo}</strong><span>on ${c.invoiceNo ?? '?'}</span><span class="r">₹ ${money(c.totalPaise)}</span>
+      <span class="s">${c.reason ?? ''}</span></summary>${c.entry.length ? entry(c.entry) : html`<div class="s">Not booked yet.</div>`}</details>`);
+  render(shell(biz, 'rooms', 'Room sales', `${dayLabel(d0)} · the POS's room invoices, booked as they come`, html`
+    ${nav}${d0 < r.start ? html`<section class="card"><div class="note">The new books start on ${dayLabel(r.start)}.</div></section>` : html`
+    ${strip}${asks.length ? html`<div class="rm-asks">${asks}</div>` : ''}
+    <section class="card"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><div style="font-weight:600">Invoices · ${weekDayLabel(d0)}</div>
+      ${folded ? html`<span class="s">+ ${folded} check-out${folded === 1 ? '' : 's'} with no rent of their own (on a group invoice, or room changed) ✓</span>` : ''}</div>
+      ${r.invoices.length ? inv : html`<div class="note">No room invoices on this day.</div>`}</section>
+    ${cns.length ? html`<section class="card"><div style="font-weight:600">Room credit notes</div>${cns}</section>` : ''}`}`));
+  wireShell();
+  document.getElementById('rmday')?.addEventListener('change', (e) => { if (isDay(e.target.value)) go(`${b}/rooms/${e.target.value}`); });
+  document.querySelectorAll('[data-seen]').forEach((x) => x.addEventListener('click', async () => {
+    x.disabled = true;
+    try { await api('POST', `/businesses/${biz.id}/ledger/rooms/seen`, { kind: x.dataset.seen, id: x.dataset.id }); newCounts.at = 0; route(); }
+    catch (e) { x.disabled = false; x.after(Object.assign(document.createElement('span'), { className: 's bad', textContent: ` ${e.message}` })); }
+  }));
+}
+
 async function dayBookView(biz, day) {
   const d0 = day ?? lastDay(biz.id) ?? addDaysIso(todayIst(), -1);
   const b = await api('GET', `/businesses/${biz.id}/ledger/day/${d0}`);
@@ -14491,7 +14551,8 @@ async function toBookView(biz, kind, query) {
     }
     const ledgerId = ledOf(it);
     if (!ledgerId) return 'Choose a ledger first.';
-    return { rowIds: it.rowIds, lines: [{ ledgerId, paise: it.paise }], remember: canRemember(it) && remOf(it), ...(inn && it.s.pairRowId && ledgerId === it.s.ledgerId ? { pairRowId: it.s.pairRowId } : {}) };
+    return { rowIds: it.rowIds, lines: [{ ledgerId, paise: it.paise }], remember: canRemember(it) && remOf(it), ...(inn && it.s.pairRowId && ledgerId === it.s.ledgerId ? { pairRowId: it.s.pairRowId } : {}),
+      ...(inn && it.s.payoutRef && ledgerId === it.s.ledgerId ? { payoutRef: it.s.payoutRef } : {}) };
   };
   const book = async (its) => {
     const ok = [];
@@ -14693,8 +14754,9 @@ async function todayView(biz, screen, query) {
       sub: d.cash ? `${d.cash} cash line${d.cash > 1 ? 's' : ''} paid out of the drawer, not booked yet` : `No cash paid out left to book on ${shortDayLabel(d.day)}` },
     { n: 3, t: 'Book bank', st: bankBits(d) ? 'todo' : 'done', s: bankBits(d) || 'all booked', href: `${b}/banktobook?day=${d.day}${d.bankOut ? '' : '&tab=in'}`,
       sub: `${d.bankOut} money out · ${d.moneyIn} money in · ${shortDayLabel(d.day)} shift UPI: ${d.upi ? `${d.upi} line${d.upi > 1 ? 's' : ''} to book` : 'reconciled'}, ${d.agrees ? 'agrees ✓' : 'does not agree yet'}` },
-    { n: 4, t: 'Close day', st: d.closed ? 'done' : 'todo', s: d.closed ? 'closed' : 'after 3', href: `${b}/closeday?day=${d.day}`,
-      sub: d.closed ? 'Closed: nothing left to book and the UPI reconciled.' : 'Closes by itself when steps 1 to 3 are done and the UPI is reconciled.' },
+    { n: 4, t: 'Close day', st: d.closed ? 'done' : 'todo', s: d.closed ? 'closed' : d.rooms?.ask ? `${d.rooms.ask} room to ask` : 'after 3', href: `${b}/closeday?day=${d.day}`,
+      sub: html`${d.closed ? 'Closed: nothing left to book and the UPI reconciled.' : 'Closes by itself when steps 1 to 3 are done, the UPI is reconciled and no room invoice is left to ask.'}
+        ${d.rooms ? html`<br><a href="${b}/rooms/${d.day}">Room invoices ${d.rooms.count} · ₹${rs(d.rooms.totalPaise)}${d.rooms.ask ? ` · ${d.rooms.ask} to ask` : ' ✓'}</a>` : ''}` },
   ] : [];
   for (const x of steps) if (nx && x.n === nx.n && x.st !== 'done') x.st = 'here';
   const tile = (x) => html`<div class="tf-tile ${x.st}"><span class="tf-dot">${x.st === 'done' ? '✓' : x.n}</span>

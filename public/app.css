@@ -1285,3 +1285,14 @@ details.inst-slim[open] { display: grid; gap: 8px; }
   .btn.tf-next { width: 100%; text-align: center; }
 }
 .tf-tile > .btn { align-self: center; display: inline-flex; align-items: center; }
+
+/* Room sales (4 Dec 2026) */
+.rm-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.rm-fig{background:var(--card,#fff);border:1px solid var(--line,#dde3e9);border-radius:10px;padding:8px 12px}
+.rm-fig b{font-size:16px;font-variant-numeric:tabular-nums}
+.rm-asks{display:grid;gap:8px}
+.rm-ask{border:1px solid var(--line,#dde3e9);border-radius:10px;padding:10px 12px;display:grid;gap:4px;justify-items:start}
+.rm-ask.ask{border-color:#e0b4ae;background:#fbefed}
+.rm-ask.chk{border-color:#e6cfa3;background:#fcf5e7}
+.rm-inv summary{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.rm-parts{display:flex;flex-wrap:wrap;gap:4px}
