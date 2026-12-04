@@ -4967,6 +4967,15 @@ actions.cbDepUsed = async (d) => {
   flash = { kind: 'ok', text: 'Marked used.' }; route();
 };
 actions.cbPrint = () => window.print();
+// Stock on hand for Excel (4 Dec 2026): every active item, each store, the reorder level and the value.
+actions.ohCsv = () => {
+  const st = ui.st; if (!st) return;
+  const items = st.items.filter((i) => i.active);
+  downloadCsv(`stock-on-hand-${me.business.shiftDay}.csv`, [['Item', 'Unit', ...st.stores.map((x) => x.name), 'Total', 'Reorder level', 'State', 'Value (Rs)'],
+    ...items.map((i) => [i.name, i.unit, ...st.stores.map((x) => String(i.byStore[x.id] ?? 0)), String(i.total), i.reorderLevel == null ? '' : String(i.reorderLevel),
+      i.low ? 'Buy now' : i.reorderLevel > 0 && i.total < i.reorderLevel * 1.5 ? 'Low' : '', rupees(i.valuePaise)]),
+    ['Total value', '', ...st.stores.map(() => ''), '', '', '', rupees(items.reduce((t, i) => t + i.valuePaise, 0))]]);
+};
 actions.cbCsv = () => downloadCsv(`cash-book-${ui.cbDay}.csv`, [['Time', 'What', 'Bill or receipt', 'From / note', 'In (Rs)', 'Out (Rs)', 'Balance (Rs)'],
   ['', 'Opening', '', '', '', '', rupees(ui.cb.opening)],
   ...ui.cb.list.map((r) => [time(r.at), r.what, r.ref ?? '', r.who ?? '', r.inPaise ? rupees(r.inPaise) : '', r.outPaise ? rupees(r.outPaise) : '', rupees(r.balancePaise)])]);
@@ -5814,7 +5823,7 @@ async function stockScreen(tab = 'hand') {
   const SGROUPS = [['Every day', ['hand', 'buy', 'count', 'handover']], ['Buying', ['receive', 'purchases', 'transfer', 'waste']], ['Reports', ['use', 'report']], ['Set up', ['items', 'recipes']]];
   const sGroup = SGROUPS.find(([, k]) => k.includes(tab))?.[0];
   const sSub = { hand: 'What each store holds now, in packs and loose', buy: 'Items at or below their reorder level, and what to order', count: 'Count a store and see what is short', purchases: "Supplier bills, who approved them, and Bookr's answer" }[tab] ?? 'Bar and kitchen stores';
-  const head = html`${full ? crumbHead(html`Stock › <b>${sGroup}</b>`, tabs.find((x) => x[0] === tab)?.[1] ?? 'Stock', sSub) : pageHead('Stock', 'Bar count')}${railNav('Stock', SGROUPS
+  const head = html`${full ? crumbHead(html`Stock › <b>${sGroup}</b>`, tabs.find((x) => x[0] === tab)?.[1] ?? 'Stock', sSub, tab === 'hand' ? html`<div class="acts"><button class="btn" type="button" data-act="ohCsv">Download</button></div>` : '') : pageHead('Stock', 'Bar count')}${railNav('Stock', SGROUPS
     .map(([g, keys]) => [g, keys.map((k) => tabs.find((x) => x[0] === k)).filter(Boolean).map(([k, t]) => [`#/stock/${k}`, t, k])]), tab)}`;
   const items = st.items.filter((i) => i.active);
   const nearLow = (i) => !i.low && i.reorderLevel > 0 && i.total < i.reorderLevel * 1.5;
@@ -7028,6 +7037,11 @@ async function exceptionsScreen(day = me.business.shiftDay) {
   }
   exGroups.sort((a, b) => b.paise - a.paise || b.list.length - a.list.length);
   const hrs = (h) => (h >= 24 ? `${Math.floor(h / 24)} d ${h % 24} h` : `${h} h`);
+  // Rooms full that night: rooms and dorm beds, as on the Rooms report.
+  const occ = d.occupancy;
+  const occText = occ?.days ? (() => { const r = occ.rooms, bd = occ.beds;
+    const pct = r.available + bd.available ? Math.round(((r.sold + bd.sold) * 100) / (r.available + bd.available)) : 0;
+    return [r.available ? `${r.sold} of ${r.available}` : `${bd.sold} of ${bd.available} beds`, `${pct}% full${r.available && bd.available ? ` · beds ${bd.sold} of ${bd.available}` : ''}`]; })() : null;
   const roomN = (d.lateCheckIns ?? []).length + (d.noInvoice ?? []).length + (d.dupes?.twice ?? []).length + (d.teamNotReceived ?? []).length;
   rerender = () => paint(shell('#/exceptions', html`
     ${pageHead('Daily check', `Shift of ${dayName(day)} · ${me.business.shift_start_hour ?? 8} am to ${me.business.shift_start_hour ?? 8} am · the owner's morning page`, html`<div class="acts">
@@ -7063,6 +7077,7 @@ async function exceptionsScreen(day = me.business.shiftDay) {
     <div class="kpis">${kpi(`Net sales · ${plural(d.sales.bills, 'bill')}`, rs(d.sales.netPaise), change === null ? `${rs(d.sales.totalPaise)} with GST` : `${change >= 0 ? '▲' : '▼'} ${Math.abs(change)}% on last ${new Date(day + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long' })}`)}
       ${kpi('Money in', rs(modes.reduce((t, m) => t + m.paise, 0)), modes.map((m) => `${modeName[m.mode] ?? m.mode} ${rs(m.paise)}`).join(' · ') || 'No payments')}
       ${kpi('Exceptions', String(events.length), events.length ? rs(events.reduce((t, e) => t + (e.amountPaise ?? 0), 0)) : 'none', events.length ? 'warn' : '')}
+      ${occText ? kpi('Rooms', occText[0], occText[1]) : ''}
       ${kpi('Rooms to check', String(roomN), roomN ? 'see Rooms' : 'nothing', roomN ? 'warn' : '')}</div>
     <div class="dcmain">
     <section class="panel" style="padding:0;min-width:0" id="exlist"><div class="line" style="flex-wrap:wrap;gap:10px;padding:14px 16px 0"><h2 class="grow" style="margin:0">Exceptions</h2>
