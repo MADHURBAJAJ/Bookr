@@ -1749,3 +1749,47 @@ body.desk .roomtabs .moredd > summary { min-height: 36px; font-size: 14px; }
 /* The same header height on every page, touch screens included (4 Dec 2026). */
 .top-in, body.desk .top-in { min-height: 56px; padding-top: 4px; padding-bottom: 4px; }
 @media (max-width: 760px) { .today4 { grid-template-columns: minmax(0, 1fr); } }
+
+/* A list with a panel on the right (4 Dec 2026, from the Money and Back office mocks): Payments, Credit, Purchases. */
+.withpanel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.withpanel.open { grid-template-columns: minmax(0, 1fr) 360px; }
+.wp-main { min-width: 0; }
+.spanel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); position: sticky; top: 72px; max-height: calc(100vh - 90px); overflow: auto; }
+.spanel header { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.spanel header small { display: block; color: var(--quiet); font-size: 13px; }
+.sp-body { padding: 14px; display: grid; gap: 10px; }
+.sp-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.sp-row > span:first-child { color: var(--quiet); }
+.sp-proof { border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: var(--soft); font-size: 14px; }
+.sp-proof.empty { border-style: dashed; background: none; color: var(--quiet); }
+.sp-big { display: flex; justify-content: space-between; align-items: baseline; } .sp-big b { font-size: 24px; }
+.sp-ledger { border: 1px solid var(--line); border-radius: 10px; }
+.sp-ledger > div { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.sp-ledger > div:last-child { border-bottom: 0; }
+tr.rowsel { cursor: pointer; }
+tr.rowsel.on td { background: var(--pri-tint); }
+@media (max-width: 1100px) {
+  .withpanel.open { grid-template-columns: minmax(0, 1fr); }
+  .withpanel.open .spanel { position: fixed; left: 12px; right: 12px; bottom: 12px; top: auto; max-height: 70vh; z-index: 35; box-shadow: 0 12px 40px var(--shadow); }
+}
+@media (max-width: 760px) { .withpanel.open .spanel { bottom: 72px; } }
+/* Purchases tabs and Daily check groups (4 Dec 2026) */
+.putabs{margin:6px 0 10px}
+.exgs{border-top:1px solid var(--line)}
+.exg summary{display:grid;grid-template-columns:minmax(0,1fr) auto auto 18px;gap:12px;align-items:center;padding:11px 16px;border-bottom:1px solid var(--line);cursor:pointer;list-style:none}
+.exg summary::-webkit-details-marker{display:none}.exg summary:hover{background:var(--hover)}
+.exg summary svg{color:var(--faint);width:16px;height:16px;transition:transform .15s}.exg[open] summary svg{transform:rotate(180deg)}
+.exg .exr{display:grid;grid-template-columns:64px 120px minmax(0,1fr) auto;gap:12px;padding:8px 16px 8px 28px;border-bottom:1px solid var(--line);font-size:13px;background:var(--soft)}
+.exg:last-child summary,.exg:last-child .exr:last-child{border-bottom:0}
+@media (max-width:760px){.exg .exr{grid-template-columns:52px minmax(0,1fr) auto;padding-left:16px}.exg .exr>span:nth-child(2){display:none}.exg summary{grid-template-columns:minmax(0,1fr) auto 16px}.exg summary>.quiet{display:none}}
+/* Phone Today (4 Dec 2026) */
+.ptoday{padding-bottom:84px}
+.ptoday .kpis{--n:2}
+.prow{display:flex;gap:10px;align-items:center;justify-content:space-between;width:100%;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px;color:inherit;text-decoration:none;font:inherit}
+.prow strong{display:block}.prow small{color:var(--faint)}.prow .grow{min-width:0}
+.fabdd{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(76px + env(safe-area-inset-bottom,0px));z-index:30}
+.fabdd>summary{list-style:none}.fabdd>summary::-webkit-details-marker{display:none}
+.fab{background:var(--pri);color:var(--on-ink);border-radius:16px;height:52px;padding:0 20px;font-weight:700;display:flex;align-items:center;cursor:pointer;box-shadow:0 6px 18px var(--shadow)}
+.fabdd .tmenu{position:absolute;right:0;bottom:60px;display:grid;min-width:190px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 6px 18px var(--shadow)}
+.fabdd .tmenu button{border:0;background:none;text-align:left;padding:11px 12px;border-radius:8px;font:inherit;font-weight:600;color:inherit}
+.fabdd .tmenu button:hover{background:var(--hover)}

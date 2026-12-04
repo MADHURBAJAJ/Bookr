@@ -380,6 +380,8 @@ actions.theme = () => {
 root.addEventListener('click', async (ev) => {
   const el = ev.target.closest('[data-act]');
   if (!el || el.disabled) return;
+  // A row that opens a side panel (4 Dec 2026): a link or button inside the row does its own job.
+  if (el.tagName === 'TR' && ev.target.closest('a, button, input, label, select')) return;
   ev.preventDefault();
   const fn = actions[el.dataset.act];
   if (!fn || el.classList.contains('busy')) return;
@@ -756,6 +758,7 @@ async function counterScreen() {
       ...(f?.alerts.formC ?? []).map((x) => ({ tone: x.level === 'red' ? 'bad' : 'info', text: `Form C due: ${x.room} · ${x.guestName}`, href: '#/rooms' })),
       ...(f?.nightsNotCharged ?? []).map((x) => ({ tone: 'bad', text: `Nights not charged: ${x.room} · ${x.guestName} (rent till ${dayName(x.coveredTo)})`, href: '#/rooms' })),
     ];
+    if (PHONE.matches) { paint(shell('#/counter', phoneToday(alerts, toPay, rest))); return; }
     paint(shell('#/counter', html`
       <div class="ctrtop">
         ${can('bills.print') ? html`<form class="findbill ctrfind" role="search"><label class="vh" for="findNo">Search</label>
@@ -790,6 +793,39 @@ async function counterScreen() {
       <p class="small quiet ctrkeys"><kbd>/</kbd> search · <kbd>T</kbd> new table · <kbd>R</kbd> room service · <kbd>K</kbd> takeaway · <kbd>C</kbd> check in · <kbd>N</kbd> new reservation · <kbd>Esc</kbd> close · the keys work on Tables and Rooms too</p>`));
   };
   rerender();
+}
+// The phone's Today (front mock, 4 Dec 2026): only what needs someone now, then takeaway and tabs, and one big
+// + New order button. The PC keeps the two-column Counter.
+const PHONE = matchMedia('(max-width: 760px)');
+PHONE.addEventListener?.('change', () => { if (location.hash.startsWith('#/counter')) rerender(); });
+function phoneToday(alerts, toPay, rest) {
+  const f = ui.fd;
+  const st = (o) => orderState(o);
+  const notSent = ui.orders.filter((o) => o.kind === 'table' && st(o) === 'new');
+  const late = lateKots();
+  const prowIn = (title, sub, tone, tag) => html`<span class="grow"><strong>${title}</strong>${sub ? html`<small>${sub}</small>` : ''}</span><span class="status ${tone}">${tag}</span>`;
+  const prow = (href, title, sub, tone, tag, act) => (act ? html`<button type="button" class="prow" data-act="${act.a}" data-kind="${act.kind ?? ''}" data-id="${act.id}">${prowIn(title, sub, tone, tag)}</button>`
+    : html`<a class="prow" href="${href}">${prowIn(title, sub, tone, tag)}</a>`);
+  const needs = [
+    ...late.map((k) => prow('#/', `${k.place} waiting ${Math.floor((Date.now() - k.sentAt) / 60000)} min`, `KOT ${k.kotNo}`, 'bad', 'Slow')),
+    ...notSent.map((o) => prow(orderHref(o), `${o.place} · not sent`, `${rs(o.itemsPaise)} · ${since(o.openedAt)}`, 'warn', 'Not sent')),
+    ...(f?.arrivals ?? []).slice(0, 6).map((x) => prow('', x.guestName ?? 'No name', `Arriving today${x.duePaise ? ` · collect ${rs(x.duePaise)}` : ''}`, 'warn', 'Check in', { a: 'goCheckin', kind: x.kind, id: x.id })),
+    ...(f?.leaving ?? []).filter((x) => x.balancePaise > 0).map((x) => prow('', `${x.room} · ${x.guestName}`, `Leaving today · owes ${rs(x.balancePaise)}`, 'warn', 'Room bill', { a: 'counterBill', id: x.id })),
+    ...alerts.map((a) => prow(a.href, a.text, '', a.tone, 'Open')),
+  ];
+  return html`<div class="ptoday">
+    <p class="quiet" style="margin:0 0 10px">${dayName(me.business.shiftDay)}</p>
+    ${errorBox()}
+    ${ui.picking ? newOrderForm() : ''}${ui.advForm ? advanceTakeForm() : ''}
+    <div class="kpis">${kpi('Running', String(ui.orders.length))}${kpi('To pay', rs(toPay))}${kpi('In house', String(f?.stats.inHouse ?? '—'))}${kpi('Arriving', String(f?.stats.arriving ?? '—'))}</div>
+    <div class="sect"><h3 style="margin:0">Needs you</h3><span class="small quiet">${needs.length}</span></div>
+    ${needs.length ? needs : html`<p class="empty">Nothing needs you now.</p>`}
+    <div class="sect"><h3 style="margin:0">Takeaway and tabs</h3><span class="small quiet">${rest.length}</span></div>
+    ${rest.length ? rest.map((o) => { const s2 = st(o); return prow(orderHref(o), o.place, `${KIND_TEXT[o.kind] ?? o.kind}${o.guestName ? ` · ${o.guestName}` : ''} · ${rs(s2 === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}`, s2 === 'billed' ? 'ok' : s2 === 'new' ? 'warn' : 'info', s2 === 'billed' ? 'To pay' : s2 === 'tab' ? 'Tab' : STATE_TEXT[s2]); }) : html`<p class="empty">None open.</p>`}
+    ${can('orders.edit') && !ui.picking ? html`<details class="fabdd"><summary class="fab">+ New order</summary><div class="tmenu">
+      <button type="button" data-act="newOrder" data-kind="table">Table</button><button type="button" data-act="newOrder" data-kind="room">Room service</button>
+      <button type="button" data-act="newOrder" data-kind="takeaway">Takeaway</button>${can('debtors.receive') ? html`<button type="button" data-act="partyAdv">Party advance</button>` : ''}</div></details>` : ''}
+  </div>`;
 }
 /** The front desk half of Counter: today's numbers, every room and bed tonight, then arriving, leaving and money owed. */
 function counterDesk(f) {
@@ -4119,6 +4155,7 @@ let proofTimer = null;
 // The Staff app photo from the PC (1 Dec 2026), opened over the screen like on the phone.
 actions.payShot = (d) => pfView(`/api${B()}/proof/uploads/${encodeURIComponent(d.id)}/file`, 'Payment proof');
 function stopProof() { if (proofTimer) { clearInterval(proofTimer); proofTimer = null; } }
+actions.paySel = (d) => { ui.paySel = d.id && ui.paySel !== d.id ? d.id : null; rerender(); };
 const PROOF_TABS = [['', 'All'], ['diff', 'To check'], ['missing', 'No proof'], ['bills', 'Bills']];
 const PROOF_STATUS = {
   matched: ['ok', '✓ Matched'], waiting: ['warn', 'Printed, no proof yet'], missing: ['bad', 'Settled, no proof'],
@@ -4182,7 +4219,7 @@ async function paymentsScreen(tab = '') {
       : html`${{ upi: 'UPI', card: 'Card slip', bill: 'Bill photo' }[e.kind]}${e.amountPaise ? ` ${rs(e.amountPaise)}` : ''} · ${payWhen(e.sentAt)}${e.caption ? ` · “${e.caption}”` : ''}`);
     const row = (r) => {
       const [tone, label] = PROOF_STATUS[r.status] ?? PROOF_STATUS.unknown;
-      return html`<tr><td>${payWhen(r.at)}</td><td class="mono">${r.billNo && r.kind !== 'receipt' ? html`<a href="#/done/${r.key}">${r.billNo}</a>`
+      return html`<tr class="rowsel ${ui.paySel === r.key ? 'on' : ''}" data-act="paySel" data-id="${r.key}"><td>${payWhen(r.at)}</td><td class="mono">${r.billNo && r.kind !== 'receipt' ? html`<a href="#/done/${r.key}">${r.billNo}</a>`
         : r.kind === 'receipt' ? html`<a href="#/history/receipt/${r.key}" title="What this receipt was for, who took it, its print">${r.receiptNo ?? 'Receipt'}</a>`
         : r.billNo ?? 'Receipt'}</td><td>${r.label ?? ''}</td><td class="num">${rs(r.totalPaise)}</td>
         <td>${r.modes.length ? r.modes.map((m) => `${PROOF_MODE[m.mode] ?? m.mode} ${rs(m.amountPaise)}`).join(' + ') : html`<span class="quiet">not paid</span>`}</td>
@@ -4225,10 +4262,27 @@ async function paymentsScreen(tab = '') {
               <td>${tone ? html`<span class="status ${tone}">${label}</span>` : ''}${[...r.differences, ...r.missing].map((y) => html`<div class="small">${y}</div>`)}</td></tr>`;
           })}</tbody></table></div></section>` : '';
     };
-    const body = p.mode === 'one' ? html`<section class="panel">${tableOf(shifts[0])}</section>${earlierOf(shifts[0])}`
+    // The proof of a tapped row, in a panel on the right (4 Dec 2026, from the Money mock).
+    const sel = ui.paySel ? shifts.flatMap((x) => x.rows).find((r) => r.key === ui.paySel) : null;
+    const panel = sel ? (() => {
+      const [tone, label] = PROOF_STATUS[sel.status] ?? PROOF_STATUS.unknown;
+      return html`<aside class="spanel" aria-label="Payment proof"><header><div><b>${sel.billNo ?? sel.receiptNo ?? 'Receipt'}</b><small>${sel.label ?? ''} · ${payWhen(sel.at)}</small></div>
+        <button class="btn sm ghost" type="button" data-act="paySel" data-id="" aria-label="Close">✕</button></header>
+        <div class="sp-body"><div class="sp-row"><span>Amount</span><b>${rs(sel.totalPaise)}</b></div>
+          <div class="sp-row"><span>Paid by</span><b>${sel.modes.length ? sel.modes.map((m) => `${PROOF_MODE[m.mode] ?? m.mode} ${rs(m.amountPaise)}`).join(' + ') : 'not paid'}</b></div>
+          <div class="sp-row"><span>Proof</span>${tone ? html`<span class="status ${tone}">${label}</span>` : html`<span class="quiet small">${label}</span>`}</div>
+          ${sel.proof.length ? sel.proof.map((e) => html`<div class="sp-proof">${proofText(e)}</div>`)
+            : sel.modes.every((m) => m.mode === 'cash') && sel.modes.length ? html`<p class="small quiet">Cash: counted in the Cash book, no proof needed.</p>`
+            : html`<div class="sp-proof empty">No screenshot or slip yet. Desk staff upload it in the Staff app, Payment proof.</div>`}
+          ${[...sel.differences, ...sel.missing].length ? html`<div class="msg bad" style="display:block;margin:0">${[...sel.differences, ...sel.missing].map((x) => html`<div>${x}</div>`)}</div>` : ''}
+          <div class="row">${sel.billNo && sel.kind !== 'receipt' ? html`<a class="btn" href="#/done/${sel.key}">Open the bill</a>` : sel.kind === 'receipt' ? html`<a class="btn" href="#/history/receipt/${sel.key}">Open the receipt</a>` : ''}</div></div></aside>`;
+    })() : '';
+    const body0 = p.mode === 'one' ? html`<section class="panel">${tableOf(shifts[0])}</section>${earlierOf(shifts[0])}`
       : shifts.map((x) => html`<section class="panel"><div class="row between" style="margin-bottom:6px"><h2>${shiftName(x.d.day)} shift</h2>
           <span class="small quiet">${plural(x.rows.length, 'bill')} · ${x.c.matched} matched${x.c.missing ? html` · <b style="color:var(--bad)">${x.c.missing} no proof</b>` : ''}${x.c.diff ? ` · ${x.c.diff} to check` : ''}</span></div>
           ${tableOf(x)}</section>`);
+    const body = html`<div class="withpanel ${panel ? 'open' : ''}"><div class="wp-main">${body0}</div>${panel}</div>
+      ${panel ? '' : html`<p class="small quiet" style="margin-top:8px">Tap a row to see its proof.</p>`}`;
     paint(shell('#/payments', html`${pageHead(title, `Every bill and receipt against the proof desk staff upload in the Staff app (Payment proof): a UPI screenshot or a card slip. A shift runs ${start} am to ${start} am, so a bill after midnight belongs to the shift before.`)}
       ${bar}
       ${p.mode === 'one' && !live ? html`<p class="small quiet" style="margin:-4px 0 12px">A past shift: shown as checked now, not refreshed. Bills still unpaid show on today's shift.</p>` : ''}
@@ -4343,6 +4397,7 @@ async function creditScreen() {
       ${kpi('Unpaid over 30 days', String(cache.credit.filter((a) => (a.oldestDays ?? 0) > 30).length), 'accounts', cache.credit.some((a) => (a.oldestDays ?? 0) > 30) ? 'bad' : '')}
       ${kpi('Advances held', rs(cache.credit.reduce((t, a) => t + Math.max(0, -a.balancePaise), 0)))}</div>` : ''}
     ${moneyForms()}
+    <div class="withpanel ${ui.crSel ? 'open' : ''}"><div class="wp-main">
     <section class="panel">${ui.recv || ui.refund ? '' : errorBox()}
       <div class="row" style="margin-bottom:8px"><input class="in" type="search" data-model="crQ" data-live value="${ui.crQ ?? ''}" placeholder="Search name or phone" aria-label="Search credit accounts" style="flex:0 1 320px"></div>
       <div class="scroll"><table class="t cards"><thead><tr><th data-sort>Name</th><th class="num" data-sort>Owes</th><th class="num" data-sort>Oldest unpaid</th><th class="num" data-sort>Limit</th><th></th></tr></thead><tbody>
@@ -4351,15 +4406,35 @@ async function creditScreen() {
       </tbody></table></div>
       ${((settled) => (settled.length ? html`<details class="cr-settled" ${ui.crQ ? 'open' : ''}><summary>Settled (${settled.length}): owe nothing now</summary>
         <div class="scroll"><table class="t cards"><tbody>${crRows(settled)}</tbody></table></div></details>` : ''))(cache.credit.filter((a) => a.balancePaise === 0))}
-      <p class="small quiet">New credit accounts are made at the settle screen. Every payment prints a numbered receipt. A negative amount owed is an advance.</p>
-    </section>`));
+      <p class="small quiet">New credit accounts are made at the settle screen. Every payment prints a numbered receipt. A negative amount owed is an advance. Tap an account to see its bills and payments.</p>
+    </section></div>${crPanel()}</div>`));
   rerender();
+}
+// An account's bills and payments (4 Dec 2026, from the Money mock), in a panel on the right.
+actions.crSel = async (d) => {
+  if (!d.id || ui.crSel?.account?.id === d.id) { ui.crSel = null; rerender(); return; }
+  ui.crSel = await api('GET', `${B()}/debtors/${d.id}`); ui.statement = ui.crSel; rerender();
+};
+function crPanel() {
+  const st = ui.crSel;
+  if (!st) return '';
+  const a = (cache.credit ?? []).find((x) => x.id === st.account.id) ?? st.account;
+  const kind = { charge: 'Bill', receipt: 'Payment', advance: 'Advance paid', advance_used: 'Advance used on bill', refund: 'Advance refunded' };
+  const bal = st.entries.reduce((t, e) => t + e.amountPaise, 0);
+  return html`<aside class="spanel" aria-label="Account"><header><div><b>${a.name}</b><small>${a.phone ?? ''}${a.creditLimitPaise ? ` · limit ${rs(a.creditLimitPaise)}` : ''}</small></div>
+      <button class="btn sm ghost" type="button" data-act="crSel" data-id="" aria-label="Close">✕</button></header>
+    <div class="sp-body"><div class="sp-big"><span>${bal < 0 ? 'Advance held' : 'Owes'}</span><b>${rs(Math.abs(bal))}</b></div>
+      <div class="sp-ledger">${st.entries.length ? [...st.entries].reverse().slice(0, 30).map((e) => html`<div><span class="quiet">${dayName(new Date(e.at).toISOString().slice(0, 10))}</span>
+        <span>${kind[e.kind] ?? e.kind}${e.billNo ? ` · ${e.billNo}` : e.receiptNo ? ` · ${e.receiptNo}` : ''}</span><b style="${e.amountPaise < 0 ? 'color:var(--go)' : ''}">${e.amountPaise < 0 ? '− ' : ''}${rs(Math.abs(e.amountPaise))}</b></div>`)
+        : html`<p class="small quiet" style="padding:8px">Nothing yet.</p>`}</div>
+      ${can('debtors.receive') ? html`<button class="btn pri" type="button" data-act="recv" data-id="${a.id}" data-n="${a.name}">Take a payment</button>` : ''}
+      <button class="btn" type="button" data-act="printStatement">Print statement</button></div></aside>`;
 }
 /** The Credit page's rows (28 Nov 2026: A to Z whatever the capitals; "Today" and "Yesterday" for the newest unpaid). */
 function crRows(list) {
   const q = String(ui.crQ ?? '').toLowerCase();
   const age = (d) => (d === 0 ? 'Today' : d === 1 ? 'Yesterday' : plural(d, 'day'));
-  return list.filter((a) => !q || `${a.name} ${a.phone ?? ''}`.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })).map((a) => html`<tr>
+  return list.filter((a) => !q || `${a.name} ${a.phone ?? ''}`.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })).map((a) => html`<tr class="rowsel ${ui.crSel?.account?.id === a.id ? 'on' : ''}" data-act="crSel" data-id="${a.id}">
           <td data-label="Name"><strong>${a.name}</strong>${a.phone ? html`<div class="small quiet">${a.phone}</div>` : ''}</td><td class="num" data-label="Owes" data-v="${a.balancePaise}">${rs(a.balancePaise)}</td>
           <td class="num" data-label="Oldest unpaid" data-v="${a.oldestDays ?? -1}">${a.oldestDays === null || a.oldestDays === undefined ? '—' : html`<span class="status ${a.oldestDays > 30 ? 'bad' : a.oldestDays > 7 ? 'warn' : 'mute'}">${age(a.oldestDays)}</span>`}</td>
           <td class="num" data-label="Limit">${a.creditLimitPaise ? rs(a.creditLimitPaise) : '—'}</td>
@@ -4638,15 +4713,16 @@ async function shiftScreen() {
           const names = (l) => l.map((x) => `${x.room} · ${x.guestName}`).join(', ');
           return html`${past.length ? html`<div class="msg bad" style="display:block"><strong>No rent for tonight: ${names(past)}</strong>
             <div class="small">Staying past their booking (rent till ${past.map((x) => dayName(x.coveredTo)).join(', ')}). Extend in Djubo (the rent comes with its email, and Continue a new booking), or a manager extends without Djubo.</div>
-            <div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}
+            <div class="row" style="margin-top:6px">${past.map((x) => html`<button class="btn sm" type="button" data-act="counterBill" data-id="${x.stayId}">${x.room} · room bill</button>`)}<a class="btn sm ghost" href="#/rooms">Go to Rooms</a></div></div>` : ''}
           ${leaving.length ? html`<div class="msg warn" style="display:block"><strong>Leaving today, not checked out yet: ${names(leaving)}</strong>
             <div class="small">Check each out when they leave. If one stays tonight, extend in Djubo or a manager extends without Djubo. The day can't close while they are still in house without rent for tonight.</div>
-            <div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}`;
+            <div class="row" style="margin-top:6px">${leaving.map((x) => html`<button class="btn sm" type="button" data-act="counterBill" data-id="${x.stayId}">${x.room} · check out</button>`)}<a class="btn sm ghost" href="#/rooms">Go to Rooms</a></div></div>` : ''}`;
         })()}
         ${djOpen.length ? html`<div class="msg warn" style="display:block"><strong>Taken in Djubo today, how it was paid not picked: ${plural(djOpen.length, 'payment')} · ${rs(djOpen.reduce((t, x) => t + x.amountPaise, 0))}</strong>
           <div class="small">Pick Cash, UPI or Card for each, in "Taken in Djubo today" below.</div></div>` : ''}
         ${ui.overdue.length ? html`<div class="msg bad" style="display:block"><strong>Open since an earlier day:</strong> ${ui.overdue.map((o) => `${o.place}${o.bill_no ? ` (${o.bill_no})` : ''} · since ${dayName(o.since)}`).join(', ')}
-          <div class="small">Take payment, post to a room, put on credit, or void with a manager. <a href="#/">Go to Tables</a></div></div>` : ''}
+          <div class="small">Take payment, post to a room, put on credit, or void with a manager.</div>
+          <div class="row" style="margin-top:6px">${ui.overdue.filter((o) => o.id).map((o) => html`<a class="btn sm" href="#/order/${o.id}">Open ${o.place}${o.bill_no ? ` ${o.bill_no}` : ''}</a>`)}</div></div>` : ''}
         ${s.notInDjubo?.length ? html`<div class="msg bad" style="display:block"><strong>Reservations made here, not in Djubo yet: ${s.notInDjubo.length}</strong>
           ${s.notInDjubo.map((x) => html`<div class="small">${x.guestName} · ${x.rooms} · ${dayName(x.checkIn)} → ${dayName(x.checkOut)}${x.madeBy ? ` · made by ${x.madeBy}` : ''}</div>`)}
           <div class="small">Enter them in Djubo, or give a reason below.</div><div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}
@@ -5641,6 +5717,11 @@ actions.puUnapprove = async (d) => {
 function purchasesTab() {
   const p = ui.pur;
   const waiting = p.receipts.filter(puWaits).length;
+  // Tabs (back office mock, 4 Dec 2026): To approve, Rejected by Bookr, All. Opens on To approve while anything waits.
+  const rejected = p.receipts.filter((r) => r.bookr?.state === 'rejected');
+  const view = ui.puView ?? stockPicks.puView ?? (waiting ? 'wait' : 'all');
+  const shown = view === 'wait' ? p.receipts.filter(puWaits) : view === 'rej' ? rejected : p.receipts;
+  const tab = (k, t, n) => html`<a href="#" data-act="puView" data-v="${k}" ${k === view ? html`aria-current="page"` : ''}>${t}${n ? html` <span class="status warn">${n}</span>` : ''}</a>`;
   return html`<section class="panel"><h2>Purchases</h2>${errorBox()}
     <form class="row" style="align-items:end"><label class="f">From<input class="in" type="date" data-model="puFrom" value="${ui.puFrom}"></label><label class="f">To<input class="in" type="date" data-model="puTo" value="${ui.puTo}"></label>
       <button class="btn" type="submit" data-act="puGo" data-submit>Show</button></form>
@@ -5649,8 +5730,10 @@ function purchasesTab() {
         <div><span><strong>Total bought</strong></span><span><strong>${rs(p.totalPaise)}</strong></span></div></div></div>
       <div><h3>Price rises</h3>${p.receipts.flatMap((r) => r.lines.filter((l) => l.risePct >= 5).map((l) => html`<div class="small"><strong>${l.item}</strong>: ${rs(l.prevCostPerPackPaise)} → ${rs(l.costPerPackPaise)} a ${l.packName} (+${l.risePct}%) · ${r.vendor}, ${dayName(r.day)}</div>`)).slice(0, 20)}
         ${p.receipts.some((r) => r.priceRises) ? '' : html`<p class="small quiet">No price rose 5% or more in these dates.</p>`}</div></div>
-      <h3 style="margin-top:16px">Bills${waiting ? html` <span class="tag-check">${waiting} waiting for approval</span>` : ''}</h3>
-      ${p.receipts.map((r) => html`<details class="receipt-row" ${ui.puOpen === r.key ? 'open' : ''}><summary><span><strong>${r.opening ? 'Opening stock' : r.vendor}</strong>${r.invoice ? ` · ${r.invoice}` : ''} · ${dayName(r.day)} · ${r.store}${r.priceRises ? html` <span class="tag-check">${plural(r.priceRises, 'price rise')}</span>` : ''}${puBadge(r)}</span><span>${rs(r.amountPaise)}</span></summary>
+      <h3 style="margin-top:16px">Bills</h3>
+      <nav class="tabs putabs" aria-label="Bills">${tab('wait', 'To approve', waiting)}${tab('rej', 'Rejected by Bookr', rejected.length)}${tab('all', 'All', 0)}</nav>
+      ${shown.length ? '' : html`<p class="quiet">${view === 'wait' ? 'Nothing waiting for approval in these dates.' : 'No bill was rejected by Bookr in these dates.'}</p>`}
+      ${shown.map((r) => html`<details class="receipt-row" ${ui.puOpen === r.key ? 'open' : ''}><summary><span><strong>${r.opening ? 'Opening stock' : r.vendor}</strong>${r.invoice ? ` · ${r.invoice}` : ''} · ${dayName(r.day)} · ${r.store}${r.priceRises ? html` <span class="tag-check">${plural(r.priceRises, 'price rise')}</span>` : ''}${puBadge(r)}</span><span>${rs(r.amountPaise)}</span></summary>
         <div class="scroll"><table class="t"><thead><tr><th>Item</th><th class="num">Packs</th><th class="num">Price a pack</th><th class="num">Amount</th></tr></thead><tbody>
           ${r.lines.map((l) => html`<tr><td>${l.item}</td><td class="num">${l.packs} ${l.packName}${l.packs === 1 ? '' : 's'}</td><td class="num">${l.costPerPackPaise != null ? rs(l.costPerPackPaise) : '—'}${l.risePct ? html`<div class="small" style="color:${l.risePct > 0 ? 'var(--bad)' : 'var(--go-dark)'}">${l.risePct > 0 ? '+' : ''}${l.risePct}% on ${rs(l.prevCostPerPackPaise)}</div>` : ''}</td><td class="num">${rs(l.amountPaise)}</td></tr>`)}</tbody></table></div>
         <p class="small quiet">${r.by ? `Received by ${r.by}` : ''}${r.photo ? html` · <a href="/api${B()}/stock/bills/${r.billId}/photo" target="_blank" rel="noopener">See the bill photo</a>` : ''}${r.approval === 'approved' ? html` · <strong>Approved by ${r.approvedBy ?? '—'}, ${dateTime(r.approvedAt)}</strong>` : ''}</p>
@@ -5661,6 +5744,7 @@ function purchasesTab() {
 // default because a reload clears the screen's state).
 const stockPicks = {};
 actions.puGo = () => { Object.assign(stockPicks, { puFrom: ui.puFrom, puTo: ui.puTo }); route(); };
+actions.puView = (d) => { ui.puView = stockPicks.puView = d.v; rerender(); };
 function useTab(storeSel) {
   const u = ui.use;
   const unitQty = (q, i) => (i.packSize > 1 && i.unit !== 'pcs' && Math.abs(q) >= i.packSize ? `${q} ${unitsWord(i.unit, q)} (${(q / i.packSize).toFixed(1)})` : `${q} ${unitsWord(i.unit, q)}`);
@@ -6919,6 +7003,15 @@ async function exceptionsScreen(day = me.business.shiftDay) {
   const shown = events.filter((e) => exF === 'all' || (exF === 'other' ? !evKind[e.kind] : e.kind === exF));
   const chip = (k, label, n) => html`<button type="button" class="chip" aria-pressed="${exF === k}" data-act="pick" data-k="exF" data-id="${k}">${label} ${n}</button>`;
   const tone = { void: 'bad', kot_cancel: 'warn', discount: 'mute', comp: 'ok', reprint: 'mute', credit_note: 'warn', stock_waste: 'warn', stock_count: 'warn', limit_warning: 'warn', pay_change: 'warn', serve_undo: 'warn', serve_manager: 'mute' };
+  // Grouped by kind (back office mock, 4 Dec 2026): one row a kind with its count, people and money; tap to see each.
+  const exGroups = [];
+  for (const e of events) {
+    let g = exGroups.find((x) => x.k === e.kind);
+    if (!g) exGroups.push(g = { k: e.kind, list: [], paise: 0, people: [] });
+    g.list.push(e); g.paise += e.amountPaise ?? 0;
+    if (e.byName && !g.people.includes(e.byName)) g.people.push(e.byName);
+  }
+  exGroups.sort((a, b) => b.paise - a.paise || b.list.length - a.list.length);
   const hrs = (h) => (h >= 24 ? `${Math.floor(h / 24)} d ${h % 24} h` : `${h} h`);
   rerender = () => paint(shell('#/exceptions', html`
     <div class="dc-head"><div class="grow"><h1>Daily check</h1><p class="quiet">Shift of ${dayName(day)} · ${me.business.shift_start_hour ?? 8} am to ${me.business.shift_start_hour ?? 8} am · the owner's morning page</p></div>
@@ -7029,12 +7122,13 @@ async function exceptionsScreen(day = me.business.shiftDay) {
       <div class="scroll"><table class="t"><thead><tr><th>Where</th><th>State</th><th class="num">Sent</th><th class="num">Open for</th></tr></thead><tbody>
         ${d.unpaid.map((o) => html`<tr style="${o.old ? 'color:var(--bad)' : ''}"><td><a href="#/order/${o.id}">${o.place}</a>${o.guestName ? html`<div class="small quiet">${o.guestName}</div>` : ''}</td>
           <td>${statusName[o.status]}${o.billNo ? ' · ' + o.billNo : ''}${o.voided ? html`<div class="small">A bill was voided</div>` : ''}</td><td class="num">${rs(o.sentPaise)}</td><td class="num">${hrs(o.hours)}</td></tr>`)}</tbody></table></div></section>` : ''}
-    <section class="panel" style="margin-top:16px" id="exlist"><div class="line" style="flex-wrap:wrap;gap:10px"><h2 class="grow" style="margin:0">Every exception, in order</h2>
-      <div class="chips">${chip('all', 'All', events.length)}${chip('kot_cancel', 'Cancels', events.filter((e) => e.kind === 'kot_cancel').length)}${chip('discount', 'Discounts', events.filter((e) => e.kind === 'discount').length)}${chip('void', 'Voids', events.filter((e) => e.kind === 'void').length)}${chip('other', 'Other', events.filter((e) => !evKind[e.kind]).length)}</div></div>
-    <p class="quiet small">Every void, reprint, cancelled KOT line, discount and complimentary bill, with who and why. Nothing here can be changed.</p>
-    <div class="scroll"><table class="t"><thead><tr><th>Time</th><th>What</th><th>Bill or item</th><th class="num">Amount</th><th>By</th><th>Reason</th></tr></thead><tbody>
-      ${shown.length ? shown.map((e) => html`<tr><td>${time(e.at)}</td><td><span class="status ${tone[e.kind] ?? 'mute'}">${kind[e.kind]}</span></td><td><strong>${String(e.ref ?? '').split(/,\s*/).map((x, i) => html`${i ? ', ' : ''}${/^[A-Z0-9]+\d{6,}$/.test(x.trim()) ? html`<a href="#/billno/${x.trim()}">${x.trim()}</a>` : x}`)}</strong></td><td class="num">${e.amountPaise === null ? '' : rs(e.amountPaise)}</td><td>${e.byName ?? ''}</td><td>${e.reason ?? ''}${e.detail ? html`<div class="small quiet">${e.detail}</div>` : ''}</td></tr>`)
-        : html`<tr><td colspan="6" class="quiet">Nothing in this shift.</td></tr>`}</tbody></table></div></section>`));
+    <section class="panel" style="margin-top:16px;padding:0" id="exlist"><div class="line" style="flex-wrap:wrap;gap:10px;padding:14px 16px 0"><h2 class="grow" style="margin:0">Every exception, by kind</h2>
+      <span class="quiet small">${plural(events.length, 'exception')}</span></div>
+    <p class="quiet small" style="padding:0 16px">Every void, reprint, cancelled KOT line, discount and complimentary bill, with who and why. Tap a kind to see each one. Nothing here can be changed.</p>
+    ${exGroups.length ? html`<div class="exgs">${exGroups.map((g) => html`<details class="exg" ${exF === g.k || (exF === 'other' && !evKind[g.k]) ? 'open' : ''}><summary><span><span class="status ${tone[g.k] ?? 'mute'}">${kind[g.k] ?? g.k}</span> <span class="quiet small">${g.people.join(', ')}</span></span>
+        <span class="quiet">${plural(g.list.length, 'time')}</span><strong class="num">${g.paise ? rs(g.paise) : ''}</strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+      ${g.list.map((e) => html`<div class="exr"><span>${time(e.at)}</span><span>${e.byName ?? ''}</span><span><strong>${String(e.ref ?? '').split(/,\s*/).map((x, i) => html`${i ? ', ' : ''}${/^[A-Z0-9]+\d{6,}$/.test(x.trim()) ? html`<a href="#/billno/${x.trim()}">${x.trim()}</a>` : x}`)}</strong>${e.reason ? html` · ${e.reason}` : ''}${e.detail ? html`<div class="small quiet">${e.detail}</div>` : ''}</span><span class="num">${e.amountPaise === null ? '' : rs(e.amountPaise)}</span></div>`)}</details>`)}</div>`
+      : html`<p class="quiet" style="padding:0 16px 14px">Nothing in this shift.</p>`}</section>`));
   rerender();
 }
 /** The share of each way food left without money, as one bar. */
