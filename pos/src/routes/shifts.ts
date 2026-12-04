@@ -181,7 +181,7 @@ shiftRoutes.get(`${B}/shifts/:day`, requireAction('shift.close'), async (c) => {
 /** Tables already carried over an earlier day close (24 Nov 2026): they must be cleared before this day closes. Tabs have
  *  their own age limit and are not counted here. */
 async function overdueOrders(db: DB, bid: string, day: string) {
-  return all<{ place: string; bill_no: string | null; since: string }>(db, `SELECT o.place, b.bill_no, o.opened_shift_day AS since FROM orders o
+  return all<{ id: string; place: string; bill_no: string | null; since: string }>(db, `SELECT o.id, o.place, b.bill_no, o.opened_shift_day AS since FROM orders o
     LEFT JOIN bills b ON b.order_id = o.id AND b.status = 'printed' WHERE o.business_id = ? AND o.status IN ('open', 'billed') AND o.opened_shift_day < ? ORDER BY o.opened_at`, bid, day);
 }
 

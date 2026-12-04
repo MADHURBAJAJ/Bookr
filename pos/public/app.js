@@ -164,30 +164,81 @@ const MIN_ICON = html`<svg viewBox="0 0 24 24" width="18" height="18" aria-hidde
 const fullButton = () => (window.bookrDesktop?.minimize ? html`<button type="button" class="themebtn" data-act="deskMin" title="Minimize" aria-label="Minimize">${MIN_ICON}</button>
   <button type="button" class="themebtn" data-act="deskFull" title="Full screen on or off (F11)" aria-label="Full screen on or off">${FULL_ICON}</button>`
   : document.fullscreenEnabled ? html`<button type="button" class="themebtn" data-act="fullScreen" title="${document.fullscreenElement ? 'Leave full screen' : 'Full screen'}" aria-label="${document.fullscreenElement ? 'Leave full screen' : 'Full screen'}">${FULL_ICON}</button>` : '');
+// The top menu (owner, 4 Dec 2026, from the Front, Money and Back office mocks): Counter, Tables and Rooms, then Money ▾
+// and Back office ▾, so the bar is one row on every page. The bell lists what needs someone now. On a phone the menu
+// moves to a bar at the bottom.
+const NAV_MONEY = () => [['#/payments', 'Payments', 'pos.view'], ['#/credit', 'Credit', 'pos.view'], ['#/cashbook', 'Cash book', 'shift.close'], ['#/shift', 'Day close', 'shift.close']].filter((l) => can(l[2]));
+const NAV_BACK = () => [['#/stock', 'Stock', can('stock.edit') ? 'stock.edit' : 'stock.count'], ['#/reports', 'Reports', 'reports.view'], ['#/exceptions', 'Daily check', 'reports.view'], ['#/settings', 'Settings', 'menu.edit']].filter((l) => can(l[2]));
+const NAV_MAIN = () => [['#/counter', 'Counter', 'stays.edit'], ['#/', 'Tables', 'pos.view'], ['#/rooms', 'Rooms', 'pos.view']].filter((l) => can(l[2]));
+let bell = { groups: [], count: 0 };
+async function refreshBell() {
+  if (!me || !me.business) return;
+  try {
+    const r = await api('GET', `${B()}/attention`);
+    const changed = r.count !== bell.count || JSON.stringify(r.groups) !== JSON.stringify(bell.groups);
+    const menuChanged = JSON.stringify(r.menu ?? {}) !== JSON.stringify(bell.menu ?? {});
+    bell = r;
+    if (changed) for (const el of document.querySelectorAll('[data-bell]')) el.outerHTML = asHtml(bellBox(el.dataset.bell));
+    if (menuChanged) for (const el of document.querySelectorAll('[data-mcnt]')) { const n = bell.menu?.[el.dataset.mcnt] ?? 0; el.textContent = n || ''; el.hidden = !n; }
+  } catch { /* the bell stays as it was */ }
+}
+setInterval(refreshBell, 2 * 60 * 1000);
+const BELL_ICON = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>`;
+const DOWN_ICON = html`<svg class="dd-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+const bellBox = (where = 'top') => html`<details class="topdd bell" data-bell="${where}"><summary class="bellbtn" aria-label="Needs attention: ${bell.count ? plural(bell.count, 'thing') : 'nothing'}">${BELL_ICON}${bell.count ? html`<span class="badge">${bell.count > 99 ? '99+' : bell.count}</span>` : ''}</summary>
+  <div class="bellp" role="dialog" aria-label="Needs attention"><h4>Needs attention <small>${bell.count ? plural(bell.count, 'thing') : 'all clear'}</small></h4>
+    ${bell.groups.length ? bell.groups.map((g) => html`<div class="bg"><span>${g.name}</span><span>${g.items.length}</span></div>${g.items.map((x) => html`<a class="bi" href="${x.href}"><span class="sev ${x.tone}"></span><span><b>${x.title.replace(/\d{4}-\d{2}-\d{2}/g, (d) => dayName(d))}</b><small>${x.sub.replace(/\d{4}-\d{2}-\d{2}/g, (d) => dayName(d))}</small></span><span class="go">${x.go} ›</span></a>`)}`)
+      : html`<p class="quiet small" style="padding:14px">Nothing needs you right now.</p>`}
+    <footer>Red: do it now. Amber: today. Blue: for information. You see only what your role can act on.</footer></div></details>`;
+/** A count on a top menu item (front mock): kept up to date by the bell's check every 2 minutes. */
+const mCnt = (k) => html`<span class="mcnt" data-mcnt="${k}" ${bell.menu?.[k] ? '' : 'hidden'}>${bell.menu?.[k] || ''}</span>`;
+const navDd = (label, items, active, cntKey) => {
+  const on = items.find(([h]) => h === active);
+  return items.length ? html`<details class="topdd navdd"><summary class="tl" ${on ? html`aria-current="page"` : ''}>${label}${on ? html`<span class="tl-sub">· ${on[1]}</span>` : ''}${cntKey ? mCnt(cntKey) : ''}${DOWN_ICON}</summary>
+    <nav class="tmenu" aria-label="${label}">${items.map(([h, t]) => html`<a href="${h}" ${h === active ? html`aria-current="page"` : ''}>${t}</a>`)}</nav></details>` : '';
+};
 function shell(active, body) {
-  const links = [['#/counter', 'Counter', 'stays.edit'], ['#/', 'Tables', 'pos.view'], ['#/rooms', 'Rooms', 'pos.view'], ['#/credit', 'Credit', 'pos.view'], ['#/payments', 'Payments', 'pos.view'], ['#/shift', 'Day close', 'shift.close'], ['#/cashbook', 'Cash book', 'shift.close'],
-    ['#/stock', 'Stock', can('stock.edit') ? 'stock.edit' : 'stock.count'], ['#/reports', 'Reports', 'reports.view'], ['#/exceptions', 'Daily check', 'reports.view'], ['#/settings', 'Settings', 'menu.edit']].filter((l) => can(l[2]));
-  const navLinks = links.map(([h, t]) => html`<a href="${h}" ${active === h ? html`aria-current="page"` : ''}>${t}</a>`);
-  const current = links.find(([h]) => h === active)?.[1] ?? 'Menu';
+  const main = NAV_MAIN(), money = NAV_MONEY(), back = NAV_BACK();
+  const inMoney = money.some(([h]) => h === active), inBack = back.some(([h]) => h === active);
+  const home = main[0]?.[0] ?? '#/';
   return html`<header class="top"><div class="top-in">
-    <div class="brandbox"><span class="product">Bookr POS</span>${(me.restaurants ?? []).length > 1
+    <div class="brandbox"><span class="logo" aria-hidden="true">${String(me.business.name ?? 'B').trim().charAt(0).toUpperCase()}</span>${(me.restaurants ?? []).length > 1
       ? html`<select class="switcher" data-act-change="switchRestaurant" aria-label="Restaurant">${me.restaurants.map((r) => html`<option value="${r.id}" ${r.id === me.business.id ? 'selected' : ''}>${r.name}</option>`)}</select>`
-      : html`<a class="brand" href="#/" title="${me.business.name}">${me.business.name}</a>`}</div>
-    <nav class="mainnav" aria-label="Main">${navLinks}</nav>
-    ${links.length > 1 ? html`<details class="navmenu"><summary aria-label="Go to: ${current}">${current} <span aria-hidden="true">▾</span></summary><nav aria-label="Main">${navLinks}</nav></details>` : ''}
+      : html`<a class="brand" href="${home}" title="${me.business.name}">${me.business.name}</a>`}</div>
+    <nav class="mainnav" aria-label="Main">${main.map(([h, t]) => html`<a class="tl" href="${h}" ${active === h ? html`aria-current="page"` : ''}>${t}${h === '#/' ? mCnt('tables') : ''}</a>`)}${navDd('Money', money, active, 'money')}${navDd('Back office', back, active, 'back')}</nav>
     ${can('pos.view') ? findBox() : ''}
-    <div class="who">${netChip()}${drawerChip()}${fullButton()}${themeButton()}<span class="shiftchip" title="Shift of ${dayName(me.business.shiftDay)}: a shift runs 8 am to 8 am" aria-label="Shift ${dayName(me.business.shiftDay)}">${dayName(me.business.shiftDay)}</span>
-      <span class="person">${me.staff.name}</span><button type="button" data-act="logout">Sign out</button></div>
+    <div class="who">${netChip()}${drawerChip()}
+      ${bellBox('top')}
+      <details class="topdd mine"><summary class="av" aria-label="${me.staff.name}: menu">${initials(String(me.staff.name ?? ''))}</summary>
+        <div class="tmenu right"><div class="mine-h"><b>${me.staff.name}</b><span class="small quiet">${me.staff.role === 'owner' ? 'Owner' : me.staff.role === 'manager' ? 'Manager' : 'Cashier'} · ${me.business.name}</span></div>
+          ${themeButton()}${fullButton()}<button type="button" class="tm-btn" data-act="logout">Sign out</button></div></details></div>
   </div></header>
   ${netBand(active)}
   ${me.support ? html`<div class="supportbar" role="status">You are in ${me.business.name} as Bookr POS support. The owner can see this visit.</div>` : ''}
-  <main>${flash ? html`<div class="msg ${flash.kind} flash" role="status"><span>${flash.text}</span>${flash.link ? html`<a href="${flash.link[0]}" ${/^https?:/.test(flash.link[0]) ? html`target="_blank" rel="noopener noreferrer"` : ''}>${flash.link[1]}</a>` : ''}</div>` : ''}${active === '#/rooms' ? '' : deskBannerBox()}${body}${rcModal()}</main>`;
+  <main>${flash ? html`<div class="msg ${flash.kind} flash" role="status"><span>${flash.text}</span>${flash.link ? html`<a href="${flash.link[0]}" ${/^https?:/.test(flash.link[0]) ? html`target="_blank" rel="noopener noreferrer"` : ''}>${flash.link[1]}</a>` : ''}</div>` : ''}${active === '#/rooms' ? '' : deskBannerBox()}${body}${rcModal()}</main>
+  <nav class="pbar" aria-label="Main">${[[home, home === '#/counter' ? 'Today' : 'Tables', main.some(([h]) => h === active) && active === home],
+      ...main.filter(([h]) => h !== home).map(([h, t]) => [h, t, active === h])].slice(0, 3).map(([h, t, on]) => html`<a href="${h}" ${on ? html`aria-current="page"` : ''}>${t}</a>`)}
+    ${money.length ? html`<details class="topdd pdd"><summary ${inMoney ? html`aria-current="page"` : ''}>Money</summary><nav class="tmenu up">${money.map(([h, t]) => html`<a href="${h}">${t}</a>`)}</nav></details>` : ''}
+    ${back.length ? html`<details class="topdd pdd"><summary ${inBack ? html`aria-current="page"` : ''}>More</summary><nav class="tmenu up right">${back.map(([h, t]) => html`<a href="${h}">${t}</a>`)}</nav></details>` : ''}</nav>`;
 }
+// One menu open at a time; a tap anywhere else closes it.
+document.addEventListener('click', (e) => {
+  const mine = e.target.closest?.('details.topdd');
+  for (const d of document.querySelectorAll('details.topdd[open]')) if (d !== mine) d.open = false;
+  if (mine && e.target.closest('a[href], .tmenu button')) mine.open = false;
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') for (const d of document.querySelectorAll('details.topdd[open]')) d.open = false; });
 /** A page title with an optional line under it and controls on the right. */
+/** A back office page head with where it sits (Stock › Every day) above the title. */
+const crumbHead = (crumb, title, sub, right) => html`<div class="phead"><div><div class="crumb">${crumb}</div><h1>${title}</h1>${sub ? html`<p class="sub">${sub}</p>` : ''}</div>${right ?? ''}</div>`;
 const pageHead = (title, sub, right) => html`<div class="phead"><div><h1>${title}</h1>${sub ? html`<p class="sub">${sub}</p>` : ''}</div>${right ?? ''}</div>`;
 /** Tabs that are links (each tab has its own address). */
 /** Who holds the cash drawer (24 Nov 2026), with the way to hand it over. */
-const drawerChip = () => (can('shift.close') ? html`<a class="drawerchip ${me.drawer ? '' : 'none'}" href="#/cashbook" title="${me.drawer ? `Cash drawer: ${me.drawer.holder} since ${time(me.drawer.since)}. Tap to hand it over.` : 'Nobody holds the cash drawer yet: the next person to take cash starts it.'}">${me.drawer ? html`Drawer: <b>${me.drawer.holder}</b> · ${time(me.drawer.since)}` : 'Drawer: nobody yet'}</a>` : '');
+const drawerChip = () => (can('shift.close') ? html`<a class="drawerchip ${me.drawer ? '' : 'none'}" href="#/cashbook" title="${me.drawer ? `Cash drawer: ${me.drawer.holder} since ${time(me.drawer.since)}. Tap to hand it over.` : 'Nobody holds the cash drawer yet: the next person to take cash starts it.'}"><i class="dot" aria-hidden="true"></i>${me.drawer ? html`Drawer: <b>${me.drawer.holder}</b>` : 'Drawer: nobody yet'} · ${dayName(me.business.shiftDay)}</a>` : html`<span class="drawerchip">${dayName(me.business.shiftDay)}</span>`);
+/** A side list in groups (4 Dec 2026, from the Back office mock): Stock, Reports and Settings. On a phone it is a row
+ *  of chips that scrolls sideways. groups: [[group name, [[href, text, key, count?], ...]], ...]; empty groups drop out. */
+const railNav = (label, groups, current) => html`<nav class="rail" aria-label="${label}">${groups.filter(([, it]) => it.length).map(([g, it]) => html`<div class="rg">${g}</div>
+  ${it.map(([href, text, key, n]) => html`<a href="${href}" ${key === current ? html`aria-current="page"` : ''}>${text}${n ? html`<em class="cnt">${n}</em>` : ''}</a>`)}`)}</nav>`;
 const tabsNav = (label, items, current) => html`<nav class="tabs" aria-label="${label}">${items.map(([href, text, key]) => html`<a href="${href}" ${key === current ? html`aria-current="page"` : ''}>${text}</a>`)}</nav>`;
 /** A headline number. tone: '', 'good', 'warn' or 'bad'. */
 const kpi = (k, v, n, tone = '') => html`<div class="kpi ${tone}"><span class="k">${k}</span><span class="v">${v}</span>${n ? html`<span class="n">${n}</span>` : ''}</div>`;
@@ -280,11 +331,14 @@ async function route() {
     // Desk density (25 Nov 2026): compact controls for a mouse and keyboard; the floor, order and payment screens stay
     // touch-sized for a tablet.
     document.body.classList.toggle('desk', !['', 'order', 'bill', 'settle', 'done', 'signin'].includes(path ?? ''));
+    // The order, bill and payment screens keep their own bar at the bottom of a phone.
+    document.body.classList.toggle('nopbar', ['order', 'bill', 'settle', 'done'].includes(path ?? ''));
     if (path === 'order') return await orderScreen(a);
     if (path === 'bill') return await billScreen(a);
     if (path === 'settle') return await settleScreen(a, b);
     if (path === 'done') return await doneScreen(a);
     refreshDeskAlerts();
+    refreshBell();
     if (path === 'rooms') return await roomsScreen(a);
     if (path === 'counter') return await counterScreen();
     if (path === 'credit') return await creditScreen();
@@ -332,6 +386,8 @@ actions.theme = () => {
 root.addEventListener('click', async (ev) => {
   const el = ev.target.closest('[data-act]');
   if (!el || el.disabled) return;
+  // A row that opens a side panel (4 Dec 2026): a link or button inside the row does its own job.
+  if (el.tagName === 'TR' && ev.target.closest('a, button, input, label, select')) return;
   ev.preventDefault();
   const fn = actions[el.dataset.act];
   if (!fn || el.classList.contains('busy')) return;
@@ -708,40 +764,69 @@ async function counterScreen() {
       ...(f?.alerts.formC ?? []).map((x) => ({ tone: x.level === 'red' ? 'bad' : 'info', text: `Form C due: ${x.room} · ${x.guestName}`, href: '#/rooms' })),
       ...(f?.nightsNotCharged ?? []).map((x) => ({ tone: 'bad', text: `Nights not charged: ${x.room} · ${x.guestName} (rent till ${dayName(x.coveredTo)})`, href: '#/rooms' })),
     ];
+    if (PHONE.matches) { paint(shell('#/counter', phoneToday(alerts, toPay, rest))); return; }
+    const onFloor = ui.orders.filter((o) => o.status !== 'billed').reduce((t, o) => t + o.itemsPaise, 0) + toPay;
+    const h0 = me.business.shift_start_hour ?? 8;
+    // The Counter (front mock, 4 Dec 2026): one page head with Check in and + New order ▾; the restaurant's running
+    // tables only (free ones are on Tables), and the front desk.
     paint(shell('#/counter', html`
-      <div class="ctrtop">
-        ${can('bills.print') ? html`<form class="findbill ctrfind" role="search"><label class="vh" for="findNo">Search</label>
-          <input class="in" id="findNo" type="search" data-model="findNo" placeholder="Search: guest, phone, room, table or bill no.   /" value="${ui.findNo ?? ''}" autocomplete="off">
-          <button class="btn" type="submit" data-act="findBill" data-submit>Search</button></form>` : ''}
-        ${alerts.length ? html`<div class="ctralerts">${alerts.map((a) => html`<a class="status ${a.tone}" href="${a.href}">${a.text}</a>`)}</div>` : ''}
-      </div>
+      ${pageHead('Counter', `${dayName(today)} · shift ${h0} am to ${h0} am`, html`<div class="acts">${can('stays.edit') ? html`<a class="btn" href="#/rooms/checkin">Check in <kbd>C</kbd></a>` : ''}${can('orders.edit') ? newOrderDd() : ''}</div>`)}
+      ${alerts.length ? html`<div class="ctralerts">${alerts.map((a) => html`<a class="status ${a.tone}" href="${a.href}">${a.text}</a>`)}</div>` : ''}
       ${errorBox()}
-      ${ui.found ? searchResults(ui.found) : ''}
+      ${ui.picking ? newOrderForm() : ''}
+      ${ui.advForm ? advanceTakeForm() : ''}
       <div class="ctr">
-        <section class="panel ctrcol" aria-label="Restaurant">
-          <div class="row"><h2 class="grow" style="margin:0">Restaurant</h2>
-            ${can('orders.edit') ? html`<button class="btn pri sm" type="button" data-act="newOrder" data-kind="table">New table · T</button>
-              <button class="btn sm" type="button" data-act="newOrder" data-kind="room">Room service · R</button>
-              <button class="btn sm" type="button" data-act="newOrder" data-kind="takeaway">Takeaway · K</button>` : ''}
-            ${can('debtors.receive') ? html`<button class="btn sm" type="button" data-act="partyAdv">Party advance · A</button>` : ''}</div>
-          ${ui.picking ? newOrderForm() : ''}
-          ${ui.advForm ? advanceTakeForm() : ''}
-          <div class="kpis">${kpi('Running', String(ui.orders.length))}${kpi('To pay', rs(toPay), plural(orderN('billed'), 'bill'))}${kpi('With kitchen', String(orderN('open')))}
-            ${kpi('Not sent', String(orderN('new')), '', orderN('new') ? 'warn' : '')}${kpi('Carried over', String(carried.length), overdue.length ? `${overdue.length} overdue` : '', overdue.length ? 'bad' : '')}</div>
+        <section class="card ctrcard" aria-label="Restaurant"><header><h2>Restaurant</h2><small>Running total ${rs(onFloor)}</small></header><div class="cbody">
+          <div class="kpis">${kpi('Running', String(ui.orders.filter((o) => orderState(o) !== 'empty').length))}${kpi('To pay', rs(toPay), plural(orderN('billed'), 'bill'))}
+            ${kpi('Not sent', String(orderN('new')), '', orderN('new') ? 'warn' : '')}${kpi('Carried over', String(carried.length), overdue.length ? `${overdue.length} overdue` : carried.length ? 'from an earlier day' : '', overdue.length ? 'bad' : '')}</div>
           ${lateKotsBox()}
-          ${can('orders.edit') && ui.tables.length ? tableGrid() : ''}
+          ${ui.tables.length ? tableGrid({ only: 'running' }) : ''}
           ${(ui.radv ?? []).length ? advancesHeldList() : ''}
           <div class="sect"><h3 style="margin:0">Room service, takeaway and tabs</h3><span class="small quiet">${rest.length}</span></div>
-          ${rest.length ? html`<div class="ctrlist">${rest.map((o) => { const st = orderState(o); return html`<a class="drow" href="${orderHref(o)}"><span class="grow"><strong>${o.place}</strong>
-            <small>${KIND_TEXT[o.kind] ?? o.kind}${o.guestName ? ` · ${o.guestName}` : ''} · ${since(o.openedAt)}</small></span>
-            <span class="dright">${carriedTag(o)}<span class="num">${rs(st === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span> <span class="badge ${st}">${st === 'billed' ? 'To pay' : st === 'tab' ? 'Tab' : STATE_TEXT[st]}</span></span></a>`; })}</div>`
+          ${rest.length ? html`<div class="olist2">${rest.map((o) => { const [tone, tag] = ORDER_TAG(o); const st = orderState(o); return html`<a class="orow" href="${orderHref(o)}"><span class="grow"><strong>${KIND_TEXT[o.kind] && o.place !== KIND_TEXT[o.kind] ? `${KIND_TEXT[o.kind]} · ` : ''}${o.place}</strong>
+            <small>${o.guestName ? `${o.guestName} · ` : ''}${plural(o.lines.reduce((t, l) => t + l.qty, 0), 'item')} · ${since(o.openedAt)}</small></span>
+            <span class="orow-tags">${carriedTag(o)}<span class="status ${tone}">${tag}</span></span><strong class="num">${rs(st === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</strong></a>`; })}</div>`
             : html`<p class="empty">No room service, takeaway or tab open.</p>`}
-        </section>
-        <section class="panel ctrcol" aria-label="Front desk">${f ? counterDesk(f) : html`<p class="empty">Could not load the front desk.</p>`}</section>
+        </div></section>
+        <section class="card ctrcard" aria-label="Front desk"><header><h2>Front desk</h2><span class="acts">${can('stays.edit') ? html`<a class="btn sm" href="#/rooms/new">New reservation</a>` : ''}<button class="btn sm" type="button" data-act="counterAdv">Take advance</button></span></header>
+          <div class="cbody">${f ? counterDesk(f) : html`<p class="empty">Could not load the front desk.</p>`}</div></section>
       </div>
       <p class="small quiet ctrkeys"><kbd>/</kbd> search · <kbd>T</kbd> new table · <kbd>R</kbd> room service · <kbd>K</kbd> takeaway · <kbd>C</kbd> check in · <kbd>N</kbd> new reservation · <kbd>Esc</kbd> close · the keys work on Tables and Rooms too</p>`));
   };
   rerender();
+}
+// The phone's Today (front mock, 4 Dec 2026): only what needs someone now, then takeaway and tabs, and one big
+// + New order button. The PC keeps the two-column Counter.
+const PHONE = matchMedia('(max-width: 760px)');
+PHONE.addEventListener?.('change', () => { if (location.hash.startsWith('#/counter')) rerender(); });
+function phoneToday(alerts, toPay, rest) {
+  const f = ui.fd;
+  const st = (o) => orderState(o);
+  const notSent = ui.orders.filter((o) => o.kind === 'table' && st(o) === 'new');
+  const late = lateKots();
+  const prowIn = (title, sub, tone, tag) => html`<span class="grow"><strong>${title}</strong>${sub ? html`<small>${sub}</small>` : ''}</span><span class="status ${tone}">${tag}</span>`;
+  const prow = (href, title, sub, tone, tag, act) => (act ? html`<button type="button" class="prow" data-act="${act.a}" data-kind="${act.kind ?? ''}" data-id="${act.id}">${prowIn(title, sub, tone, tag)}</button>`
+    : html`<a class="prow" href="${href}">${prowIn(title, sub, tone, tag)}</a>`);
+  const needs = [
+    ...late.map((k) => prow('#/', `${k.place} waiting ${Math.floor((Date.now() - k.sentAt) / 60000)} min`, `KOT ${k.kotNo}`, 'bad', 'Slow')),
+    ...notSent.map((o) => prow(orderHref(o), `${o.place} · not sent`, `${rs(o.itemsPaise)} · ${since(o.openedAt)}`, 'warn', 'Not sent')),
+    ...(f?.arrivals ?? []).slice(0, 6).map((x) => prow('', x.guestName ?? 'No name', `Arriving today${x.duePaise ? ` · collect ${rs(x.duePaise)}` : ''}`, 'warn', 'Check in', { a: 'goCheckin', kind: x.kind, id: x.id })),
+    ...(f?.leaving ?? []).filter((x) => x.balancePaise > 0).map((x) => prow('', `${x.room} · ${x.guestName}`, `Leaving today · owes ${rs(x.balancePaise)}`, 'warn', 'Room bill', { a: 'counterBill', id: x.id })),
+    ...alerts.map((a) => prow(a.href, a.text, '', a.tone, 'Open')),
+  ];
+  return html`<div class="ptoday">
+    <p class="quiet" style="margin:0 0 10px">${dayName(me.business.shiftDay)}</p>
+    ${errorBox()}
+    ${ui.picking ? newOrderForm() : ''}${ui.advForm ? advanceTakeForm() : ''}
+    <div class="kpis">${kpi('Running', String(ui.orders.length))}${kpi('To pay', rs(toPay))}${kpi('In house', String(f?.stats.inHouse ?? '—'))}${kpi('Arriving', String(f?.stats.arriving ?? '—'))}</div>
+    <div class="sect"><h3 style="margin:0">Needs you</h3><span class="small quiet">${needs.length}</span></div>
+    ${needs.length ? needs : html`<p class="empty">Nothing needs you now.</p>`}
+    <div class="sect"><h3 style="margin:0">Takeaway and tabs</h3><span class="small quiet">${rest.length}</span></div>
+    ${rest.length ? rest.map((o) => { const s2 = st(o); return prow(orderHref(o), o.place, `${KIND_TEXT[o.kind] ?? o.kind}${o.guestName ? ` · ${o.guestName}` : ''} · ${rs(s2 === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}`, s2 === 'billed' ? 'ok' : s2 === 'new' ? 'warn' : 'info', s2 === 'billed' ? 'To pay' : s2 === 'tab' ? 'Tab' : STATE_TEXT[s2]); }) : html`<p class="empty">None open.</p>`}
+    ${can('orders.edit') && !ui.picking ? html`<details class="fabdd"><summary class="fab">+ New order</summary><div class="tmenu">
+      <button type="button" data-act="newOrder" data-kind="table">Table</button><button type="button" data-act="newOrder" data-kind="room">Room service</button>
+      <button type="button" data-act="newOrder" data-kind="takeaway">Takeaway</button>${can('debtors.receive') ? html`<button type="button" data-act="partyAdv">Party advance</button>` : ''}</div></details>` : ''}
+  </div>`;
 }
 /** The front desk half of Counter: today's numbers, every room and bed tonight, then arriving, leaving and money owed. */
 function counterDesk(f) {
@@ -768,10 +853,7 @@ function counterDesk(f) {
   const group = (title, n, href, rows, empty) => html`<div class="ctrgroup"><div class="sect"><h3 style="margin:0">${title}</h3><a class="small" href="${href}">${n > rows.length ? `All ${n}` : 'Open'}</a></div>${rows.length ? rows : html`<p class="empty">${empty}</p>`}</div>`;
   const dormOf = new Map(dormSecs.flatMap((x) => (x.rooms ?? []).map((b) => [b, b.replace(/\s*[A-Z]$|\s*·\s*Bed \d+$/, '')])));
   const dorms = [...new Set(beds.map((b) => dormOf.get(b)))];
-  return html`<div class="row"><h2 class="grow" style="margin:0">Front desk</h2>
-      <a class="btn pri sm" href="#/rooms/checkin">Check in · C</a><a class="btn sm" href="#/rooms/new">New reservation · N</a>
-      <button class="btn sm" type="button" data-act="counterAdv">Take advance</button></div>
-    <div class="kpis">${kpi('Arriving', String(f.stats.arriving), f.stats.toCollectPaise ? `${rs(f.stats.toCollectPaise)} to collect today` : '')}${kpi('In house', String(f.stats.inHouse))}
+  return html`<div class="kpis">${kpi('Arriving', String(f.stats.arriving), f.stats.toCollectPaise ? `${rs(f.stats.toCollectPaise)} to collect today` : '')}${kpi('In house', String(f.stats.inHouse))}
       ${kpi('Leaving', String(f.stats.leaving), '', f.leaving.some((x) => x.balancePaise > 0) ? 'warn' : '')}${kpi('Free tonight', String(f.stats.freeTonight), 'rooms and beds')}</div>
     ${roomSecs.length ? html`<div class="sect"><h3 style="margin:0">Tonight · ${plural(roomSecs.reduce((n, x) => n + x.rooms.length, 0), 'room')}</h3><a class="small" href="#/rooms/chart">Room chart</a></div>
       <div class="ctrrooms">${roomSecs.flatMap((x) => x.rooms).map((r) => { const [k, t] = tonight(r); return html`<span class="ctrroom c-${k}" title="${r}: ${t}"><strong>${r}</strong><small>${t}</small></span>`; })}</div>` : ''}
@@ -780,7 +862,7 @@ function counterDesk(f) {
       <p class="small quiet" style="margin:0">Teal in house · amber arriving · grey leaving · dashed free · red outline dirty</p>` : ''}
     ${group('Arriving today', f.arrivals.length, '#/rooms', f.arrivals.slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="goCheckin" data-kind="${x.kind}" data-id="${x.id}"><span class="grow"><strong>${x.guestName ?? 'No name'}</strong>
       <small>${x.kind === 'reservation' ? x.rooms : `${x.roomType ?? '?'}${x.roomLabels ? ` ${x.roomLabels}` : ''}`} · till ${dayName(x.checkOut)}</small></span><span class="dright">${due(x.duePaise)}<span class="btn sm">Check in</span></span></button>`), 'No more arrivals today.')}
-    ${group('Leaving today', f.leaving.length, '#/rooms', f.leaving.slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="counterBill" data-id="${x.id}"><span class="grow"><strong>${x.room} · ${x.guestName}</strong><small>check-out 11 am</small></span>
+    ${group('Leaving today', f.leaving.length, '#/rooms', [...f.leaving].sort((a, b) => String(a.plan ?? '').localeCompare(String(b.plan ?? ''))).slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="counterBill" data-id="${x.id}"><span class="grow"><strong>${x.room} · ${x.guestName}</strong><small style="${x.plan && x.plan < today ? 'color:var(--bad)' : ''}">${x.plan && x.plan < today ? `overdue · was due out ${dayName(x.plan)}` : 'check-out 11 am'}</small></span>
       <span class="dright">${owes(x.balancePaise)}<span class="btn sm">Check out</span></span></button>`), 'Nobody is due to leave today.')}
     ${group('In house with money owed', owing.length, '#/rooms', owing.slice(0, 4).map((x) => html`<button type="button" class="drow" data-act="counterBill" data-id="${x.id}"><span class="grow"><strong>${x.room} · ${x.guestName}</strong><small>${x.plan ? `till ${dayName(x.plan)}` : 'no check-out date'}</small></span>
       <span class="dright">${owes(x.balancePaise)}<span class="btn sm">Room bill</span></span></button>`), 'Nobody in house owes anything.')}`;
@@ -809,23 +891,20 @@ async function tablesScreen() {
     const rest = ui.orders.filter((o) => !(showGrid && o.kind === 'table')).sort((a, b) => rank[orderState(a)] - rank[orderState(b)] || a.openedAt - b.openedAt);
     const n = (s) => ui.orders.filter((o) => orderState(o) === s).length;
     const onFloor = ui.orders.filter((o) => o.status !== 'billed').reduce((t, o) => t + o.itemsPaise, 0);
+    // One row an order (front mock, 4 Dec 2026): where and what, its state, the amount.
     const card = (o) => {
       const s = orderState(o);
-      return html`<a class="ocard ${s}" href="${orderHref(o)}">
-        <div class="top-l"><div><div class="kind">${KIND_TEXT[o.kind] ?? o.kind}</div><div class="pl">${o.place}</div></div>
-          <span class="amt">${rs(o.status === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span></div>
-        <div class="row" style="gap:6px">${carriedTag(o)}${svTile(o)}<span class="badge ${s}">${s === 'billed' ? `Bill ${o.bill?.billNo} · to pay` : s === 'tab' ? `Tab since ${dayName(o.openedShiftDay)}` : STATE_TEXT[s]}</span></div>
-        <span class="small quiet">${o.guestName ? o.guestName + ' · ' : ''}${plural(o.lines.reduce((t, l) => t + l.qty, 0), 'item')} · opened ${time(o.openedAt)} (${since(o.openedAt)})</span></a>`;
+      const [tone, tag] = ORDER_TAG(o);
+      return html`<a class="orow" href="${orderHref(o)}"><span class="grow"><strong>${KIND_TEXT[o.kind] && o.place !== KIND_TEXT[o.kind] ? `${KIND_TEXT[o.kind]} · ` : ''}${o.place}</strong>
+        <small>${o.guestName ? o.guestName + ' · ' : ''}${plural(o.lines.reduce((t, l) => t + l.qty, 0), 'item')} · ${since(o.openedAt)}${s === 'billed' && o.bill?.billNo ? ` · bill ${o.bill.billNo}` : ''}</small></span>
+        <span class="orow-tags">${carriedTag(o)}${svTile(o)}<span class="status ${tone}">${tag}</span></span><strong class="num">${rs(s === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</strong></a>`;
     };
     paint(shell('#/', html`
       <div class="floorbar">
-        <div><h1>Tables and orders</h1><p class="sub quiet" style="margin-top:4px">Tap a free table to start an order. Tap a busy one to add dishes or take payment.</p></div>
+        <div><h1>Tables</h1><p class="sub quiet" style="margin-top:4px">Tap a free table to start an order. Tap a busy one to add dishes or take payment.</p></div>
         ${can('orders.edit') ? html`<div class="startbar" role="group" aria-label="Start an order">
-          <button class="btn ${ui.picking === 'table' ? 'pri' : ''}" type="button" data-act="newOrder" data-kind="table">New table order</button>
-          <button class="btn ${ui.picking === 'room' ? 'pri' : ''}" type="button" data-act="newOrder" data-kind="room">Room service</button>
-          <button class="btn ${ui.picking === 'takeaway' ? 'pri' : ''}" type="button" data-act="newOrder" data-kind="takeaway">Takeaway</button>
-          ${can('debtors.receive') ? html`<button class="btn ${ui.advForm ? 'pri' : ''}" type="button" data-act="partyAdv">Party advance</button>` : ''}
-          ${can('serve.manage') ? html`<a class="btn" href="#/serving">Serving</a>` : ''}</div>` : can('serve.manage') ? html`<a class="btn" href="#/serving">Serving</a>` : ''}
+          ${can('serve.manage') ? html`<a class="btn ghost" href="#/serving">Serving times</a>` : ''}
+          ${newOrderDd()}</div>` : can('serve.manage') ? html`<a class="btn" href="#/serving">Serving times</a>` : ''}
       </div>
       ${errorBox()}
       ${lateKotsBox()}
@@ -833,22 +912,25 @@ async function tablesScreen() {
       ${ui.picking ? newOrderForm() : ''}
       ${ui.advForm ? advanceTakeForm() : ''}
       <div class="row between" style="margin-bottom:14px;align-items:center">
-        <div class="counts" style="margin:0">
-          <span class="badge billed">${n('billed')} to pay</span><span class="badge new">${n('new')} not sent</span>
-          <span class="badge open">${n('open')} with kitchen</span><span class="badge tab">${plural(n('tab'), 'tab')}</span>${n('empty') ? html`<span class="badge empty">${n('empty')} empty</span>` : ''}
-          <span class="small quiet" style="align-self:center">Running total ${rs(onFloor)}</span></div>
-        ${can('bills.print') ? html`<form class="findbill" role="search"><label class="vh" for="findNo">Search</label><input class="in" id="findNo" data-model="findNo" placeholder="Search: bill no., guest name, phone, table or room" value="${ui.findNo ?? ''}" inputmode="search" autocomplete="off">
-          <button class="btn" type="submit" data-act="findBill" data-submit>Search</button></form>` : ''}
+        <span class="small quiet">Running total <strong>${rs(onFloor)}</strong> · ${plural(n('tab'), 'tab')} open</span>
+
       </div>
       ${ui.found ? searchResults(ui.found) : ''}
       ${showGrid ? tableGrid() : ''}
       ${(ui.radv ?? []).length ? advancesHeldList() : ''}
       <div class="sect"><h2>${showGrid ? 'Room service, takeaway and tabs' : 'Open orders'}</h2>
         ${rest.length ? html`<span class="small quiet">Bills to pay first, then oldest</span>` : ''}</div>
-      ${rest.length ? html`<div class="olist">${rest.map(card)}</div>` : html`<p class="empty">${showGrid ? 'No room service, takeaway or tab open.' : 'No open orders. Start one above.'}</p>`}`));
+      ${rest.length ? html`<div class="olist2">${rest.map(card)}</div>` : html`<p class="empty">${showGrid ? 'No room service, takeaway or tab open.' : 'No open orders. Start one above.'}</p>`}`));
   };
   rerender();
 }
+/** One + New order ▾ button (front mock): Table, Room service, Takeaway and Party advance, with the T / R / K / A keys. */
+const newOrderDd = () => html`<details class="topdd newdd"><summary class="btn pri">+ New order${ui.picking ? html` · ${{ table: 'Table', room: 'Room service', takeaway: 'Takeaway' }[ui.picking]}` : ''} ▾</summary>
+            <div class="tmenu right" role="menu">
+              <button type="button" role="menuitem" data-act="newOrder" data-kind="table">Table</button>
+              <button type="button" role="menuitem" data-act="newOrder" data-kind="room">Room service</button>
+              <button type="button" role="menuitem" data-act="newOrder" data-kind="takeaway">Takeaway</button>
+              ${can('debtors.receive') ? html`<button type="button" role="menuitem" data-act="partyAdv">Party advance</button>` : ''}</div></details>`;
 /** The tables, by section (Private Rooms, Dorms, Out House, NC…): a busy one opens its order or bill, a free one starts an order. */
 const roomKeyOf = (x) => String(x).toLowerCase().replace(/\broom\b/g, '').replace(/[^a-z0-9]/g, '');
 const isMgr = () => ['owner', 'manager'].includes(me?.staff.role);
@@ -864,7 +946,7 @@ const carriedTag = (o) => (o.status === 'tab' ? ''
   : o.openedShiftDay < addDays(me.business.shiftDay, -1) ? html`<span class="ctag over">From ${dayName(o.openedShiftDay)} · overdue</span>`
   : o.openedShiftDay < me.business.shiftDay ? html`<span class="ctag day">From ${dayName(o.openedShiftDay)}</span>`
   : o.handedFrom ? html`<span class="ctag who">From ${o.handedFrom}</span>` : '');
-function tableGrid() {
+function tableGrid(opt = {}) {
   const busy = new Map(ui.orders.filter((o) => o.kind === 'table').map((o) => [o.place.toLowerCase(), o]));
   // Every order at a table, oldest first (2 Dec 2026): a bill printed but not paid stays on show when a new order is
   // started at the same table, instead of the new one hiding it.
@@ -880,50 +962,50 @@ function tableGrid() {
   const stayAt = (t) => cache.stays?.find((x) => roomKeyOf(x.room) === roomKeyOf(t)) ?? null;
   const nightOf = (st) => Math.max(1, Math.round((Date.parse(me.business.shiftDay) - Date.parse(st.checkIn)) / 86_400_000) + 1);
   const isRoom = (kind) => kind === 'rooms' || kind === 'dorms';
+  // A table card (front mock, 4 Dec 2026): name and amount, then who or how long, then its state; a coloured edge on the
+  // left says the state at a glance. Free tables are dashed.
   const cell = (t, kind, blocked, label = t) => {
     const o = busy.get(t.toLowerCase());
     const nc = kind === 'nc';
-    if (!o && blocked) return html`<span class="tcell free blocked" aria-label="${t}: ${blocked}"><span class="tn">${label}</span><span class="ts">${blocked}</span></span>`;
+    if (!o && blocked) return html`<span class="tcell free blocked" aria-label="${t}: ${blocked}"><span class="tn">${label}</span><span class="tt">${blocked}</span></span>`;
     const guest = isRoom(kind) ? stayAt(t) : null;
     if (!o) {
       // A guest staying: the order goes on their folio. An empty room or bed: a walk-in order.
       return html`<button type="button" class="tcell free ${nc ? 'nc' : ''} ${guest ? 'stay' : ''}" data-act="quickTable" data-place="${t}" aria-label="${t}, ${guest ? `${guest.guestName} staying` : 'empty'}: start an order">
-        <span class="tn">${label}</span>${guest ? html`<span class="tg">${guest.guestName}</span><span class="ts">Staying · night ${nightOf(guest)}</span>`
-          : html`<span class="ts">${nc ? html`<span class="ncbadge">NC</span> Free` : label !== t ? 'Empty' : isRoom(kind) ? 'Empty · tap for walk-in' : 'Free'}</span>`}</button>`;
+        <span class="tn">${label}</span>${guest ? html`<span class="tg">${guest.guestName}</span><span class="tt">Staying · night ${nightOf(guest)}</span>`
+          : html`<span class="tt">${nc ? html`<span class="ncbadge">NC</span> Free` : label !== t ? 'Empty' : isRoom(kind) ? 'Empty · tap for walk-in' : 'Free'}</span>`}</button>`;
     }
     return html`${ordersAt(t).map((o) => {
       const s = orderState(o);
       const who = guest?.guestName ?? o.guestName;
-      return html`<a class="tcell ${s} ${nc ? 'nc' : ''} ${svWorst(o.id)?.state === 'late' ? 'svlate' : ''}" href="${orderHref(o)}" aria-label="${t}${who ? `, ${who}` : ''}, ${STATE_TEXT[s]}${o.notSent ? ', not sent yet' : ''}">${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}<span class="tn">${label}</span>${who ? html`<span class="tg">${who}</span>` : ''}
-      <span class="ta">${rs(s === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span><span class="ts">${nc ? html`<span class="ncbadge">NC</span> ` : ''}${STATE_SHORT[s]} · ${since(o.openedAt)}</span>${svTile(o)}</a>`;
+      const late = svWorst(o.id)?.state === 'late';
+      const [tone, tag] = ORDER_TAG(o);
+      const items = o.lines.reduce((n, l) => n + l.qty, 0);
+      return html`<a class="tcell ${s} ${nc ? 'nc' : ''} ${late ? 'svlate' : ''}" href="${orderHref(o)}" aria-label="${t}${who ? `, ${who}` : ''}, ${tag}${o.notSent ? ', not sent yet' : ''}">
+        <span class="r1"><span class="tn">${label}</span><span class="ta">${rs(s === 'billed' ? o.bill?.totalPaise ?? 0 : o.itemsPaise)}</span></span>
+        ${who ? html`<span class="tg">${who}</span>` : ''}<span class="tt">${s === 'billed' ? `Bill printed · ${since(o.openedAt)}` : `${plural(items, 'item')} · ${since(o.openedAt)}`}</span>
+        <span class="tbadges">${nc ? html`<span class="ncbadge">NC</span>` : ''}<span class="status ${tone}">${tag}</span>${carriedTag(o)}${o.notSent ? html`<span class="offtag">NOT SENT</span>` : ''}${svTile(o)}</span></a>`;
     })}`;
   };
   const used = (t) => busy.has(t.toLowerCase()) || !!stayAt(t);
-  const free = all.flatMap((x) => x.tables).filter((t) => !busy.has(t.toLowerCase())).length;
-  const total = all.flatMap((x) => x.tables).length;
-  // Opens on Running tables: every table, room or bed with an order now (22 Nov 2026).
-  ui.tSec ??= tSecMemo;
-  // Tabs: Running tables, then by kind: Private rooms, Dorms, Out House, NC (and Tables for any other section).
   const rooms = all.filter((x) => x.kind === 'rooms');
   const dorms = all.filter((x) => x.kind === 'dorms');
   const bedsOf = (x) => x.tables.filter((t) => !/ · whole$/.test(t));
-  const roomList = rooms.flatMap((x) => x.tables);
-  const bedList = dorms.flatMap(bedsOf);
-  const KIND_TAB = [['rooms', 'Private rooms'], ['dorms', 'Dorms'], ['outhouse', 'Out House'], ['nc', 'NC'], ['other', 'Tables']];
   // A bed is taken when someone stays in it, it has an order, or its dorm room has a whole-room order.
   const dormOfBed = new Map(dorms.flatMap((x) => (x.dorms ?? []).flatMap((d) => Array.from({ length: d.beds }, (_, i) => [bedName(d, i).toLowerCase(), d.name]))));
   const bedTaken = (t) => used(t) || busy.has(`${dormOfBed.get(t.toLowerCase()) ?? t} · whole`.toLowerCase());
-  const countOf = (k) => (k === 'rooms' ? `${roomList.length} · ${roomList.filter(used).length} occupied`
-    : k === 'dorms' ? `${bedList.length} beds · ${bedList.filter(bedTaken).length} taken`
-    : String(all.filter((x) => x.kind === k).reduce((n, x) => n + x.tables.length, 0)));
-  const tabList = KIND_TAB.filter(([k]) => all.some((x) => x.kind === k));
-  const running = all.flatMap((x) => x.tables).filter((t) => busy.has(t.toLowerCase()));
-  const tabs = html`<div class="secttabs" role="group" aria-label="Sections"><button type="button" data-act="tSec" data-name="running" aria-pressed="${ui.tSec === 'running'}">Running tables<span class="n">${running.length}</span></button>
-    ${tabList.map(([k, t]) => html`<button type="button" data-act="tSec" data-name="${k}" aria-pressed="${ui.tSec === k}">${t}<span class="n">${countOf(k)}</span></button>`)}</div>`;
+  // Filter chips (front mock): All, Running, To pay, Not sent, Free, each with its count.
+  ui.tF ??= tSecMemo;
+  const f = opt.only ?? ui.tF;
+  const places = all.flatMap((x) => x.tables.filter((t) => !/ · whole$/.test(t) || busy.has(t.toLowerCase())));
+  const hasState = (t, st) => ordersAt(t).some((o) => orderState(o) === st);
+  const match = (t) => (f === 'all' ? true : f === 'free' ? !busy.has(t.toLowerCase()) && !/ · whole$/.test(t) : f === 'running' ? busy.has(t.toLowerCase()) : hasState(t, f === 'pay' ? 'billed' : 'new'));
+  const cnt = (k) => places.filter((t) => (k === 'all' ? true : k === 'free' ? !busy.has(t.toLowerCase()) && !/ · whole$/.test(t) : k === 'running' ? busy.has(t.toLowerCase()) : hasState(t, k === 'pay' ? 'billed' : 'new'))).length;
+  const chips = html`<div class="fchips" role="group" aria-label="Show">${[['all', 'All'], ['running', 'Running'], ['pay', 'To pay'], ['ns', 'Not sent'], ['free', 'Free']].map(([k, t]) => html`<button type="button" class="fchip" data-act="tSec" data-name="${k}" aria-pressed="${f === k}">${t}<b>${cnt(k)}</b></button>`)}</div>`;
   // Small room types (1 or 2 rooms) share one row, where the first of them comes.
   const groups = [];
   let small = null;
-  for (const x of all.filter((y) => ui.tSec === 'running' || y.kind === ui.tSec)) {
+  for (const x of all) {
     if (x.kind === 'rooms' && x.tables.length <= 2) {
       if (small) { small.names.push(x.name); small.tables.push(...x.tables); continue; }
       small = { ...x, names: [x.name], tables: [...x.tables] }; groups.push(small); continue;
@@ -940,35 +1022,39 @@ function tableGrid() {
       <div class="tgrid ${d.beds === 4 ? 'four' : ''}">${beds.map((b, i) => cell(b, 'dorms', wholeBusy ? 'In the whole-room order' : null, bedLabel(d, i)))}</div>
       <div class="wholebtn">${cell(whole, 'dorms', bedBusy ? 'Beds have their own orders' : null, 'Order for the whole room')}</div></div>`;
   };
-  const head = (x) => {
-    const occ = x.kind === 'rooms' ? `${x.tables.filter(used).length} of ${x.tables.length} occupied` : x.kind === 'dorms' ? `${bedsOf(x).filter(bedTaken).length} of ${bedsOf(x).length} beds taken` : SECTION_NOTE[x.kind];
+  const head = (x, n) => {
+    const occ = x.kind === 'rooms' ? `${x.tables.filter(used).length} of ${x.tables.length} occupied` : x.kind === 'dorms' ? `${bedsOf(x).filter(bedTaken).length} of ${bedsOf(x).length} beds taken` : SECTION_NOTE[x.kind] || plural(n, 'table');
     return html`<div class="grouph"><h3>${x.names.join(', ')}</h3>${occ ? html`<span class="small quiet">${occ}</span>` : ''}</div>`;
   };
-  // Running tables: only what has an order, beds by their full name.
-  if (ui.tSec === 'running') {
-    for (const g of groups) g.tables = g.tables.filter((t) => busy.has(t.toLowerCase()));
-    const live = groups.filter((g) => g.tables.length);
-    // Carried over first, oldest first (24 Nov 2026), then the rest in the order of the sections.
-    const carried = live.flatMap((x) => x.tables.map((t) => [t, x.kind])).filter(([t]) => ordersAt(t).some(isCarried))
-      .sort((a, b) => ordersAt(a[0])[0].openedAt - ordersAt(b[0])[0].openedAt);
-    const carriedSet = new Set(carried.map(([t]) => t));
-    return html`<div class="sect"><h2>Tables <span class="small quiet" style="font-weight:500">· ${free} free of ${total}</span></h2></div>${tabs}
-      ${carried.length ? html`<div class="grouph"><h3>Carried over</h3><span class="small quiet">${plural(carried.length, 'table')} from an earlier day or cashier: settle these first</span></div>
-        <div class="tgrid roomgrid">${carried.map(([t, k]) => cell(t, k, null))}</div>` : ''}
-      ${live.length > 0 && running.length > carried.length ? html`<div class="grouph"><span class="small quiet">${plural(running.length - carried.length, 'running order')}, in the order of your sections</span></div>
-        <div class="tgrid roomgrid">${live.flatMap((x) => x.tables.filter((t) => !carriedSet.has(t)).map((t) => cell(t, x.kind, null)))}</div>` : carried.length ? ''
-        : html`<p class="empty">No table, room or bed has an order right now. Choose Private rooms, Dorms, Out House or NC to start one.</p>`}`;
+  // Carried over first, oldest first (24 Nov 2026): settle these before the day closes.
+  const carried = f === 'free' ? [] : groups.flatMap((x) => x.tables.map((t) => [t, x.kind])).filter(([t]) => match(t) && ordersAt(t).some(isCarried))
+    .sort((a, b) => ordersAt(a[0])[0].openedAt - ordersAt(b[0])[0].openedAt);
+  const carriedSet = new Set(carried.map(([t]) => t));
+  const body = (x) => {
+    if (x.kind === 'dorms' && f === 'all') return html`<div class="dormcards">${(x.dorms ?? []).map(dormCard)}</div>`;
+    const list = x.tables.filter((t) => match(t) && !carriedSet.has(t) && (f !== 'all' || !/ · whole$/.test(t) || busy.has(t.toLowerCase())));
+    return list.length ? html`<div class="tgrid ${x.kind === 'rooms' || x.kind === 'dorms' ? 'roomgrid' : ''}">${list.map((t) => cell(t, x.kind, null))}</div>` : '';
+  };
+  const shownGroups = groups.map((x) => [x, body(x)]).filter(([, b]) => b);
+  if (opt.only) {
+    const list = [...carried.map(([t, k]) => [t, k]), ...groups.flatMap((x) => x.tables.filter((t) => match(t) && !carriedSet.has(t)).map((t) => [t, x.kind]))];
+    return list.length ? html`<div class="tgrid">${list.map(([t, k]) => cell(t, k, null))}</div>` : html`<p class="empty">No table has an order. Tap + New order, or a table on Tables.</p>`;
   }
-  const body = (x) => (x.kind === 'dorms' ? html`<div class="dormcards">${(x.dorms ?? []).map(dormCard)}</div>`
-    : html`<div class="tgrid ${x.kind === 'rooms' ? 'roomgrid' : ''}">${x.tables.map((t) => cell(t, x.kind, null))}</div>`);
-  return html`<div class="sect"><h2>Tables <span class="small quiet" style="font-weight:500">· ${free} free of ${total}</span></h2>
-      <div class="legend" aria-hidden="true"><span><i class="free"></i>Free</span>${roomList.length || bedList.length ? html`<span><i class="stay"></i>Guest staying, no order</span>` : ''}<span><i class="new"></i>Not sent</span><span><i class="open"></i>With kitchen</span><span><i class="billed"></i>To pay</span><span><i class="tab"></i>Tab</span></div></div>
+  return html`${chips}
     ${ui.tablesFixed ? '' : html`<p class="small quiet" style="margin:-4px 0 10px">Showing tables used lately. Set your own tables, in sections, in Settings, Rooms and tables.</p>`}
-    ${tabs}
-    ${groups.map((x) => html`${all.length > 1 ? head(x) : ''}${body(x)}`)}`;
+    ${carried.length ? html`<div class="grouph"><h3>Carried over</h3><span class="small quiet">${plural(carried.length, 'table')} from an earlier day or cashier: settle these first</span></div>
+      <div class="tgrid roomgrid">${carried.map(([t, k]) => cell(t, k, null))}</div>` : ''}
+    ${shownGroups.length ? shownGroups.map(([x, b]) => html`${head(x, x.tables.length)}${b}`)
+      : carried.length ? '' : html`<p class="empty">${f === 'free' ? 'Every table has an order.' : f === 'all' ? 'No tables set up yet.' : 'None right now.'}</p>`}`;
 }
-let tSecMemo = 'running';   // the Tables tab last chosen, kept while moving between screens
-actions.tSec = (d) => { ui.tSec = tSecMemo = d.name; rerender(); };
+/** A running order's state, as the tables and the list show it: a coloured pill and its word. */
+const ORDER_TAG = (o) => {
+  const s = orderState(o);
+  if (svWorst(o.id)?.state === 'late') return ['bad', 'Slow'];
+  return { billed: ['ok', 'To pay'], new: ['warn', 'Not sent'], open: ['info', 'With kitchen'], tab: ['mute', `Tab since ${dayName(o.openedShiftDay)}`], empty: ['mute', 'Empty'] }[s] ?? ['mute', STATE_TEXT[s] ?? s];
+};
+let tSecMemo = 'running';   // the Tables filter last chosen, kept while moving between screens
+actions.tSec = (d) => { ui.tF = tSecMemo = d.name; rerender(); };
 actions.quickTable = async (d) => { const r = await api('POST', B() + '/orders', { kind: 'table', place: d.place }); go(`#/order/${r.id}`); };
 /** In-house guests, found by name, room or phone (21 Nov 2026): for room service and for putting a bill on a room. */
 function stayPicker(act, chosen, idOf) {
@@ -2035,6 +2121,16 @@ const payOf = (amountKey = 'recvAmount') => ({ mode: ui.recvMode ?? 'cash', amou
 
 const ROOM_VIEWS = [['today', 'Today'], ['chart', 'Room chart'], ['list', 'Reservations'], ['new', '+ New reservation'], ['checkin', 'Check-in'], ['house', 'Housekeeping'],
   ['audit', 'Night audit'], ['register', 'Guest register']];
+// The Rooms tabs (4 Dec 2026, from the Front mock): Today, Room chart, Reservations and Housekeeping as tabs; Check-in,
+// Night audit and Guest register under More ▾; + New reservation as a button on the right.
+const roomsNav = (v) => {
+  const href = (k) => (k === 'today' ? '#/rooms' : `#/rooms/${k}`);
+  const more = [['checkin', 'Check-in'], ['audit', 'Night audit'], ['register', 'Guest register']];
+  const onMore = more.find(([k]) => k === v);
+  return html`<nav class="tabs roomtabs" aria-label="Rooms">${[['today', 'Today'], ['chart', 'Room chart'], ['list', 'Reservations'], ['house', 'Housekeeping']].map(([k, t]) => html`<a href="${href(k)}" ${k === v ? html`aria-current="page"` : ''}>${t}${k === 'list' && inboxCount(ui.bk) ? html` <span class="status warn" title="Waiting for you">${inboxCount(ui.bk)}</span>` : ''}</a>`)}
+    <details class="topdd moredd"><summary ${onMore ? html`aria-current="page"` : ''}>${onMore ? onMore[1] : 'More'} ▾</summary><div class="tmenu">${more.map(([k, t]) => html`<a href="${href(k)}" ${k === v ? html`aria-current="page"` : ''}>${t}</a>`)}</div></details>
+</nav>`;
+};
 let pendingEdit = null;   // a reservation to change, opened in the reservation form
 async function roomsScreen(view) {
   const v = ROOM_VIEWS.some(([k]) => k === view) ? view : 'today';
@@ -2094,8 +2190,8 @@ async function roomsScreen(view) {
   }
   reopenStay = null; pendingOut = false;
   if (pendingAdv) { pendingAdv = false; actions.advNew(); }
-  rerender = () => paint(shell('#/rooms', html`${pageHead('Rooms', '')}
-    ${can('stays.edit') ? tabsNav('Rooms', ROOM_VIEWS.map(([k, t]) => [k === 'today' ? '#/rooms' : `#/rooms/${k}`, k === 'list' && inboxCount(ui.bk) ? html`${t} <span class="status warn" title="Waiting for you">${inboxCount(ui.bk)}</span>` : t, k]), v) : ''}
+  rerender = () => paint(shell('#/rooms', html`${pageHead('Rooms', dayName(me.business.shiftDay), can('stays.edit') ? html`<div class="acts"><a class="btn" href="#/rooms/checkin">Check in</a><a class="btn pri" href="#/rooms/new">+ New reservation</a></div>` : '')}
+    ${can('stays.edit') ? roomsNav(v) : ''}
     ${drawerOpen() ? html`<aside class="drawer" aria-label="Details">${moneyForms()}${ui.roomBill ? roomBillPanel(ui.roomBill) : ui.chartSel ? chartSelPanel() : ui.drawer ? ui.drawer() : ''}</aside>` : moneyForms()}
     ${!can('stays.edit') ? inHouseTable() : v === 'today' ? todayView() : v === 'chart' ? chartView() : v === 'list' ? listView() : v === 'new' ? newResView()
       : v === 'audit' ? auditView() : v === 'house' ? houseView() : v === 'register' ? registerView() : checkinView()}`));
@@ -2191,6 +2287,7 @@ function todayView() {
     ...(a?.noDate ?? []).map((x) => ({ tone: 'mute', icon: '?', title: `No check-out date: ${roomShow(x.room)} · ${x.guestName}`, sub: 'Set it with Extend stay', act: 'roomBill', id: x.id })),
     ...(a?.dirty?.length ? [{ tone: 'mute', icon: '◆', title: `${plural(a.dirty.length, 'room')} not ready`, sub: a.dirty.slice(0, 6).map((x) => `${x.room} ${x.status}`).join(' · '), act: 'goTo', href: '#/rooms/house' }] : []),
   ];
+  const ATTN_GO = (x) => (/^Past check-out/.test(x.title) ? 'Check out' : x.act === 'roomBill' ? 'Room bill' : /^Did not arrive/.test(x.title) || x.act === 'djNoShow' ? 'Check in or no-show' : x.act === 'giveRoom' ? 'Give room' : x.act === 'upLink' ? 'Link' : 'Open');
   const row = (attrs, left, right) => html`<button type="button" class="drow" ${attrs}><span class="grow">${left}</span><span class="dright">${right}</span></button>`;
   // One tile per party, closed each time the screen opens (27 Nov 2026).
   // Search (27 Nov 2026): by guest name or room, over arriving, in-house and leaving.
@@ -2199,7 +2296,9 @@ function todayView() {
   const tileHit = (t) => !rq || t.bills.some((b) => [b.head, ...b.members].some((x) => hit(x.guestName, x.room)));
   const arrivals = fd.arrivals.filter((x) => hit(x.guestName, x.roomLabels, x.rooms, x.roomType));
   const inTiles = partyTiles(fd.inHouse).filter(tileHit);
-  const outTiles = partyTiles(fd.leaving).filter(tileHit);
+  // Overdue first (4 Dec 2026): partyTiles orders by room, so sort its tiles by the earliest check-out date (room order kept within a date).
+  const tPlan = (t) => t.bills.map((b) => String(b.head.plan ?? '')).sort()[0] ?? '';
+  const outTiles = partyTiles(fd.leaving).sort((a, b) => tPlan(a).localeCompare(tPlan(b))).filter(tileHit);
   const twiceBk = new Set(dup.twice.flatMap((x) => [x.a.id, x.b.id]));
   const twiceStay = new Set(dup.twice.flatMap((x) => [x.a.stayId, x.b.stayId]).filter(Boolean));
   const dupTag = (twice) => (twice ? html`<span class="status bad">Booked twice</span> ` : '');
@@ -2208,12 +2307,14 @@ function todayView() {
     const first = t.bills[0].head;
     const dj = all.reduce((n, x) => n + (x.djuboPaise ?? 0), 0);
     const bal = all.reduce((n, x) => n + x.balancePaise, 0);
-    const right = kind === 'out' ? (bal === 0 ? html`<span class="status ok">Ready to check out</span>` : owes(bal))
+    const right = kind === 'out' ? html`${bal === 0 ? html`<span class="status ok">Ready</span>` : owes(bal)}<span class="btn sm">Check out</span>`
       : html`${dupTag(all.some((x) => twiceStay.has(x.id)))}${dj ? html`<span class="status info">Paid in Djubo ${rs(dj)}</span> ` : ''}${owes(bal - dj)}`;
     // A guest who left the room with the bill open (27 Nov 2026): still in house, tagged, until checked out.
     const left = all.some((x) => String(x.room).endsWith(' (left room)'));
-    const sub = left ? 'left the room · bill open, check out when paid' : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`;
-    const tag = left ? html` <span class="status warn">Left room</span>` : all.some((x) => (fd.autoExtended ?? []).includes(x.id)) ? html` <span class="status ok">Extended by itself</span>` : '';
+    // Past the check-out date (4 Dec 2026): a guest due out on an earlier day shows as overdue, not as leaving today.
+    const late = kind === 'out' && first.plan && first.plan < me.business.shiftDay;
+    const sub = left ? 'left the room · bill open, check out when paid' : late ? `was due out ${dayName(first.plan)} · no booking after that` : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`;
+    const tag = left ? html` <span class="status warn">Left room</span>` : late ? html` <span class="status bad">Overdue</span>` : all.some((x) => (fd.autoExtended ?? []).includes(x.id)) ? html` <span class="status ok">Extended by itself</span>` : '';
     // One tile per guest or party (27 Nov 2026): a group's beds or bills open inside its own tile.
     if (all.length === 1) return html`<div class="dtile ${left ? 'left' : ''}">${row(html`data-act="roomBill" data-id="${first.id}"`, html`<strong>${roomShow(first.room)} · ${first.guestName}${tag}</strong><small>${sub}</small>`, right)}</div>`;
     const two = t.bills.length > 1;
@@ -2238,13 +2339,14 @@ function todayView() {
       ${rq ? html`<button class="btn sm" type="button" data-act="rmQClear">Clear</button>` : ''}</div>
     <div class="today4">
       <section class="dcol attn"><div class="dch"><h2>Needs attention</h2>${items.length ? html`<span class="status ${items.some((x) => x.tone === 'bad') ? 'bad' : 'warn'}">${items.length}</span>` : html`<span class="status ok">All clear</span>`}</div>
-        ${items.length ? items.map((x) => row(html`data-act="${x.act}" data-id="${x.id ?? ''}" data-href="${x.href ?? ''}" data-o="${x.o ?? ''}"`,
-          html`<span class="ico t-${x.tone}" aria-hidden="true">${x.icon}</span><span><strong>${x.title}</strong><small>${x.sub}</small></span>`, '')) : html`<p class="empty">Nothing needs you right now.</p>`}
+        ${items.length ? items.map((x) => { const m = /^([^:]{3,40}):\s(.+)$/.exec(x.title); return row(html`data-act="${x.act}" data-id="${x.id ?? ''}" data-href="${x.href ?? ''}" data-o="${x.o ?? ''}"`,
+          html`<span class="ico t-${x.tone}" aria-hidden="true">${x.icon}</span><span>${m ? html`<span class="nak t-${x.tone}">${m[1]}</span><strong>${m[2]}</strong>` : html`<strong>${x.title}</strong>`}<small>${x.sub}</small></span>`,
+          html`<span class="btn sm">${ATTN_GO(x)}</span>`); }) : html`<p class="empty">Nothing needs you right now.</p>`}
         <div class="dfoot"><button class="btn sm" type="button" data-act="advNew">Take advance (no booking yet)</button></div></section>
       <section class="dcol"><div class="dch"><h2>Arriving</h2><span class="faint">${arrivals.length}</span></div>
         ${arrivals.length ? arrivals.map((x) => row(html`data-act="todayArrival" data-kind="${x.kind}" data-id="${x.id}"`,
           html`<strong>${x.guestName ?? 'No name'}</strong><small>${x.kind === 'reservation' ? x.rooms : `${x.roomType ?? '?'}${x.roomLabels ? ` ${x.roomLabels}` : ''}`} · till ${dayName(x.checkOut)} · ${x.kind === 'reservation' ? `${x.source}, not in Djubo` : x.channel ?? (x.source === 'mmt' ? 'MakeMyTrip' : 'Djubo')}${(() => { const c = (ui.arrivals ?? []).find((y) => y.id === x.id)?.continues; return c ? ` · already in ${c.map((y) => y.room).join(', ')}: extension` : ''; })()}</small>`,
-          html`${dupTag(twiceBk.has(x.id))}${x.djuboPaise ? html`<span class="status info">Paid in Djubo ${rs(x.djuboPaise)}</span> ` : ''}${due(x.duePaise)}`)) : html`<p class="empty">${rq ? 'No arrival matches.' : 'No more arrivals today.'}</p>`}</section>
+          html`${dupTag(twiceBk.has(x.id))}${x.djuboPaise ? html`<span class="status info">Paid in Djubo ${rs(x.djuboPaise)}</span> ` : ''}${due(x.duePaise)}<span class="btn sm">Check in</span>`)) : html`<p class="empty">${rq ? 'No arrival matches.' : 'No more arrivals today.'}</p>`}</section>
       <section class="dcol"><div class="dch"><h2>In house</h2><span class="faint">${inTiles.length}${!rq && inTiles.length !== fd.inHouse.length ? ` · ${fd.inHouse.length} rooms and beds` : ''}</span></div>
         ${inTiles.length ? inTiles.map((t) => tile(t, 'in')) : html`<p class="empty">${rq ? 'No guest in house matches.' : 'No guests in house.'}</p>`}</section>
       <section class="dcol"><div class="dch"><h2>Leaving today</h2><span class="faint">${outTiles.length}</span></div>
@@ -3774,8 +3876,8 @@ actions.speedCopy = async () => { const t = speed.copyText(ui.speedDay); try { a
 actions.speedCsv = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([speed.csv(ui.speedDay)], { type: 'text/csv' })); a.download = `pos-slow-taps-${ui.speedDay ?? 'today'}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
 actions.speedClear = () => { if (!confirm('Clear the slow-taps log on this device?')) return; speed.clear(); rerender(); };
 /** The top bar's search (30 Nov 2026): any part of a bill, receipt, room invoice or credit note number; Enter finds it. */
-const findBox = () => html`<form class="hfind" role="search"><input type="search" class="hfind-in" data-model="findQ" value="${ui.findQ ?? ''}" placeholder="Bill or receipt no."
-  aria-label="Find a bill, receipt, invoice or credit note number" autocomplete="off" enterkeyhint="search"><button type="button" data-act="findGo" data-submit hidden>Find</button></form>`;
+const findBox = () => html`<form class="hfind" role="search"><svg class="hfind-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" class="hfind-in" data-model="findQ" value="${ui.findQ ?? ''}" placeholder="Search"
+  aria-label="Search: guest, phone, room, table, or a bill, receipt or invoice number" autocomplete="off" enterkeyhint="search"><kbd class="hfind-k" aria-hidden="true">/</kbd><button type="button" data-act="findGo" data-submit hidden>Find</button></form>`;
 actions.findGo = () => {
   const q = String(ui.findQ ?? '').trim();
   if (q.length < 2) return;
@@ -3784,17 +3886,23 @@ actions.findGo = () => {
 };
 const HIST_KIND = { bill: 'Food bill', receipt: 'Receipt', invoice: 'Room invoice' };
 async function findScreen(q) {
-  const r = await api('GET', `${B()}/history/search?q=${encodeURIComponent(q)}`);
+  // One search (front mock, 4 Dec 2026): numbers of bills, receipts and invoices, and also guests, phones, rooms and
+  // tables with what is open or paid for them.
+  const [r, s] = await Promise.all([api('GET', `${B()}/history/search?q=${encodeURIComponent(q)}`),
+    can('bills.print') ? api('GET', `${B()}/search?q=${encodeURIComponent(q)}`).catch(() => null) : null]);
   const hits = r.hits;
+  const others = s ? s.open.length + s.bills.length : 0;
   const up = q.toUpperCase().replace(/\s+/g, '');
   const exact = hits.filter((x) => x.no === up || x.via === up);
   // One answer, or the one number typed in full: open it at once.
-  if (hits.length === 1 || exact.length === 1) { const h = exact[0] ?? hits[0]; location.replace(`#/history/${h.kind}/${h.id}`); return; }
-  ui.findQ = q;
-  paint(shell('#/find', html`${pageHead(`Find “${q}”`, hits.length ? `${plural(hits.length, 'number')} found` : null)}
-    ${hits.length ? html`<div class="card"><table class="t"><tbody>${hits.map((x) => html`<tr><td><a href="#/history/${x.kind}/${x.id}"><b>${x.no}</b></a></td>
+  if (exact.length === 1 || (hits.length === 1 && !others)) { const h = exact[0] ?? hits[0]; location.replace(`#/history/${h.kind}/${h.id}`); return; }
+  ui.findQ = q; ui.found = others ? s : null;
+  rerender = () => paint(shell('#/find', html`${pageHead(`Search “${q}”`, hits.length || others ? `${plural(hits.length + others, 'result')}` : null)}
+    ${ui.found ? searchResults(ui.found) : ''}
+    ${hits.length ? html`<h2 style="margin-top:16px">Numbers</h2><div class="card"><table class="t"><tbody>${hits.map((x) => html`<tr><td><a href="#/history/${x.kind}/${x.id}"><b>${x.no}</b></a></td>
       <td>${x.via ? `Credit note ${x.via}` : HIST_KIND[x.kind]}</td><td>${x.via ? '' : x.label ?? ''}</td><td class="small quiet">${dateTime(x.at)}</td><td class="num">${x.totalPaise ? rs(x.totalPaise) : ''}</td></tr>`)}</tbody></table></div>`
-      : html`<div class="msg">No bill, receipt, invoice or credit note has “${q}” in its number.</div>`}`));
+      : others ? '' : html`<div class="msg">Nothing found for “${q}”: no guest, phone, room or table, and no bill, receipt, invoice or credit note number.</div>`}`));
+  rerender();
 }
 const HIST_TONE = (state) => (/void|cancel|credit note/i.test(state) ? 'bad' : /not paid|held/i.test(state) ? 'warn' : 'ok');
 function historyView(h) {
@@ -4059,6 +4167,7 @@ let proofTimer = null;
 // The Staff app photo from the PC (1 Dec 2026), opened over the screen like on the phone.
 actions.payShot = (d) => pfView(`/api${B()}/proof/uploads/${encodeURIComponent(d.id)}/file`, 'Payment proof');
 function stopProof() { if (proofTimer) { clearInterval(proofTimer); proofTimer = null; } }
+actions.paySel = (d) => { ui.paySel = d.id && ui.paySel !== d.id ? d.id : null; rerender(); };
 const PROOF_TABS = [['', 'All'], ['diff', 'To check'], ['missing', 'No proof'], ['bills', 'Bills']];
 const PROOF_STATUS = {
   matched: ['ok', '✓ Matched'], waiting: ['warn', 'Printed, no proof yet'], missing: ['bad', 'Settled, no proof'],
@@ -4122,7 +4231,7 @@ async function paymentsScreen(tab = '') {
       : html`${{ upi: 'UPI', card: 'Card slip', bill: 'Bill photo' }[e.kind]}${e.amountPaise ? ` ${rs(e.amountPaise)}` : ''} · ${payWhen(e.sentAt)}${e.caption ? ` · “${e.caption}”` : ''}`);
     const row = (r) => {
       const [tone, label] = PROOF_STATUS[r.status] ?? PROOF_STATUS.unknown;
-      return html`<tr><td>${payWhen(r.at)}</td><td class="mono">${r.billNo && r.kind !== 'receipt' ? html`<a href="#/done/${r.key}">${r.billNo}</a>`
+      return html`<tr class="rowsel ${ui.paySel === r.key ? 'on' : ''}" data-act="paySel" data-id="${r.key}"><td>${payWhen(r.at)}</td><td class="mono">${r.billNo && r.kind !== 'receipt' ? html`<a href="#/done/${r.key}">${r.billNo}</a>`
         : r.kind === 'receipt' ? html`<a href="#/history/receipt/${r.key}" title="What this receipt was for, who took it, its print">${r.receiptNo ?? 'Receipt'}</a>`
         : r.billNo ?? 'Receipt'}</td><td>${r.label ?? ''}</td><td class="num">${rs(r.totalPaise)}</td>
         <td>${r.modes.length ? r.modes.map((m) => `${PROOF_MODE[m.mode] ?? m.mode} ${rs(m.amountPaise)}`).join(' + ') : html`<span class="quiet">not paid</span>`}</td>
@@ -4139,8 +4248,8 @@ async function paymentsScreen(tab = '') {
     };
     const cancelled = all.flatMap((d) => (d.cancelledReceipts ?? []));
     const start = me.business.shift_start_hour ?? 8;
-    const title = p.mode === 'one' ? `Payments · ${shiftName(p.day)}${p.day === today ? " (today's shift)" : ''}` : `Payments · ${shiftName(days.at(-1))} to ${shiftName(days[0])}`;
-    const bar = html`<div class="pay-bar">
+    const title = 'Payments';
+    const bar = html`<div class="pay-bar acts">
       <span class="pay-mode" role="group" aria-label="One shift or several"><button type="button" class="chip" data-act="payMode" data-v="one" aria-pressed="${p.mode === 'one'}">One day</button><button type="button" class="chip" data-act="payMode" data-v="range" aria-pressed="${p.mode === 'range'}">From–To</button></span>
       ${p.mode === 'one' ? html`<button class="btn" type="button" data-act="payStep" data-n="-1" aria-label="Previous shift">◀</button>
           <input class="in" type="date" id="payDay" value="${p.day}" max="${today}" data-act-change="payPick" data-k="day" aria-label="Shift">
@@ -4148,8 +4257,7 @@ async function paymentsScreen(tab = '') {
         : html`<label class="small pay-lab">From <input class="in" type="date" id="payFrom" value="${p.from}" max="${today}" data-act-change="payPick" data-k="from"></label>
           <label class="small pay-lab">To <input class="in" type="date" id="payTo" value="${p.to}" max="${today}" data-act-change="payPick" data-k="to"></label>
           <span class="small quiet">Up to ${PAY_MAX} days</span>`}
-      <span class="grow"></span>
-      <button class="btn ${live ? '' : 'pri'}" type="button" data-act="payToday">Today's shift</button></div>`;
+      ${live ? '' : html`<button class="btn pri" type="button" data-act="payToday">Today's shift</button>`}</div>`;
     // Proof posted in this shift for a bill of another shift (28 Nov 2026): found by the bill's number, shown apart and not
     // counted here. The bill itself is under its own shift.
     const earlierOf = (x) => {
@@ -4165,22 +4273,44 @@ async function paymentsScreen(tab = '') {
               <td>${tone ? html`<span class="status ${tone}">${label}</span>` : ''}${[...r.differences, ...r.missing].map((y) => html`<div class="small">${y}</div>`)}</td></tr>`;
           })}</tbody></table></div></section>` : '';
     };
-    const body = p.mode === 'one' ? html`<section class="panel">${tableOf(shifts[0])}</section>${earlierOf(shifts[0])}`
+    // The proof of a tapped row, in a panel on the right (4 Dec 2026, from the Money mock).
+    const sel = ui.paySel ? shifts.flatMap((x) => x.rows).find((r) => r.key === ui.paySel) : null;
+    const panel = sel ? (() => {
+      const [tone, label] = PROOF_STATUS[sel.status] ?? PROOF_STATUS.unknown;
+      return html`<aside class="spanel" aria-label="Payment proof"><header><div><b>${sel.billNo ?? sel.receiptNo ?? 'Receipt'}</b><small>${sel.label ?? ''} · ${payWhen(sel.at)}</small></div>
+        <button class="btn sm ghost" type="button" data-act="paySel" data-id="" aria-label="Close">✕</button></header>
+        <div class="sp-body"><div class="sp-row"><span>Amount</span><b>${rs(sel.totalPaise)}</b></div>
+          <div class="sp-row"><span>Paid by</span><b>${sel.modes.length ? sel.modes.map((m) => `${PROOF_MODE[m.mode] ?? m.mode} ${rs(m.amountPaise)}`).join(' + ') : 'not paid'}</b></div>
+          <div class="sp-row"><span>Proof</span>${tone ? html`<span class="status ${tone}">${label}</span>` : html`<span class="quiet small">${label}</span>`}</div>
+          ${sel.proof.length ? sel.proof.map((e) => html`<div class="sp-proof">${proofText(e)}</div>`)
+            : sel.modes.every((m) => m.mode === 'cash') && sel.modes.length ? html`<p class="small quiet">Cash: counted in the Cash book, no proof needed.</p>`
+            : html`<div class="sp-proof empty">No screenshot or slip yet. Desk staff upload it in the Staff app, Payment proof.</div>`}
+          ${[...sel.differences, ...sel.missing].length ? html`<div class="msg bad" style="display:block;margin:0">${[...sel.differences, ...sel.missing].map((x) => html`<div>${x}</div>`)}</div>` : ''}
+          <div class="row">${sel.billNo && sel.kind !== 'receipt' ? html`<a class="btn" href="#/done/${sel.key}">Open the bill</a>` : sel.kind === 'receipt' ? html`<a class="btn" href="#/history/receipt/${sel.key}">Open the receipt</a>` : ''}</div></div></aside>`;
+    })() : '';
+    const body0 = p.mode === 'one' ? html`<section class="panel">${tableOf(shifts[0])}</section>${earlierOf(shifts[0])}`
       : shifts.map((x) => html`<section class="panel"><div class="row between" style="margin-bottom:6px"><h2>${shiftName(x.d.day)} shift</h2>
           <span class="small quiet">${plural(x.rows.length, 'bill')} · ${x.c.matched} matched${x.c.missing ? html` · <b style="color:var(--bad)">${x.c.missing} no proof</b>` : ''}${x.c.diff ? ` · ${x.c.diff} to check` : ''}</span></div>
           ${tableOf(x)}</section>`);
-    paint(shell('#/payments', html`${pageHead(title, `Every bill and receipt against the proof desk staff upload in the Staff app (Payment proof): a UPI screenshot or a card slip. A shift runs ${start} am to ${start} am, so a bill after midnight belongs to the shift before.`)}
-      ${bar}
+    const body = html`<div class="withpanel ${panel ? 'open' : ''}"><div class="wp-main">${body0}</div>${panel}</div>
+      ${panel ? '' : html`<p class="small quiet" style="margin-top:8px">Tap a row to see its proof.</p>`}`;
+    // Paid by UPI or card: the money that needs a screenshot or a slip (Money mock, 4 Dec 2026).
+    const allRows = shifts.flatMap((x) => x.rows);
+    const proofModes = allRows.flatMap((r) => r.modes.filter((m) => m.mode === 'upi' || m.mode === 'card'));
+    const noProofPaise = allRows.filter((r) => r.status === 'missing').reduce((t, r) => t + r.totalPaise, 0);
+    const waitRows = allRows.filter((r) => r.status === 'waiting');
+    paint(shell('#/payments', html`${pageHead(title, `Every bill and receipt against its UPI screenshot or card slip · ${p.mode === 'one' ? `${shiftName(p.day)}${live ? ' · today' : ''}` : `${shiftName(days.at(-1))} to ${shiftName(days[0])}`}`, bar)}
       ${p.mode === 'one' && !live ? html`<p class="small quiet" style="margin:-4px 0 12px">A past shift: shown as checked now, not refreshed. Bills still unpaid show on today's shift.</p>` : ''}
       ${p.mode === 'range' ? html`<p class="small quiet" style="margin:-4px 0 12px">Shown as checked now, not refreshed. Each bill is under the shift it was printed or paid in.</p>` : ''}
       ${cancelled.length ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><b>Cancelled receipts (no proof needed)</b>${cancelled.map((x) => html`<div><span style="text-decoration:line-through">${x.receiptNo ?? 'Receipt'} · ${rs(x.totalPaise)}</span> <span class="status bad">CANCELLED</span> · ${x.who ?? ''} · ${x.reason} · by ${x.byName ?? ''}</div>`)}</div>` : ''}
       ${first.connected === false ? html`<div class="msg warn">This POS is not connected to Bookr, so no proof is shown. The bills are listed below.</div>` : ''}
       ${all.find((d) => d.error) ? html`<div class="msg warn">Bookr could not be reached (${all.find((d) => d.error).error}).${live ? ' Trying again every few seconds;' : ''} The bills are listed below.</div>` : ''}
       ${neverSeen ? html`<div class="msg warn">No payment proof can show yet. Proof comes from the Staff app: desk staff upload each UPI screenshot or card slip in Payment proof on their phones.</div>` : ''}
-      <div class="kpis">${kpi('Matched', String(n.matched), `of ${n.matched + n.missing + n.diff} paid needing proof`, 'good')}
-        ${kpi('Settled, no proof', String(n.missing), '', n.missing ? 'bad' : '')}
-        ${kpi('Printed, not paid', String(n.waiting), '', 'warn')}
-        ${kpi('To check', String(n.diff), '', n.diff ? 'bad' : '')}
+      <div class="kpis">${kpi('Paid by UPI or card', rs(proofModes.reduce((t, m) => t + m.amountPaise, 0)), plural(proofModes.length, 'payment'))}
+        ${kpi('Matched', `${n.matched} of ${n.matched + n.missing + n.diff}`, 'amount and time agree', n.matched ? 'good' : '')}
+        ${kpi('No proof', String(n.missing), n.missing ? rs(noProofPaise) : '', n.missing ? 'warn' : '')}
+        ${kpi('To check', String(n.diff), n.diff ? 'amount differs' : '', n.diff ? 'bad' : '')}
+        ${kpi('Printed, not paid', String(n.waiting), waitRows.slice(0, 2).map((r) => `${r.label ?? ''} · ${rs(r.totalPaise)}`).join(', '), n.waiting ? 'warn' : '')}
         ${(() => {
           // Round-offs (owner, 29 Nov 2026): up to ₹50 off a bill is not a difference; the shift's shorts are added up and flagged over ₹100.
           const ro = shifts.reduce((t, x) => ({ s: t.s + (x.d.roundOff?.shortPaise ?? 0), o: t.o + (x.d.roundOff?.overPaise ?? 0), n: t.n + (x.d.roundOff?.count ?? 0), f: t.f || !!x.d.roundOff?.flag }), { s: 0, o: 0, n: 0, f: false });
@@ -4188,8 +4318,9 @@ async function paymentsScreen(tab = '') {
         })()}</div>
       ${live && first.reading ? html`<p class="small quiet">${first.reading} photo${first.reading === 1 ? ' is' : 's are'} being read.</p>` : ''}
       ${tabsNav('Payments', PROOF_TABS.map(([k, t]) => [k === 'bills' && p.mode === 'one' ? `#/payments/bills/${p.day}` : k ? `#/payments/${k}` : '#/payments',
-        k && n[k] ? html`${t} <span class="status bad">${n[k]}</span>` : t, k]), tab)}
-      ${body}`));
+        k && n[k] ? html`${t} <span class="tcount">${n[k]}</span>` : !k ? html`${t} <span class="tcount">${allRows.length}</span>` : t, k]), tab)}
+      ${body}
+      <p class="small quiet">A shift runs ${start} am to ${start} am, so a bill after midnight belongs to the shift before. Desk staff upload proof in the Staff app, Payment proof.</p>`));
   };
   rerender();
   // Today's shift only: asks again every 12 seconds while this screen is open and the window is in front.
@@ -4278,31 +4409,64 @@ actions.bDayGo = () => go(`#/payments/bills/${ui.bDay ?? me.business.shiftDay}`)
 
 async function creditScreen() {
   await load('credit', 'payAccounts');
-  rerender = () => paint(shell('#/credit', html`${pageHead('Credit', 'Credit accounts: what each owes, how old it is, and payments.')}
-    ${cache.credit.length ? html`<div class="kpis">${kpi('Owed to you', rs(cache.credit.reduce((t, a) => t + Math.max(0, a.balancePaise), 0)), plural(cache.credit.filter((a) => a.balancePaise > 0).length, 'account'))}
-      ${kpi('Unpaid over 30 days', String(cache.credit.filter((a) => (a.oldestDays ?? 0) > 30).length), 'accounts', cache.credit.some((a) => (a.oldestDays ?? 0) > 30) ? 'bad' : '')}
-      ${kpi('Advances held', rs(cache.credit.reduce((t, a) => t + Math.max(0, -a.balancePaise), 0)))}</div>` : ''}
+  rerender = () => {
+    // Credit (Money mock, 4 Dec 2026): four numbers, chips by kind, how much of each limit is used.
+    const cr = cache.credit;
+    const old = cr.filter((a) => a.balancePaise > 0 && (a.oldestDays ?? 0) > 30);
+    const near = cr.filter((a) => a.creditLimitPaise && a.balancePaise >= a.creditLimitPaise * 0.8);
+    const adv = cr.filter((a) => a.balancePaise < 0);
+    const F = { all: (a) => a.balancePaise !== 0, owes: (a) => a.balancePaise > 0, old: (a) => a.balancePaise > 0 && (a.oldestDays ?? 0) > 30, adv: (a) => a.balancePaise < 0 };
+    const f = ui.crF ?? 'all';
+    const chip = (k, t) => html`<button type="button" class="fchip" data-act="pick" data-k="crF" data-id="${k}" aria-pressed="${f === k}">${t}<b>${cr.filter(F[k]).length}</b></button>`;
+    paint(shell('#/credit', html`${pageHead('Credit', 'Who owes, how long, and their limit')}
+    ${cr.length ? html`<div class="kpis">${kpi('Owed to you', rs(cr.reduce((t, a) => t + Math.max(0, a.balancePaise), 0)), plural(cr.filter((a) => a.balancePaise > 0).length, 'account'))}
+      ${kpi('Unpaid over 30 days', rs(old.reduce((t, a) => t + a.balancePaise, 0)), plural(old.length, 'account'), old.length ? 'bad' : '')}
+      ${kpi('Near the limit', String(near.length), near[0] ? `${near[0].name} · ${Math.round((near[0].balancePaise / near[0].creditLimitPaise) * 100)}%` : '80% of the limit or more', near.length ? 'warn' : '')}
+      ${kpi('Advances held', rs(adv.reduce((t, a) => t - a.balancePaise, 0)), plural(adv.length, 'account'))}</div>` : ''}
     ${moneyForms()}
+    <div class="withpanel ${ui.crSel ? 'open' : ''}"><div class="wp-main">
     <section class="panel">${ui.recv || ui.refund ? '' : errorBox()}
-      <div class="row" style="margin-bottom:8px"><input class="in" type="search" data-model="crQ" data-live value="${ui.crQ ?? ''}" placeholder="Search name or phone" aria-label="Search credit accounts" style="flex:0 1 320px"></div>
-      <div class="scroll"><table class="t cards"><thead><tr><th data-sort>Name</th><th class="num" data-sort>Owes</th><th class="num" data-sort>Oldest unpaid</th><th class="num" data-sort>Limit</th><th></th></tr></thead><tbody>
-        ${cache.credit.length ? '' : html`<tr><td colspan="5"><p class="empty">No credit accounts yet. One is made when a bill is settled on credit.</p></td></tr>`}
-        ${crRows(cache.credit.filter((a) => a.balancePaise !== 0))}
+      <div class="row" style="margin-bottom:10px;gap:10px;flex-wrap:wrap"><input class="in" type="search" data-model="crQ" data-live value="${ui.crQ ?? ''}" placeholder="Search name or phone" aria-label="Search credit accounts" style="flex:0 1 320px">
+        <div class="fchips" style="margin:0">${chip('all', 'All')}${chip('owes', 'Owes')}${chip('old', 'Over 30 days')}${chip('adv', 'Advances')}</div></div>
+      <div class="scroll"><table class="t cards"><thead><tr><th data-sort>Account</th><th class="num" data-sort>Owes</th><th class="num" data-sort>Oldest unpaid</th><th>Limit used</th><th></th></tr></thead><tbody>
+        ${cr.length ? '' : html`<tr><td colspan="5"><p class="empty">No credit accounts yet. One is made when a bill is settled on credit.</p></td></tr>`}
+        ${crRows(cr.filter(F[f]))}
       </tbody></table></div>
       ${((settled) => (settled.length ? html`<details class="cr-settled" ${ui.crQ ? 'open' : ''}><summary>Settled (${settled.length}): owe nothing now</summary>
         <div class="scroll"><table class="t cards"><tbody>${crRows(settled)}</tbody></table></div></details>` : ''))(cache.credit.filter((a) => a.balancePaise === 0))}
-      <p class="small quiet">New credit accounts are made at the settle screen. Every payment prints a numbered receipt. A negative amount owed is an advance.</p>
-    </section>`));
+      <p class="small quiet">New credit accounts are made at the settle screen. Every payment prints a numbered receipt. A negative amount owed is an advance. Tap an account to see its bills and payments.</p>
+    </section></div>${crPanel()}</div>`));
+  };
   rerender();
+}
+// An account's bills and payments (4 Dec 2026, from the Money mock), in a panel on the right.
+actions.crSel = async (d) => {
+  if (!d.id || ui.crSel?.account?.id === d.id) { ui.crSel = null; rerender(); return; }
+  ui.crSel = await api('GET', `${B()}/debtors/${d.id}`); ui.statement = ui.crSel; rerender();
+};
+function crPanel() {
+  const st = ui.crSel;
+  if (!st) return '';
+  const a = (cache.credit ?? []).find((x) => x.id === st.account.id) ?? st.account;
+  const kind = { charge: 'Bill', receipt: 'Payment', advance: 'Advance paid', advance_used: 'Advance used on bill', refund: 'Advance refunded' };
+  const bal = st.entries.reduce((t, e) => t + e.amountPaise, 0);
+  return html`<aside class="spanel" aria-label="Account"><header><div><b>${a.name}</b><small>${a.phone ?? ''}${a.creditLimitPaise ? ` · limit ${rs(a.creditLimitPaise)}` : ''}</small></div>
+      <button class="btn sm ghost" type="button" data-act="crSel" data-id="" aria-label="Close">✕</button></header>
+    <div class="sp-body"><div class="sp-big"><span>${bal < 0 ? 'Advance held' : 'Owes'}</span><b>${rs(Math.abs(bal))}</b></div>
+      <div class="sp-ledger">${st.entries.length ? [...st.entries].reverse().slice(0, 30).map((e) => html`<div><span class="quiet">${dayName(new Date(e.at).toISOString().slice(0, 10))}</span>
+        <span>${kind[e.kind] ?? e.kind}${e.billNo ? ` · ${e.billNo}` : e.receiptNo ? ` · ${e.receiptNo}` : ''}</span><b style="${e.amountPaise < 0 ? 'color:var(--go)' : ''}">${e.amountPaise < 0 ? '− ' : ''}${rs(Math.abs(e.amountPaise))}</b></div>`)
+        : html`<p class="small quiet" style="padding:8px">Nothing yet.</p>`}</div>
+      ${can('debtors.receive') ? html`<button class="btn pri" type="button" data-act="recv" data-id="${a.id}" data-n="${a.name}">Take a payment</button>` : ''}
+      <button class="btn" type="button" data-act="printStatement">Print statement</button></div></aside>`;
 }
 /** The Credit page's rows (28 Nov 2026: A to Z whatever the capitals; "Today" and "Yesterday" for the newest unpaid). */
 function crRows(list) {
   const q = String(ui.crQ ?? '').toLowerCase();
   const age = (d) => (d === 0 ? 'Today' : d === 1 ? 'Yesterday' : plural(d, 'day'));
-  return list.filter((a) => !q || `${a.name} ${a.phone ?? ''}`.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })).map((a) => html`<tr>
+  return list.filter((a) => !q || `${a.name} ${a.phone ?? ''}`.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })).map((a) => html`<tr class="rowsel ${ui.crSel?.account?.id === a.id ? 'on' : ''}" data-act="crSel" data-id="${a.id}">
           <td data-label="Name"><strong>${a.name}</strong>${a.phone ? html`<div class="small quiet">${a.phone}</div>` : ''}</td><td class="num" data-label="Owes" data-v="${a.balancePaise}">${rs(a.balancePaise)}</td>
           <td class="num" data-label="Oldest unpaid" data-v="${a.oldestDays ?? -1}">${a.oldestDays === null || a.oldestDays === undefined ? '—' : html`<span class="status ${a.oldestDays > 30 ? 'bad' : a.oldestDays > 7 ? 'warn' : 'mute'}">${age(a.oldestDays)}</span>`}</td>
-          <td class="num" data-label="Limit">${a.creditLimitPaise ? rs(a.creditLimitPaise) : '—'}</td>
+          <td data-label="Limit used">${a.creditLimitPaise && a.balancePaise > 0 ? ((pc) => html`<div class="lbar ${pc >= 80 ? 'bad' : pc >= 50 ? 'warn' : ''}"><i style="width:${Math.min(100, pc)}%"></i></div><div class="small quiet">${pc}% of ${rs(a.creditLimitPaise)}</div>`)(Math.round((a.balancePaise / a.creditLimitPaise) * 100)) : a.creditLimitPaise ? html`<span class="small quiet">limit ${rs(a.creditLimitPaise)}</span>` : html`<span class="quiet">—</span>`}</td>
           <td class="act"><div class="row">${can('debtors.receive') ? html`<button class="btn pri" type="button" data-act="recv" data-id="${a.id}" data-n="${a.name}">Take payment</button>` : ''}
             ${a.balancePaise < 0 && can('debtors.receive') ? html`<button class="btn" type="button" data-act="refundAsk" data-id="${a.id}" data-n="${a.name}" data-max="${-a.balancePaise}">Refund advance</button>` : ''}</div></td></tr>`);
 }
@@ -4541,62 +4705,59 @@ async function shiftScreen() {
     const upiIn = [...s.byMode, ...s.receipts].filter((m) => m.mode === 'upi').reduce((t, m) => t + m.paise, 0) - tkBack(s, 'upi');
     const billedPaise = s.billed.reduce((t, b) => t + b.paise, 0);
     const openPaise = s.openOrders.reduce((t, o) => t + o.paise, 0);
-    paint(shell('#/shift', html`${pageHead(`Day close · ${dayName(s.shiftDay)}`, ui.countOn ? `The day runs ${me.business.shift_start_hour} am to ${me.business.shift_start_hour} am. Count the drawer, check the day, then close it. Closing does not change who holds the drawer.`
-        : `The day runs ${me.business.shift_start_hour} am to ${me.business.shift_start_hour} am. Check what is pending and today's takings, then close the day. It closes by itself at ${me.business.shift_start_hour} am if nobody does.`)}
-      ${ui.countOn ? '' : html`<div class="kpis">${kpi('Money in today', rs(moneyIn), `cash ${rs(cashIn)} · UPI ${rs(upiIn)}`)}
-        ${kpi('Bills printed', String(s.billed.reduce((t, b) => t + b.n - b.voids, 0)), `${rs(billedPaise)}${s.unpaidBills.length ? ` · ${plural(s.unpaidBills.length, 'bill')} not paid` : s.billed.length ? ' · all paid' : ''}`)}
-        ${kpi('Tables carried on', String(s.openOrders.length), s.openOrders.length ? `${rs(openPaise)} open` : 'none open')}
-        ${ui.overdue.length ? kpi('Open since an earlier day', String(ui.overdue.length), 'clear before closing', 'bad') : ''}</div>`}
-      ${ui.countOn ? html`<div class="kpis">${kpi('Cash drawer', ui.dz ? ui.dz.holder : 'Nobody yet', ui.dz ? `since ${dateTime(ui.dz.since)}` : 'starts with the next cash')}
-        ${kpi('Float kept', ui.floatSet ? rs(ui.floatSet) : 'Not set', ui.floatSet ? 'the rest goes to the safe' : 'set it in Settings, Staff')}
-        ${kpi('Tables carried on', String(carried.length), carried.length ? 'into the next day, with their holder' : 'none open')}
-        ${ui.overdue.length ? kpi('Open since an earlier day', String(ui.overdue.length), 'clear before closing', 'bad') : ''}</div>` : ''}
-      ${!ui.countOn && s.openOrders.length ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><strong>${plural(s.openOrders.length, 'table')} still open · ${rs(openPaise)}</strong>
-        <div class="small">${[...s.openOrders].sort((a, b) => b.paise - a.paise).map((o) => `${o.place} ${rs(o.paise)}`).join(' · ')}. They carry into ${dayName(addDays(s.shiftDay, 1))}; their sale counts on the day the bill prints.</div>
-        <div class="row" style="margin-top:6px"><a class="btn" href="#/">Go to Tables</a></div></div>` : ''}
-      ${ui.notIn.length && can('stays.edit') ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><strong>Arrivals not checked in: ${ui.notIn.length}</strong> · check each in (late, if the guest has left), or mark a no-show.
-        <div class="small">${ui.notIn.slice(0, 12).map((x) => `${x.guestName ?? 'No name'}${x.roomLabels ? ` (${x.roomLabels})` : ''} · ${dayName(x.checkIn)}`).join(' · ')}${ui.notIn.length > 12 ? ` · and ${ui.notIn.length - 12} more` : ''}</div>
-        <div class="row" style="margin-top:6px"><a class="btn" href="#/rooms/checkin">Go to Check-in</a><a class="btn ghost" href="#/rooms/audit">Night audit (no-shows)</a></div></div>` : ''}
-      ${ui.countOn && ui.last && !ui.last.countedAt ? html`<section class="panel blockers"><div class="bh"><h2>${dayName(ui.last.shiftDay)} closed by itself</h2><span class="status warn">Drawer not counted</span></div>
-        <p class="small">It closed at ${dateTime(ui.last.closedAt)}. Its cash is still in ${ui.dz ? `${ui.dz.holder}'s` : 'the'} drawer: count it now, or it is counted at the next handover.</p>
-        <div class="row"><a class="btn pri" href="#/cashbook">Count the drawer now (Cash book)</a></div></section>` : ''}
-      ${block ? html`<section class="panel blockers"><div class="bh"><h2>Before you close</h2><span class="status bad">${block}</span></div>
-        ${(s.waitingRoom ?? []).length ? html`<div class="msg bad" style="display:block"><strong>Waiting for a room: ${s.waitingRoom.map((x) => x.guestName).join(', ')}</strong>
-          <div class="small">Checked in with no room yet. Give each a room (Rooms › Today, Give room) before the day closes.</div>
-          <div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}
-        ${(() => {
-          // Rent till today means they leave today (28 Nov 2026): not "no rent" until they are still here at the close.
-          const past = (s.notCharged ?? []).filter((x) => x.coveredTo < s.shiftDay);
-          const leaving = (s.notCharged ?? []).filter((x) => x.coveredTo >= s.shiftDay);
-          const names = (l) => l.map((x) => `${x.room} · ${x.guestName}`).join(', ');
-          return html`${past.length ? html`<div class="msg bad" style="display:block"><strong>No rent for tonight: ${names(past)}</strong>
-            <div class="small">Staying past their booking (rent till ${past.map((x) => dayName(x.coveredTo)).join(', ')}). Extend in Djubo (the rent comes with its email, and Continue a new booking), or a manager extends without Djubo.</div>
-            <div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}
-          ${leaving.length ? html`<div class="msg warn" style="display:block"><strong>Leaving today, not checked out yet: ${names(leaving)}</strong>
-            <div class="small">Check each out when they leave. If one stays tonight, extend in Djubo or a manager extends without Djubo. The day can't close while they are still in house without rent for tonight.</div>
-            <div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}`;
-        })()}
-        ${djOpen.length ? html`<div class="msg warn" style="display:block"><strong>Taken in Djubo today, how it was paid not picked: ${plural(djOpen.length, 'payment')} · ${rs(djOpen.reduce((t, x) => t + x.amountPaise, 0))}</strong>
-          <div class="small">Pick Cash, UPI or Card for each, in "Taken in Djubo today" below.</div></div>` : ''}
-        ${ui.overdue.length ? html`<div class="msg bad" style="display:block"><strong>Open since an earlier day:</strong> ${ui.overdue.map((o) => `${o.place}${o.bill_no ? ` (${o.bill_no})` : ''} · since ${dayName(o.since)}`).join(', ')}
-          <div class="small">Take payment, post to a room, put on credit, or void with a manager. <a href="#/">Go to Tables</a></div></div>` : ''}
-        ${s.notInDjubo?.length ? html`<div class="msg bad" style="display:block"><strong>Reservations made here, not in Djubo yet: ${s.notInDjubo.length}</strong>
-          ${s.notInDjubo.map((x) => html`<div class="small">${x.guestName} · ${x.rooms} · ${dayName(x.checkIn)} → ${dayName(x.checkOut)}${x.madeBy ? ` · made by ${x.madeBy}` : ''}</div>`)}
-          <div class="small">Enter them in Djubo, or give a reason below.</div><div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}
-        ${s.deskMissing?.length ? html`<div class="msg bad" style="display:block"><strong>Taken at reception in Djubo, not in the POS: ${rs(s.deskMissing.reduce((t, x) => t + x.pendingPaise, 0))}</strong>
-          ${s.deskMissing.map((x) => html`<div class="small">Djubo ${x.extRef} · ${x.guestName ?? ''} · ${x.enteredBy ?? ''}, ${time(x.at)} · ${rs(x.pendingPaise)}</div>`)}
-          <div class="small">Take it in Rooms so a receipt prints, or give a reason below.</div><div class="row" style="margin-top:6px"><a class="btn" href="#/rooms">Go to Rooms</a></div></div>` : ''}
-      </section>` : ''}
-      ${(s.djubo ?? []).length ? html`<section class="panel" style="margin-bottom:12px"><div class="row between"><h2>Taken in Djubo today · ${rs(s.djubo.reduce((t, x) => t + x.amountPaise, 0))}</h2>${djOpen.length ? html`<span class="status warn">${djOpen.length} to pick</span>` : html`<span class="status ok">All picked</span>`}</div>
+    // The day close in 3 steps (4 Dec 2026, from the Money mock): clear what is open, count the drawer, close the day.
+    const stepOf = (n, t, state, note) => html`<li class="dstep ${state}"><span class="sn">${state === 'done' ? '✓' : n}</span><span><b>${t}</b><small>${note}</small></span></li>`;
+    const steps = ui.closed ? '' : html`<ol class="dsteps" aria-label="Steps to close the day">
+      ${stepOf(1, 'Clear what is still open', block ? 'now' : 'done', block ? `${plural(block, 'thing')} below` : 'nothing left open')}
+      ${ui.countOn ? stepOf(2, 'Count the drawer', block ? 'wait' : 'now', 'blind: the total shows after you count') : ''}
+      ${stepOf(ui.countOn ? 3 : 2, 'Close the day', block ? 'wait' : ui.countOn ? 'wait' : 'now', 'sends the day to Bookr')}</ol>`;
+    // Step 1's list (Money mock, 4 Dec 2026): everything still open, each with the one button that clears it.
+    const past = (s.notCharged ?? []).filter((x) => x.coveredTo < s.shiftDay);
+    const leaving = (s.notCharged ?? []).filter((x) => x.coveredTo >= s.shiftDay);
+    const it = (tone, text, btn) => html`<div class="dcl"><span class="ico t-${tone}" aria-hidden="true">!</span><span class="grow">${text}</span>${btn}</div>`;
+    const open = [
+      ...(s.waitingRoom ?? []).map((x) => it('bad', html`<b>${x.guestName}</b> · checked in, waiting for a room`, html`<a class="btn sm" href="#/rooms">Give room</a>`)),
+      ...past.map((x) => it('bad', html`<b>${x.room} · ${x.guestName}</b> · no rent for tonight (rent till ${dayName(x.coveredTo)}): extend in Djubo`, html`<button class="btn sm" type="button" data-act="counterBill" data-id="${x.stayId}">Room bill</button>`)),
+      ...leaving.map((x) => it('warn', html`<b>${x.room} · ${x.guestName}</b> · leaving today, not checked out`, html`<button class="btn sm" type="button" data-act="counterBill" data-id="${x.stayId}">Check out</button>`)),
+      ...ui.overdue.map((o) => it('bad', html`<b>${o.place}${o.bill_no ? ` ${o.bill_no}` : ''}</b> · open since ${dayName(o.since)}`, o.id ? html`<a class="btn sm" href="#/order/${o.id}">Open it</a>` : '')),
+      ...(djOpen.length ? [it('warn', html`<b>Taken in Djubo today: ${plural(djOpen.length, 'payment')} · ${rs(djOpen.reduce((t, x) => t + x.amountPaise, 0))}</b> · pick Cash, UPI or Card for each`, html`<a class="btn sm" href="#djubo-today">Pick below</a>`)] : []),
+      ...(s.notInDjubo ?? []).map((x) => it('bad', html`<b>${x.guestName} · ${x.rooms}</b> · reservation made here, not in Djubo yet${x.madeBy ? ` (made by ${x.madeBy})` : ''}`, html`<a class="btn sm" href="#/rooms">Open</a>`)),
+      ...(s.deskMissing ?? []).map((x) => it('bad', html`<b>Djubo ${x.extRef} · ${x.guestName ?? ''} · ${rs(x.pendingPaise)}</b> · taken at reception, not in the POS`, html`<a class="btn sm" href="#/rooms">Take it</a>`)),
+      ...(can('stays.edit') ? ui.notIn.map((x) => it('warn', html`<b>${x.guestName ?? 'No name'}${x.roomLabels ? ` · ${x.roomLabels}` : ''}</b> · arriving ${dayName(x.checkIn)}, not checked in`, html`<a class="btn sm" href="#/rooms/checkin">Check in or no-show</a>`)) : []),
+    ];
+    const stepCard = (n, title, state, body) => html`<section class="dcs ${state}"><span class="sn">${state === 'done' ? '✓' : n}</span><div class="grow"><div class="dcs-h"><h2>${title}</h2>
+      <span class="status ${state === 'done' ? 'ok' : state === 'now' ? 'warn' : 'mute'}">${state === 'done' ? 'Done' : state === 'now' ? 'To do' : `After step ${n - 1}`}</span></div>${body}</div></section>`;
+    const modeSum = (m) => [...s.byMode, ...s.receipts].filter((x) => x.mode === m).reduce((t, x) => t + x.paise, 0) - (['cash', 'upi', 'card'].includes(m) ? tkBack(s, m) : 0);
+    const billsN = s.billed.reduce((t, b) => t + b.n - b.voids, 0);
+    paint(shell('#/shift', html`${pageHead('Day close', `${dayName(s.shiftDay)} · the day runs ${me.business.shift_start_hour} am to ${me.business.shift_start_hour} am`)}
+      ${ui.countOn && ui.last && !ui.last.countedAt ? html`<div class="msg warn" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px"><span class="grow"><strong>${dayName(ui.last.shiftDay)} closed by itself</strong> at ${dateTime(ui.last.closedAt)}, drawer not counted. Its cash is still in ${ui.dz ? `${ui.dz.holder}'s` : 'the'} drawer.</span>
+        <a class="btn" href="#/cashbook">Count it (Cash book)</a></div>` : ''}
+      ${ui.closed ? html`<div class="msg ok">Closed at ${dateTime(ui.closed.closedAt)} · counted ${rs(ui.closed.countedPaise)} · difference ${rs(ui.closed.differencePaise)}</div>` : html`<div class="dcgrid"><div class="dcsteps">
+        ${stepCard(1, 'Clear what is still open', open.length ? 'now' : 'done', open.length ? html`<div class="dclist">${open}</div>` : html`<p class="small quiet">Nothing is left open.${carried.length ? ` ${plural(carried.length, 'table')} carry into ${dayName(addDays(s.shiftDay, 1))} with their holder.` : ''}</p>`)}
+        ${ui.countOn ? stepCard(2, 'Count the drawer', block ? 'wait' : 'now', html`<p class="small quiet">${ui.dz ? `${ui.dz.holder} counts the notes.` : 'Nobody holds the drawer yet.'} Blind: what the drawer should hold shows only after the count.</p>
+          ${block ? '' : html`<div class="row"><a class="btn pri" href="#/cashbook">Count in the Cash book</a></div>`}`) : ''}
+        ${stepCard(ui.countOn ? 3 : 2, 'Close the day', block ? 'wait' : ui.countOn ? 'wait' : 'now', ui.countOn
+          ? html`<p class="small quiet">Sends the day to Bookr: sales, payments, the drawer count and what is carried over. Tables still running go into the next day with their holder. The day is closed with the count, in the Cash book.${Date.now() < ui.endsAt ? ` It closes by itself at ${time(ui.endsAt)} if nobody does.` : ''}</p>`
+          : html`<form>${errorBox()}<p class="small quiet">Closes ${dayName(s.shiftDay)} now and starts ${dayName(addDays(s.shiftDay, 1))}.${s.openOrders.length ? ` The ${plural(s.openOrders.length, 'open table')} carry on.` : ''} No drawer count (turned off in Settings, Staff).</p>
+            ${s.notInDjubo?.length ? html`<label class="f">Why ${plural(s.notInDjubo.length, 'reservation')} made here ${s.notInDjubo.length === 1 ? 'is' : 'are'} not in Djubo yet (required)<input class="in" data-model="djuboReason" value="${ui.djuboReason ?? ''}"></label>` : ''}
+            ${s.deskMissing?.length ? html`<label class="f">Why reception's Djubo payments are not in the POS (required)<input class="in" data-model="deskReason" value="${ui.deskReason ?? ''}" placeholder="e.g. Entered in Djubo by mistake"></label>` : ''}
+            <button class="btn pri" type="submit" data-act="closeShift" data-submit ${ui.overdue.length || djOpen.length || (s.notCharged ?? []).length || (s.waitingRoom ?? []).length ? 'disabled' : ''}>Close ${dayName(s.shiftDay)}</button></form>`)}
+      </div>
+      <section class="card dcso"><header><h2>The day so far</h2><small>${dayName(s.shiftDay)}</small></header><div class="sums" style="padding:6px 16px 12px">
+        <div class="big"><span>Bills printed · ${billsN}</span><span>${rs(billedPaise)}</span></div>
+        ${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card'], ['credit', 'On credit'], ['room', 'Posted to rooms']].map(([m, t]) => html`<div><span>${t}</span><span>${rs(modeSum(m))}</span></div>`)}
+        <div><span>Running tables carried over</span><span>${carried.length}</span></div>
+        ${ui.countOn ? html`<div><span>Float left in the drawer</span><span>${ui.floatSet ? rs(ui.floatSet) : 'not set'}</span></div>` : ''}
+        ${s.unpaidBills.length ? html`<div><span>Bills printed, not paid</span><span>${s.unpaidBills.length}</span></div>` : ''}</div></section></div>`}
+      ${(s.djubo ?? []).length ? html`<section class="panel" id="djubo-today" style="margin-bottom:12px"><div class="row between"><h2>Taken in Djubo today · ${rs(s.djubo.reduce((t, x) => t + x.amountPaise, 0))}</h2>${djOpen.length ? html`<span class="status warn">${djOpen.length} to pick</span>` : html`<span class="status ok">All picked</span>`}</div>
         <p class="small quiet" style="margin:0">Marked in Djubo today by reception (not the booking team or the OTAs), for any stay date. Counted in today's takings once you pick how each was paid; the day can't close before.</p>
         ${s.djubo.map(djRow)}</section>` : ''}
       ${(s.advancesHeld ?? []).length ? html`<section class="panel" style="margin-bottom:12px"><div class="row between"><h2>Restaurant advances held · ${rs(s.advancesHeld.reduce((t, x) => t + x.leftPaise, 0))}</h2><span class="small quiet">not used on a bill yet</span></div>
         ${s.advancesHeld.map((x) => html`<div class="line" style="gap:8px;border-top:1px solid var(--line);padding:6px 0"><span class="grow small"><strong>${x.guestName}</strong> · ${x.orderId ? x.place : `party ${dayName(x.partyDay)}${x.partyTime ? `, ${x.partyTime}` : ''}`} · ${x.receipts ?? ''}</span><span class="num">${rs(x.leftPaise)}</span></div>`)}
         <p class="small quiet" style="margin:4px 0 0">Counted in takings on the day each was taken; using it on a bill later is not counted again.</p></section>` : ''}
       ${carried.length ? html`<p class="small quiet" style="margin-bottom:12px">Carrying into ${dayName(addDays(s.shiftDay, 1))}: ${carried.join(', ')}. Their sale stays on the day the bill was printed; the money counts when paid.</p>` : ''}
-      <div class="two rev">
+      <div class="dctk">
       <section class="panel"><div class="row between"><h2>Takings</h2><div class="chips"><a class="chip" href="#/shift/takings/${addDays(s.shiftDay, -1)}">Earlier days</a>${[['close', 'Close'], ['detail', 'Breakdown']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${(ui.tkTab ?? 'close') === k}" data-act="pick" data-k="tkTab" data-id="${k}">${t}</button>`)}</div></div>
-        ${ui.closed ? html`<div class="msg ok">Closed at ${dateTime(ui.closed.closedAt)} · counted ${rs(ui.closed.countedPaise)} · difference ${rs(ui.closed.differencePaise)}</div>` : ''}
         ${(ui.tkTab ?? 'close') === 'close' ? takingsClose(s) : html`${takingsTable(s)}
         <div class="sums">${s.billed.map((b) => html`<div><span>${b.entity}: ${b.first} to ${b.last}${b.voids ? ` (${b.voids} void)` : ''}</span><span>${rs(b.paise)}</span></div>`)}</div>
         <div class="sums">${s.events.map((e) => html`<div><span>${{ void: 'Voids', reprint: 'Reprints', kot_cancel: 'Cancelled KOT lines', discount: 'Discounts', comp: 'Complimentary', limit_warning: 'Limit warnings', credit_note: 'Credit notes', stock_waste: 'Stock breakage', stock_count: 'Stock count variances' }[e.kind]}</span><span>${e.n} · ${rs(e.paise)}</span></div>`)}</div>
@@ -4608,15 +4769,6 @@ async function shiftScreen() {
         `}
         ${ui.closed ? '' : html`<p class="small quiet">Cash paid out and cash received that is not a bill are entered in the <a href="#/cashbook">Cash book</a>.</p>`}
       </section>
-      ${ui.closed || ui.countOn ? '' : html`<form class="panel"><h2>Close the day</h2>${errorBox()}
-        <p class="small quiet">Closes ${dayName(s.shiftDay)} now and starts ${dayName(addDays(s.shiftDay, 1))}.${s.openOrders.length ? ` The ${plural(s.openOrders.length, 'open table')} carry on.` : ''} No drawer count (turned off in Settings, Staff).</p>
-        ${s.notInDjubo?.length ? html`<label class="f">Why ${plural(s.notInDjubo.length, 'reservation')} made here ${s.notInDjubo.length === 1 ? 'is' : 'are'} not in Djubo yet (required)<input class="in" data-model="djuboReason" value="${ui.djuboReason ?? ''}"></label>` : ''}
-        ${s.deskMissing?.length ? html`<label class="f">Why reception's Djubo payments are not in the POS (required)<input class="in" data-model="deskReason" value="${ui.deskReason ?? ''}" placeholder="e.g. Entered in Djubo by mistake"></label>` : ''}
-        <button class="btn pri" type="submit" data-act="closeShift" data-submit ${ui.overdue.length || djOpen.length || (s.notCharged ?? []).length || (s.waitingRoom ?? []).length ? 'disabled' : ''}>Close the day</button>${djOpen.length ? html`<p class="small" style="color:var(--warn)">Pick how the ${plural(djOpen.length, 'Djubo payment')} ${djOpen.length === 1 ? 'was' : 'were'} paid first (above).</p>` : ''}</form>`}
-      ${ui.closed || !ui.countOn ? '' : html`<section class="panel"><h2>Count the drawer and close the day</h2>${errorBox()}
-        <p>The drawer is counted (the total) and the day closed in the <strong>Cash book</strong>. Clear what is listed here first.</p>
-        <div class="row"><a class="btn pri" href="#/cashbook">Count and close in the Cash book</a></div>
-        <p class="small quiet">${Date.now() < ui.endsAt ? `The day ends at ${time(ui.endsAt)} (${dayName(addDays(s.shiftDay, 1))}) and closes by itself then if nobody closes it; the drawer is counted after in the Cash book.` : ''}</p></section>`}
       ${(ui.last?.noRent ?? []).length ? html`<div class="msg bad" style="display:block;margin-top:14px"><strong>${dayName(ui.last.shiftDay)} closed by itself with no rent for: ${ui.last.noRent.map((x) => `${x.room} · ${x.guestName} (rent till ${dayName(x.coveredTo)})`).join(', ')}</strong>
         <div class="small">Get the nights into Djubo (the rent comes with its email), or a manager extends without Djubo.</div></div>` : ''}
       ${ui.last && can('staff.manage') ? html`<details class="panel" style="margin-top:14px"><summary>Reopen ${dayName(ui.last.shiftDay)} (owner)</summary>
@@ -4718,11 +4870,10 @@ function cashBookView() {
   };
   const sumRow = (t, v, cls = '') => html`<div class="${cls}"><span>${t}</span><span>${rs(v)}</span></div>`;
   const kindIn = CB_IN.map(([k, t]) => [k, t]); const kindOut = [...CB_OUT, ['deposit_back', 'Deposits given back']];
-  return html`${pageHead(`Cash book · ${dayName(day)}`, `Every cash entry of the day, what the drawer should hold, the counts and the deposits held. Cash in and out, changing the cashier and the counts are done here.`)}
-    <div class="row" style="margin-bottom:10px"><a class="btn" href="#/cashbook/${addDays(day, -1)}">‹ ${dayName(addDays(day, -1))}</a>
+  return html`${pageHead('Cash book', 'Every rupee into and out of the cash drawer', html`<div class="acts"><button class="btn" type="button" data-act="cbCsv">Download</button><button class="btn ghost" type="button" data-act="cbPrint">Print</button>
+      <a class="btn" href="#/cashbook/${addDays(day, -1)}" aria-label="Day before">‹</a>
       <input class="in" type="date" style="max-width:170px" value="${day}" max="${today}" data-act-change="cbDayPick" aria-label="Day">
-      ${day < today ? html`<a class="btn" href="#/cashbook/${addDays(day, 1)}">${dayName(addDays(day, 1))} ›</a>` : ''}
-      <span class="grow"></span><button class="btn ghost" type="button" data-act="cbPrint">Print</button><button class="btn ghost" type="button" data-act="cbCsv">Download</button></div>
+      ${day < today ? html`<a class="btn" href="#/cashbook/${addDays(day, 1)}" aria-label="Day after">›</a>` : html`<span class="btn" aria-disabled="true" title="Today" style="opacity:.45">›</span>`}</div>`)}
     ${errorBox()}
     ${cb.uncounted && cb.counting ? html`<div class="msg warn" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><span class="grow"><strong>${dayName(cb.uncounted.shift_day)} closed by itself at ${time(cb.uncounted.closed_at)}, drawer not counted.</strong> Count it now: the count goes to Bookr for ${dayName(cb.uncounted.shift_day)}.</span>
       <button class="btn pri" type="button" data-act="cbForm" data-f="count" data-for="${cb.uncounted.shift_day}">Count now</button></div>` : ''}
@@ -4739,7 +4890,8 @@ function cashBookView() {
     ${view === 'day' ? html`<div class="kpis">${kpi('Opening cash', rs(cb.opening), 'at the day\'s start')}${kpi('Cash in', rs(inSum), plural(cb.list.filter((r) => r.inPaise).length, 'entry', 'entries'))}${kpi('Cash out', rs(outSum), plural(cb.list.filter((r) => r.outPaise).length, 'entry', 'entries'))}
       ${day === today && cd0 ? kpi('Over / short at changes', changesDiff ? `${changesDiff > 0 ? '+' : '−'}${rs(Math.abs(changesDiff))}` : '₹0', changesDiff ? (changesDiff > 0 ? 'over' : 'short') : 'all agreed', changesDiff < 0 ? 'warn' : '')
         : kpi('Should hold', rs(cb.closing), day === today ? 'now' : 'at the day\'s close')}
-      ${kpi('Counted', cb.closed?.countedPaise != null ? rs(cb.closed.countedPaise) : cb.closed ? 'Not counted' : 'Day open', cb.closed?.countedPaise != null ? (cb.closed.differencePaise ? `${cb.closed.differencePaise < 0 ? 'short' : 'over'} ${rs(Math.abs(cb.closed.differencePaise))}` : 'agrees') : cb.closed?.auto ? 'closed by itself' : '', cb.closed && cb.closed.countedPaise == null ? 'warn' : '')}</div>
+      ${cb.closed ? kpi('Counted', cb.closed.countedPaise != null ? rs(cb.closed.countedPaise) : 'Not counted', cb.closed.countedPaise != null ? (cb.closed.differencePaise ? `${cb.closed.differencePaise < 0 ? 'short' : 'over'} ${rs(Math.abs(cb.closed.differencePaise))}` : 'agrees') : cb.closed.auto ? 'closed by itself' : '', cb.closed.countedPaise == null ? 'warn' : '')
+        : kpi('Deposits held', rs(cb.held.reduce((t, d) => t + d.amountPaise, 0)), cb.held.length ? `${plural(cb.held.length, 'deposit')} to give back` : 'none', cb.held.length ? 'warn' : '')}</div>
     <div class="two" style="margin-top:12px">
       <section class="panel"><h2>Cash in</h2><div class="sums">${sumRow(`Restaurant bills paid in cash (${g('bills').n})`, g('bills').inPaise)}${sumRow(`Room and credit receipts in cash (${g('receipts').n})`, g('receipts').inPaise)}
         ${kindIn.filter(([k]) => g(k).n).map(([k, t]) => sumRow(`${t} (${g(k).n})`, g(k).inPaise))}${sumRow('Total in', inSum, 'big')}</div></section>
@@ -4819,6 +4971,15 @@ actions.cbDepUsed = async (d) => {
   flash = { kind: 'ok', text: 'Marked used.' }; route();
 };
 actions.cbPrint = () => window.print();
+// Stock on hand for Excel (4 Dec 2026): every active item, each store, the reorder level and the value.
+actions.ohCsv = () => {
+  const st = ui.st; if (!st) return;
+  const items = st.items.filter((i) => i.active);
+  downloadCsv(`stock-on-hand-${me.business.shiftDay}.csv`, [['Item', 'Unit', ...st.stores.map((x) => x.name), 'Total', 'Reorder level', 'State', 'Value (Rs)'],
+    ...items.map((i) => [i.name, i.unit, ...st.stores.map((x) => String(i.byStore[x.id] ?? 0)), String(i.total), i.reorderLevel == null ? '' : String(i.reorderLevel),
+      i.low ? 'Buy now' : i.reorderLevel > 0 && i.total < i.reorderLevel * 1.5 ? 'Low' : '', rupees(i.valuePaise)]),
+    ['Total value', '', ...st.stores.map(() => ''), '', '', '', rupees(items.reduce((t, i) => t + i.valuePaise, 0))]]);
+};
 actions.cbCsv = () => downloadCsv(`cash-book-${ui.cbDay}.csv`, [['Time', 'What', 'Bill or receipt', 'From / note', 'In (Rs)', 'Out (Rs)', 'Balance (Rs)'],
   ['', 'Opening', '', '', '', '', rupees(ui.cb.opening)],
   ...ui.cb.list.map((r) => [time(r.at), r.what, r.ref ?? '', r.who ?? '', r.inPaise ? rupees(r.inPaise) : '', r.outPaise ? rupees(r.outPaise) : '', rupees(r.balancePaise)])]);
@@ -5384,14 +5545,15 @@ async function reportsScreen(tab = 'sales', range = '') {
   const modeName = { cash: 'Cash', upi: 'UPI', card: 'Card', room: 'Posted to rooms', credit: 'On credit', comp: 'Complimentary', advance: 'Advances used' };
   const today = me.business.shiftDay;
   const ranges = [['This shift', today, today], ['Last shift', addDays(today, -1), addDays(today, -1)], ['Last 7 shifts', addDays(today, -6), today], ['This month', today.slice(0, 8) + '01', today]];
-  const head = html`${pageHead('Reports', tab === 'owed' ? 'Rooms and credit accounts: what is owed right now.' : tab === 'gst' ? `GSTR-1 working for ${ui.gstMonth}` : `Shift ${from === to ? dayName(from) : `${dayName(from)} to ${dayName(to)}`} · a shift runs 8 am to 8 am`)}
-    ${tabsNav('Reports', [['sales', 'Sales'], ['profit', 'Profit'], ['losses', 'Losses'], ['when', 'When and where'], ['sections', 'By section'], ['mix', 'Menu mix'], ['events', 'Events'], ['rooms', 'Rooms'], ['gst', 'GSTR-1'], ['owed', 'Who owes'], ['serving', 'Serving time'], ['kots', 'KOTs']].map(([k, t]) => [`#/reports/${k}/${from}_${to}`, t, k]), tab)}
-    ${tab === 'gst' ? html`<form class="row" style="align-items:end;margin-bottom:16px"><label class="f">Month<input class="in" type="month" data-model="gstMonth" value="${ui.gstMonth}"></label>
-      <button class="btn" type="submit" data-act="gstGo" data-submit>Show</button></form>`
-    : tab !== 'owed' && tab !== 'events' ? html`<div class="row" style="align-items:end;margin-bottom:16px;justify-content:space-between">
-      <div class="ranges" role="group" aria-label="Quick dates">${ranges.map(([t, a, b]) => html`<a class="chip" href="#/reports/${tab}/${a}_${b}" aria-pressed="${from === a && to === b}">${t}</a>`)}</div>
-      <form class="row" style="align-items:end"><label class="f">From<input class="in" type="date" data-model="from" value="${from}"></label><label class="f">To<input class="in" type="date" data-model="to" value="${to}"></label>
-      <button class="btn" type="submit" data-act="repGo" data-submit>Show</button></form></div>` : ''}`;
+  const RGROUPS = [['Sales', [['sales', 'Sales'], ['sections', 'By section'], ['when', 'When and where'], ['mix', 'Menu mix']]], ['Money', [['profit', 'Profit'], ['losses', 'Losses'], ['owed', 'Who owes'], ['gst', 'GSTR-1']]],
+      ['Service', [['serving', 'Serving time'], ['kots', 'KOTs'], ['events', 'Events'], ['rooms', 'Rooms']]]];
+  const [rGroup, rItems] = RGROUPS.find(([, it]) => it.some(([k]) => k === tab)) ?? RGROUPS[0];
+  const dateCtl = tab === 'gst' ? html`<form class="acts"><input class="in" type="month" data-model="gstMonth" value="${ui.gstMonth}" aria-label="Month"><button class="btn" type="submit" data-act="gstGo" data-submit>Show</button></form>`
+    : tab !== 'owed' && tab !== 'events' ? html`<form class="acts"><div class="ranges" role="group" aria-label="Quick dates">${ranges.map(([t, a, b]) => html`<a class="chip" href="#/reports/${tab}/${a}_${b}" aria-pressed="${from === a && to === b}">${t}</a>`)}</div>
+      <input class="in" type="date" data-model="from" value="${from}" aria-label="From"><span class="quiet">to</span><input class="in" type="date" data-model="to" value="${to}" aria-label="To">
+      <button class="btn" type="submit" data-act="repGo" data-submit>Show</button></form>` : '';
+  const head = html`${crumbHead(html`Reports › <b>${rGroup}</b>`, (rItems.find(([k]) => k === tab) ?? rItems[0])[1], tab === 'owed' ? 'Rooms and credit accounts: what is owed right now.' : tab === 'gst' ? `GSTR-1 working for ${ui.gstMonth}` : `Shift ${from === to ? dayName(from) : `${dayName(from)} to ${dayName(to)}`} · a shift runs 8 am to 8 am`, dateCtl)}
+    ${railNav('Reports', RGROUPS.map(([g, it]) => [g, it.map(([k, t]) => [`#/reports/${k}/${from}_${to}`, t, k])]), tab)}`;
   if (tab === 'owed') {
     const { accounts } = await api('GET', `${B()}/reports/debtors`);
     ui.statement = null;
@@ -5541,10 +5703,20 @@ actions.buyCopy = async (d) => {
 };
 // Approve a purchase bill (owner, 3 Dec 2026): a received bill waits until the owner or a manager (here) or an admin on
 // the phone approves it; approving sends it to Bookr. Un-approve sends it to Bookr as cancelled.
+// Bookr's answer on a bill (3 Dec 2026): a rejected one is shown to the admin with Bookr's reason.
+const bookrSays = (bk) => (!bk ? null : bk.state === 'rejected' ? { bad: true, text: `Bookr rejected it: ${bk.error || 'no reason given'}` }
+  : bk.state === 'waiting' ? { bad: false, text: bk.error ? `Not sent to Bookr yet (${bk.error})` : 'Sending to Bookr…' }
+  : { bad: false, text: bk.sent === 'cancelled' ? 'Bookr took it off the accounts' : 'In Bookr\'s accounts' });
 const puWaits = (r) => !r.opening && r.billId && r.approval !== 'approved';
-const puBadge = (r) => (r.opening || !r.billId ? '' : r.approval === 'approved' ? html` <span class="tag-new">Approved</span>` : html` <span class="tag-check">Waiting for approval</span>`);
+const puBadge = (r) => (r.opening || !r.billId ? '' : r.bookr?.state === 'rejected' ? html` <span class="tag-check">Bookr rejected</span>`
+  : r.approval === 'approved' ? html` <span class="tag-new">Approved</span>` : html` <span class="tag-check">Waiting for approval</span>`);
 function puActions(r) {
   if (r.opening || !r.billId) return '';
+  const bk = bookrSays(r.bookr);
+  return html`${bk ? html`<p class="small" style="margin:4px 0;${bk.bad ? 'color:var(--bad);font-weight:650' : ''}">${bk.text}${bk.bad ? '. Fix it, then un-approve and approve again to resend.' : ''}</p>` : ''}${puAct(r)}`;
+}
+function puAct(r) {
+  if (r.approval !== 'approved' && r.amountPaise <= 0) return html`<p class="small quiet" style="margin:6px 0 10px">No prices on this bill, so its total is ₹0. Bookr needs the total, so it can't be approved yet.</p>`;
   if (r.approval !== 'approved') return html`<div class="row" style="margin:6px 0 10px"><button class="btn pri" type="button" data-act="puApprove" data-id="${r.billId}" data-k="${r.key}">Approve ${rs(r.amountPaise)}</button>
     <span class="small quiet">Sends it to Bookr's accounts.${r.approval === 'cancelled' ? ' It was un-approved before.' : ''}</span></div>`;
   if (ui.puUnask === r.billId) return html`<div class="row" style="margin:6px 0 10px"><span>Un-approve? Bookr takes it off the accounts.</span>
@@ -5563,6 +5735,11 @@ actions.puUnapprove = async (d) => {
 function purchasesTab() {
   const p = ui.pur;
   const waiting = p.receipts.filter(puWaits).length;
+  // Tabs (back office mock, 4 Dec 2026): To approve, Rejected by Bookr, All. Opens on To approve while anything waits.
+  const rejected = p.receipts.filter((r) => r.bookr?.state === 'rejected');
+  const view = ui.puView ?? stockPicks.puView ?? (waiting ? 'wait' : 'all');
+  const shown = view === 'wait' ? p.receipts.filter(puWaits) : view === 'rej' ? rejected : p.receipts;
+  const tab = (k, t, n) => html`<a href="#" data-act="puView" data-v="${k}" ${k === view ? html`aria-current="page"` : ''}>${t}${n ? html` <span class="status warn">${n}</span>` : ''}</a>`;
   return html`<section class="panel"><h2>Purchases</h2>${errorBox()}
     <form class="row" style="align-items:end"><label class="f">From<input class="in" type="date" data-model="puFrom" value="${ui.puFrom}"></label><label class="f">To<input class="in" type="date" data-model="puTo" value="${ui.puTo}"></label>
       <button class="btn" type="submit" data-act="puGo" data-submit>Show</button></form>
@@ -5571,11 +5748,13 @@ function purchasesTab() {
         <div><span><strong>Total bought</strong></span><span><strong>${rs(p.totalPaise)}</strong></span></div></div></div>
       <div><h3>Price rises</h3>${p.receipts.flatMap((r) => r.lines.filter((l) => l.risePct >= 5).map((l) => html`<div class="small"><strong>${l.item}</strong>: ${rs(l.prevCostPerPackPaise)} → ${rs(l.costPerPackPaise)} a ${l.packName} (+${l.risePct}%) · ${r.vendor}, ${dayName(r.day)}</div>`)).slice(0, 20)}
         ${p.receipts.some((r) => r.priceRises) ? '' : html`<p class="small quiet">No price rose 5% or more in these dates.</p>`}</div></div>
-      <h3 style="margin-top:16px">Bills${waiting ? html` <span class="tag-check">${waiting} waiting for approval</span>` : ''}</h3>
-      ${p.receipts.map((r) => html`<details class="receipt-row" ${ui.puOpen === r.key ? 'open' : ''}><summary><span><strong>${r.opening ? 'Opening stock' : r.vendor}</strong>${r.invoice ? ` · ${r.invoice}` : ''} · ${dayName(r.day)} · ${r.store}${r.priceRises ? html` <span class="tag-check">${plural(r.priceRises, 'price rise')}</span>` : ''}${puBadge(r)}</span><span>${rs(r.amountPaise)}</span></summary>
+      <h3 style="margin-top:16px">Bills</h3>
+      <nav class="tabs putabs" aria-label="Bills">${tab('wait', 'To approve', waiting)}${tab('rej', 'Rejected by Bookr', rejected.length)}${tab('all', 'All', 0)}</nav>
+      ${shown.length ? '' : html`<p class="quiet">${view === 'wait' ? 'Nothing waiting for approval in these dates.' : 'No bill was rejected by Bookr in these dates.'}</p>`}
+      ${shown.map((r) => html`<details class="receipt-row" ${ui.puOpen === r.key ? 'open' : ''}><summary><span><strong>${r.opening ? 'Opening stock' : r.vendor}</strong>${r.invoice ? ` · ${r.invoice}` : ''} · ${dayName(r.day)} · ${r.store}${r.priceRises ? html` <span class="tag-check">${plural(r.priceRises, 'price rise')}</span>` : ''}${puBadge(r)}</span><span>${rs(r.amountPaise)}</span></summary>
         <div class="scroll"><table class="t"><thead><tr><th>Item</th><th class="num">Packs</th><th class="num">Price a pack</th><th class="num">Amount</th></tr></thead><tbody>
           ${r.lines.map((l) => html`<tr><td>${l.item}</td><td class="num">${l.packs} ${l.packName}${l.packs === 1 ? '' : 's'}</td><td class="num">${l.costPerPackPaise != null ? rs(l.costPerPackPaise) : '—'}${l.risePct ? html`<div class="small" style="color:${l.risePct > 0 ? 'var(--bad)' : 'var(--go-dark)'}">${l.risePct > 0 ? '+' : ''}${l.risePct}% on ${rs(l.prevCostPerPackPaise)}</div>` : ''}</td><td class="num">${rs(l.amountPaise)}</td></tr>`)}</tbody></table></div>
-        <p class="small quiet">${r.by ? `Received by ${r.by}` : ''}${r.photo ? html` · <a href="/api${B()}/stock/bills/${r.billId}/photo" target="_blank" rel="noopener">See the bill photo</a>` : ''}${r.approval === 'approved' ? html` · <strong>Approved by ${r.approvedBy ?? '—'}, ${dateTime(r.approvedAt)} · sent to Bookr</strong>` : ''}</p>
+        <p class="small quiet">${r.by ? `Received by ${r.by}` : ''}${r.photo ? html` · <a href="/api${B()}/stock/bills/${r.billId}/photo" target="_blank" rel="noopener">See the bill photo</a>` : ''}${r.approval === 'approved' ? html` · <strong>Approved by ${r.approvedBy ?? '—'}, ${dateTime(r.approvedAt)}</strong>` : ''}</p>
         ${puActions(r)}</details>`)}`
       : html`<p class="quiet">Nothing received in these dates.</p>`}</section>`;
 }
@@ -5583,6 +5762,7 @@ function purchasesTab() {
 // default because a reload clears the screen's state).
 const stockPicks = {};
 actions.puGo = () => { Object.assign(stockPicks, { puFrom: ui.puFrom, puTo: ui.puTo }); route(); };
+actions.puView = (d) => { ui.puView = stockPicks.puView = d.v; rerender(); };
 function useTab(storeSel) {
   const u = ui.use;
   const unitQty = (q, i) => (i.packSize > 1 && i.unit !== 'pcs' && Math.abs(q) >= i.packSize ? `${q} ${unitsWord(i.unit, q)} (${(q / i.packSize).toFixed(1)})` : `${q} ${unitsWord(i.unit, q)}`);
@@ -5644,8 +5824,13 @@ async function stockScreen(tab = 'hand') {
   // The old Make recipes address opens Recipes with Make recipes showing.
   if (tab === 'auto') { tab = 'recipes'; ui.mkOpen = true; }
   const low = st.items.filter((i) => i.active && i.low).length;
-  const head = html`${pageHead('Stock', `Bar and kitchen stores${low ? ` · ${plural(low, 'item')} below reorder level` : ''}`)}${tabsNav('Stock', tabs.map(([k, t]) => [`#/stock/${k}`, t, k]), tab)}`;
+  const SGROUPS = [['Every day', ['hand', 'buy', 'count', 'handover']], ['Buying', ['receive', 'purchases', 'transfer', 'waste']], ['Reports', ['use', 'report']], ['Set up', ['items', 'recipes']]];
+  const sGroup = SGROUPS.find(([, k]) => k.includes(tab))?.[0];
+  const sSub = { hand: 'What each store holds now, in packs and loose', buy: 'Items at or below their reorder level, and what to order', count: 'Count a store and see what is short', purchases: "Supplier bills, who approved them, and Bookr's answer" }[tab] ?? 'Bar and kitchen stores';
+  const head = html`${full ? crumbHead(html`Stock › <b>${sGroup}</b>`, tabs.find((x) => x[0] === tab)?.[1] ?? 'Stock', sSub, tab === 'hand' ? html`<div class="acts"><button class="btn" type="button" data-act="ohCsv">Download</button></div>` : '') : pageHead('Stock', 'Bar count')}${railNav('Stock', SGROUPS
+    .map(([g, keys]) => [g, keys.map((k) => tabs.find((x) => x[0] === k)).filter(Boolean).map(([k, t]) => [`#/stock/${k}`, t, k])]), tab)}`;
   const items = st.items.filter((i) => i.active);
+  const nearLow = (i) => !i.low && i.reorderLevel > 0 && i.total < i.reorderLevel * 1.5;
   const storeSel = (model, label) => html`<label class="f">${label}<select class="in" data-model="${model}"><option value="">Choose</option>${st.stores.map((x) => html`<option value="${x.id}" ${ui[model] === x.id ? 'selected' : ''}>${x.name}</option>`)}</select></label>`;
   const itemSel = (model) => html`<label class="f">Item<select class="in" data-model="${model}"><option value="">Choose</option>${items.map((i) => html`<option value="${i.id}" ${ui[model] === i.id ? 'selected' : ''}>${i.name} (${i.unit})</option>`)}</select></label>`;
   const qtyText = (q, i) => i.unit !== 'pcs' ? `${q} ${unitsWord(i.unit, q)}${i.packSize > 1 && Math.abs(q) >= i.packSize ? ` (${(q / i.packSize).toFixed(1)} ${i.packName})` : ''}` : `${q} ${i.unit}`;
@@ -5671,14 +5856,20 @@ async function stockScreen(tab = 'hand') {
     else if (tab === 'buy') body = buyTab(qtyText);
     else if (tab === 'purchases') body = purchasesTab();
     else if (tab === 'use') body = useTab(storeSel);
-    else if (tab === 'hand') body = html`<section class="panel"><h2>Stock on hand</h2>${errorBox()}
+    else if (tab === 'hand') body = html`<div class="kpis">${kpi('Stock value', rs(items.reduce((t, i) => t + i.valuePaise, 0)), 'at the last price paid')}
+        ${kpi('Below reorder level', String(low), low ? 'to buy now' : 'nothing to buy', low ? 'bad' : '')}
+        ${kpi('Close to it', String(items.filter(nearLow).length), 'under 1.5 times the level', items.some(nearLow) ? 'warn' : '')}
+        ${kpi('Stock items', String(items.length), plural(st.stores.length, 'store'))}</div>
+      <section class="panel">${errorBox()}
       <div class="toolbar"><input class="in" type="search" data-model="ohQ" data-live value="${ui.ohQ ?? ''}" placeholder="Search stock items" aria-label="Search stock items">
         ${items.some((i) => i.total < 0) ? html`<span class="small" style="color:var(--bad)">${plural(items.filter((i) => i.total < 0).length, 'item')} below zero: count ${items.filter((i) => i.total < 0).length === 1 ? 'it' : 'them'}</span>` : ''}
         ${low ? html`<a class="small" href="#/stock/buy">${plural(low, 'item')} to buy →</a>` : ''}</div>
-      <div class="scroll"><table class="t"><thead><tr><th>Item</th>${st.stores.map((x) => html`<th class="num">${x.name}</th>`)}<th class="num">Total</th><th class="num">Value</th></tr></thead><tbody>
-      ${items.filter((i) => !ui.ohQ || i.name.toLowerCase().includes(ui.ohQ.toLowerCase())).map((i) => html`<tr><td>${i.name}${i.low ? html`<div class="small" style="color:var(--bad)">Below reorder level (${qtyText(i.reorderLevel, i)})</div>` : ''}</td>
-        ${st.stores.map((x) => html`<td class="num" style="${i.byStore[x.id] < 0 ? 'color:var(--bad)' : ''}">${qtyText(i.byStore[x.id], i)}</td>`)}<td class="num"><strong>${qtyText(i.total, i)}</strong></td><td class="num">${rs(i.valuePaise)}</td></tr>`)}
-      <tr><td><strong>Total value</strong></td>${st.stores.map(() => html`<td></td>`)}<td></td><td class="num"><strong>${rs(items.reduce((t, i) => t + i.valuePaise, 0))}</strong></td></tr></tbody></table></div>
+      <div class="scroll"><table class="t"><thead><tr><th>Item</th>${st.stores.map((x) => html`<th class="num">${x.name}</th>`)}<th class="num">Total</th><th>Against reorder level</th><th class="num">Value</th></tr></thead><tbody>
+      ${items.filter((i) => !ui.ohQ || i.name.toLowerCase().includes(ui.ohQ.toLowerCase())).map((i) => html`<tr><td><strong>${i.name}</strong></td>
+        ${st.stores.map((x) => html`<td class="num" style="${i.byStore[x.id] < 0 ? 'color:var(--bad)' : ''}">${qtyText(i.byStore[x.id], i)}</td>`)}<td class="num"><strong>${qtyText(i.total, i)}</strong></td>
+        <td>${i.low || i.reorderLevel > 0 ? html`<div class="lvl" title="Reorder level ${qtyText(i.reorderLevel, i)}"><span class="lbar ${i.low ? 'bad' : nearLow(i) ? 'warn' : ''}"><i style="width:${Math.max(0, Math.min(100, Math.round((i.reorderLevel > 0 ? i.total / i.reorderLevel / 2 : 0) * 100)))}%"></i></span>${i.low ? html`<span class="status bad">Buy now</span>` : nearLow(i) ? html`<span class="status warn">Low</span>` : html`<span class="small quiet">fine</span>`}</div>` : html`<span class="small quiet">no level set</span>`}</td>
+        <td class="num">${rs(i.valuePaise)}</td></tr>`)}
+      <tr><td><strong>Total value</strong></td>${st.stores.map(() => html`<td></td>`)}<td></td><td></td><td class="num"><strong>${rs(items.reduce((t, i) => t + i.valuePaise, 0))}</strong></td></tr></tbody></table></div>
       <p class="small quiet">Value is at the last price paid. Bar sales take stock from the bar store when a bill is settled, by each menu item's recipe.</p></section>`;
     else if (tab === 'receive') {
       ui.rcLines ??= [{ k: 1, desc: '' }];
@@ -6840,13 +7031,28 @@ async function exceptionsScreen(day = me.business.shiftDay) {
   const shown = events.filter((e) => exF === 'all' || (exF === 'other' ? !evKind[e.kind] : e.kind === exF));
   const chip = (k, label, n) => html`<button type="button" class="chip" aria-pressed="${exF === k}" data-act="pick" data-k="exF" data-id="${k}">${label} ${n}</button>`;
   const tone = { void: 'bad', kot_cancel: 'warn', discount: 'mute', comp: 'ok', reprint: 'mute', credit_note: 'warn', stock_waste: 'warn', stock_count: 'warn', limit_warning: 'warn', pay_change: 'warn', serve_undo: 'warn', serve_manager: 'mute' };
+  // Grouped by kind (back office mock, 4 Dec 2026): one row a kind with its count, people and money; tap to see each.
+  const exGroups = [];
+  for (const e of events) {
+    let g = exGroups.find((x) => x.k === e.kind);
+    if (!g) exGroups.push(g = { k: e.kind, list: [], paise: 0, people: [] });
+    g.list.push(e); g.paise += e.amountPaise ?? 0;
+    if (e.byName && !g.people.includes(e.byName)) g.people.push(e.byName);
+  }
+  exGroups.sort((a, b) => b.paise - a.paise || b.list.length - a.list.length);
   const hrs = (h) => (h >= 24 ? `${Math.floor(h / 24)} d ${h % 24} h` : `${h} h`);
+  // Rooms full that night: rooms and dorm beds, as on the Rooms report.
+  const occ = d.occupancy;
+  const occText = occ?.days ? (() => { const r = occ.rooms, bd = occ.beds;
+    const pct = r.available + bd.available ? Math.round(((r.sold + bd.sold) * 100) / (r.available + bd.available)) : 0;
+    return [r.available ? `${r.sold} of ${r.available}` : `${bd.sold} of ${bd.available} beds`, `${pct}% full${r.available && bd.available ? ` · beds ${bd.sold} of ${bd.available}` : ''}`]; })() : null;
+  const roomN = (d.lateCheckIns ?? []).length + (d.noInvoice ?? []).length + (d.dupes?.twice ?? []).length + (d.teamNotReceived ?? []).length;
   rerender = () => paint(shell('#/exceptions', html`
-    <div class="dc-head"><div class="grow"><h1>Daily check</h1><p class="quiet">Shift of ${dayName(day)} · ${me.business.shift_start_hour ?? 8} am to ${me.business.shift_start_hour ?? 8} am · the owner's morning page</p></div>
-      <form class="row" style="align-items:end"><button class="btn" type="button" data-act="exStep" data-n="-1" aria-label="Previous shift">‹</button>
-        <label class="f">Shift<input class="in" type="date" data-model="day" value="${ui.day ?? day}" style="width:auto"></label>
-        <button class="btn" type="button" data-act="exStep" data-n="1" aria-label="Next shift">›</button><button class="btn" type="submit" data-act="exDay" data-submit>Show</button>
-        <button class="btn pri" type="button" data-act="exCopy">Copy for WhatsApp</button></form></div>
+    ${pageHead('Daily check', `Shift of ${dayName(day)} · ${me.business.shift_start_hour ?? 8} am to ${me.business.shift_start_hour ?? 8} am · the owner's morning page`, html`<div class="acts">
+      <button class="btn" type="button" data-act="exStep" data-n="-1" aria-label="Previous shift">‹</button>
+      <input class="in" type="date" style="max-width:170px" value="${day}" max="${me.business.shiftDay}" data-act-change="exPick" aria-label="Shift">
+      <button class="btn" type="button" data-act="exStep" data-n="1" aria-label="Next shift" ${day >= me.business.shiftDay ? 'disabled' : ''}>›</button>
+      <button class="btn pri" type="button" data-act="exCopy">Copy for WhatsApp</button></div>`)}
     ${off?.problems?.length ? html`<div class="msg warn" role="alert" style="display:block;margin-bottom:12px"><b>Made offline: check ${plural(off.problems.length, 'bill')}.</b>${off.problems.map((x) => html`<div>${x.problem}</div>`)}</div>` : ''}
     ${off?.bills?.length || off?.receipts?.length ? html`<p class="small quiet" style="margin-bottom:12px">Made with no internet this shift: ${[...off.bills.map((x) => x.billNo), ...off.receipts.map((x) => x.receiptNo)].join(', ')}. They keep the numbers printed on their paper.</p>` : ''}
     ${(d.selfApprovals ?? []).length ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><b>Approved by staff with their own PIN: ${d.selfApprovals.length}</b>
@@ -6864,7 +7070,7 @@ async function exceptionsScreen(day = me.business.shiftDay) {
       ${d.cancelledReceipts.map((x) => html`<div>${x.receiptNo ?? 'Receipt'} · ${x.who ?? ''} · ${rs(x.totalPaise)} · ${x.reason}${x.note ? ` (${x.note})` : ''} · by ${x.byName ?? ''}, ${time(x.at)}</div>`)}</div>` : ''}
     ${look.length ? html`<div class="dc-look"><span class="badge-n">${plural(look.length, 'thing')} to look at</span><span>${look.join(' · ')}</span></div>`
       : html`<div class="dc-look ok"><span class="badge-n">All clear</span><span>Cash matched, nothing unpaid for long, no unusual cancels.</span></div>`}
-    <div class="kpis dc-kpis">${kpi(`Net sales · ${plural(d.sales.bills, 'bill')}`, rs(d.sales.netPaise), change === null ? `${rs(d.sales.totalPaise)} with GST` : `${change >= 0 ? '▲' : '▼'} ${Math.abs(change)}% on last ${new Date(day + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long' })}`)}
+    <div class="kpis dc-kpis">
       ${d.shiftClose?.noCount ? kpi('Cash close', 'Closed', 'No drawer count (turned off)')
         : d.shiftClose && !d.shiftClose.countedAt ? kpi('Cash close', 'Not counted', 'Count it on Day close', 'bad')
         : d.shiftClose ? kpi('Cash close', d.shiftClose.differencePaise === 0 ? 'Matched' : `${d.shiftClose.differencePaise > 0 ? 'Over' : 'Short'} ${rs(Math.abs(d.shiftClose.differencePaise))}`, d.shiftClose.reason ?? 'Shift closed', d.shiftClose.differencePaise === 0 ? 'good' : 'bad')
@@ -6872,6 +7078,31 @@ async function exceptionsScreen(day = me.business.shiftDay) {
       ${kpi('Bill numbers', broken.length ? 'Gaps found' : 'Unbroken', broken.length ? 'See below' : `${plural(d.series.length, 'series', 'series')} · FY ${d.fy}`, broken.length ? 'bad' : 'good')}
       ${kpi('Not paid for', rs(npTotal), npItems ? `${plural(npItems, 'item')} sent, no money` : 'Everything sent was paid', npTotal ? 'warn' : 'good')}
       ${kpi('Bar count', d.bar.counts ? (d.bar.missingPaise ? `${rs(d.bar.missingPaise)} missing` : 'Nothing missing') : 'Not counted', d.bar.counts ? plural(d.bar.counts, 'count') : 'Count the bar on Stock', d.bar.counts ? (d.bar.missingPaise ? 'bad' : 'good') : 'warn')}</div>
+    <div class="kpis">${kpi(`Net sales · ${plural(d.sales.bills, 'bill')}`, rs(d.sales.netPaise), change === null ? `${rs(d.sales.totalPaise)} with GST` : `${change >= 0 ? '▲' : '▼'} ${Math.abs(change)}% on last ${new Date(day + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long' })}`)}
+      ${kpi('Money in', rs(modes.reduce((t, m) => t + m.paise, 0)), modes.map((m) => `${modeName[m.mode] ?? m.mode} ${rs(m.paise)}`).join(' · ') || 'No payments')}
+      ${kpi('Exceptions', String(events.length), events.length ? rs(events.reduce((t, e) => t + (e.amountPaise ?? 0), 0)) : 'none', events.length ? 'warn' : '')}
+      ${occText ? kpi('Rooms', occText[0], occText[1]) : ''}
+      ${kpi('Rooms to check', String(roomN), roomN ? 'see Rooms' : 'nothing', roomN ? 'warn' : '')}</div>
+    <div class="dcmain">
+    <section class="panel" style="padding:0;min-width:0" id="exlist"><div class="line" style="flex-wrap:wrap;gap:10px;padding:14px 16px 0"><h2 class="grow" style="margin:0">Exceptions</h2>
+      <span class="quiet small">${plural(events.length, 'exception')}</span></div>
+    <p class="quiet small" style="padding:0 16px">Every void, reprint, cancelled KOT line, discount and complimentary bill, with who and why. Tap a kind to see each one. Nothing here can be changed.</p>
+    ${exGroups.length ? html`<div class="exgs">${exGroups.map((g) => html`<details class="exg" ${exF === g.k || (exF === 'other' && !evKind[g.k]) ? 'open' : ''}><summary><span><span class="status ${tone[g.k] ?? 'mute'}">${kind[g.k] ?? g.k}</span> <span class="quiet small">${g.people.join(', ')}</span></span>
+        <span class="quiet">${plural(g.list.length, 'time')}</span><strong class="num">${g.paise ? rs(g.paise) : ''}</strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+      ${g.list.map((e) => html`<div class="exr"><span>${time(e.at)}</span><span>${e.byName ?? ''}</span><span><strong>${String(e.ref ?? '').split(/,\s*/).map((x, i) => html`${i ? ', ' : ''}${/^[A-Z0-9]+\d{6,}$/.test(x.trim()) ? html`<a href="#/billno/${x.trim()}">${x.trim()}</a>` : x}`)}</strong>${e.reason ? html` · ${e.reason}` : ''}${e.detail ? html`<div class="small quiet">${e.detail}</div>` : ''}</span><span class="num">${e.amountPaise === null ? '' : rs(e.amountPaise)}</span></div>`)}</details>`)}</div>`
+      : html`<p class="quiet" style="padding:0 16px 14px">Nothing in this shift.</p>`}</section>
+      <div class="dcside">
+        <section class="panel"><h2>By person</h2>
+          ${byPerson.length ? html`<div class="scroll"><table class="t"><thead><tr><th>Who</th><th class="num">Cancels</th><th class="num">Voids</th><th class="num">NC</th><th class="num">Total</th></tr></thead><tbody>
+            ${byPerson.map((p) => html`<tr class="${p.cancels + p.orders.size >= 3 ? 'dc-flag' : ''}"><td><strong>${p.name}</strong>${p.cancels + p.orders.size >= 3 ? html` <span class="small" style="color:var(--warn);font-weight:650">· ${p.cancels + p.orders.size} cancels this shift</span>` : ''}</td>
+              <td class="num">${p.cancels + p.orders.size || '—'}</td><td class="num">${p.voids || '—'}</td><td class="num">${p.nc || '—'}</td><td class="num"><strong>${rs(p.paise)}</strong></td></tr>`)}</tbody></table></div>
+            <p class="small quiet" style="margin:6px 0 0">Cancels count against who asked; each one names the manager who approved it in the list below.</p>` : html`<p class="quiet">Nobody cancelled, voided or gave anything free.</p>`}</section>
+        <section class="panel"><h2>Rooms</h2><div class="sums">
+          <div><span>Checked in late</span><strong style="${(d.lateCheckIns ?? []).length ? 'color:var(--warn)' : ''}">${(d.lateCheckIns ?? []).length}</strong></div>
+          <div><span>Checked out without a POS invoice</span><strong style="${(d.noInvoice ?? []).length ? 'color:var(--warn)' : ''}">${(d.noInvoice ?? []).length}</strong></div>
+          <div><span>Booked twice in Djubo</span><strong style="${(d.dupes?.twice ?? []).length ? 'color:var(--bad)' : ''}">${(d.dupes?.twice ?? []).length}</strong></div>
+          <div><span>Booking team advance never received</span><strong style="${(d.teamNotReceived ?? []).length ? 'color:var(--bad)' : ''}">${(d.teamNotReceived ?? []).length}</strong></div></div>
+          ${roomN ? html`<p class="small quiet" style="margin:8px 0 0">Each is listed further down.</p>` : ''}</section></div></div>
     ${ui.npOpen ? html`<section class="panel dc-np"><div class="line"><div class="grow"><h2 style="margin:0">Sent to kitchen or bar, not paid</h2>
         <p class="quiet small" style="margin:4px 0 0">Everything that went out on a KOT this shift and brought in no money, at menu price.</p>
         ${unpaidOld.length || heavy.length ? html`<p class="small" style="margin:6px 0 0;color:var(--warn);font-weight:650">Opened by itself: ${[unpaidOld.length ? `${plural(unpaidOld.length, 'table')} unpaid past 6 hours` : '', heavy.length ? `${heavy.map((p) => p.name).join(', ')} with 3 or more cancels` : ''].filter(Boolean).join(', ')}.</p>` : ''}</div>
@@ -6883,17 +7114,11 @@ async function exceptionsScreen(day = me.business.shiftDay) {
           <td>${x.n ? plural(x.n, x.unit) : html`<span class="quiet">none</span>`}</td><td class="num"><strong style="${x.k === 'unpaid' && x.n ? 'color:var(--bad)' : ''}">${x.n ? rs(x.paise) : '—'}</strong></td>
           <td>${x.n ? (x.stock === 'back' ? html`<span class="status warn">put back · check at count</span>` : html`<span class="status mute">used</span>`) : ''}</td>
           <td class="act">${x.n && x.filter ? html`<button class="btn ghost sm" type="button" data-act="exSee" data-f="${x.filter}">See each</button>` : x.n && x.k === 'unpaid' ? html`<a class="btn ghost sm" href="#/order/${unpaidOld[0].id}">Open ${unpaidOld[0].place}</a>` : ''}</td></tr>`)}</tbody></table></div>
-      <div class="grid2" style="align-items:start">
-        <div class="dc-box"><h3>By person</h3>
-          ${byPerson.length ? html`<div class="scroll"><table class="t"><thead><tr><th>Who</th><th class="num">Cancels</th><th class="num">Voids</th><th class="num">NC</th><th class="num">Total</th></tr></thead><tbody>
-            ${byPerson.map((p) => html`<tr class="${p.cancels + p.orders.size >= 3 ? 'dc-flag' : ''}"><td><strong>${p.name}</strong>${p.cancels + p.orders.size >= 3 ? html` <span class="small" style="color:var(--warn);font-weight:650">· ${p.cancels + p.orders.size} cancels this shift</span>` : ''}</td>
-              <td class="num">${p.cancels + p.orders.size || '—'}</td><td class="num">${p.voids || '—'}</td><td class="num">${p.nc || '—'}</td><td class="num"><strong>${rs(p.paise)}</strong></td></tr>`)}</tbody></table></div>
-            <p class="small quiet" style="margin:6px 0 0">Cancels count against who asked; each one names the manager who approved it in the list below.</p>` : html`<p class="quiet">Nobody cancelled, voided or gave anything free.</p>`}</div>
         <div class="dc-box"><h3>Check these at the stock count</h3>
           <p class="small quiet" style="margin:0 0 6px">Their KOT was cancelled, so the stock went back on the book. If the count finds them short, they were made and thrown away, or taken.</p>
           ${(d.cancelReturns ?? []).length ? html`<ul class="dc-list">${d.cancelReturns.map((x) => html`<li><span>${x.name}</span><strong>${x.qty} ${x.unit} · ${x.store}</strong></li>`)}</ul>
             <a href="#/stock">Open the stock count</a>` : html`<p class="quiet">Nothing put back this shift.</p>`}</div>
-      </div></section>`
+      </section>`
     : html`<section class="panel dc-np dc-np-fold"><div class="grow"><div class="line" style="gap:12px"><h2 style="margin:0">Sent to kitchen or bar, not paid</h2><span class="quiet">${rs(npTotal)} · ${plural(npItems, 'item')}</span></div>
         ${npBar(np, npTotal)}<div class="dc-legend">${np.filter((x) => x.n).map((x) => html`<span style="${x.k === 'unpaid' ? 'color:var(--bad);font-weight:650' : ''}">${x.label} ${rs(x.paise)}</span>`)}</div></div>
         <button class="btn" type="button" data-act="npTog" aria-expanded="false">Open ▼</button></section>`}
@@ -6902,14 +7127,6 @@ async function exceptionsScreen(day = me.business.shiftDay) {
         ${modes.length ? html`<div class="dc-bars">${modes.map((m) => html`<div class="dc-barrow"><span>${modeName[m.mode] ?? m.mode} <span class="quiet">(${m.n})</span></span><span class="dc-track"><span style="width:${Math.max(2, Math.round((m.paise / maxMode) * 100))}%"></span></span><strong class="num">${rs(m.paise)}</strong></div>`)}</div>` : html`<p class="quiet">No payments this shift.</p>`}
         <div class="sums" style="margin-top:10px"><div class="big"><span>Net sales · ${plural(d.sales.bills, 'bill')}</span><span>${rs(d.sales.netPaise)}</span></div><div><span class="quiet">With GST</span><span>${rs(d.sales.totalPaise)}</span></div>
           ${d.sales.ncBills ? html`<div><span class="quiet">NC and complimentary (not in sales)</span><span>${plural(d.sales.ncBills, 'bill')} · ${rs(d.sales.ncMenuPaise)} at menu price</span></div>` : ''}</div></section>
-      <section class="panel"><h2>Exceptions</h2>
-        <div class="dc-tiles">${tile(ev('void').n, 'Void bills', ev('void').paise, 'warn')}${tile(ev('discount').n + df('discount').n, 'Discounts', ev('discount').paise + df('discount').paise, 'warn')}
-          ${tile(ev('kot_cancel').n, 'Cancelled after KOT', ev('kot_cancel').paise, 'warn')}${tile(ev('comp').n, 'Complimentary', ev('comp').paise, 'warn')}
-          ${tile(ev('reprint').n, 'Reprints', undefined, 'warn')}${tile(ev('credit_note').n, 'Credit notes', ev('credit_note').paise, 'warn')}
-          ${tile(ev('pay_change').n, 'Payment type changed', ev('pay_change').paise, 'warn')}${tile(df('tip').n, 'Tips', df('tip').paise, 'good')}
-          ${tile(ev('stock_waste').n, 'Breakage', ev('stock_waste').paise, 'warn')}${tile(ev('stock_count').n, 'Stock count differences', undefined, 'warn')}
-          ${ev('limit_warning').n ? tile(ev('limit_warning').n, 'Billing name limit warnings', undefined, 'warn') : ''}</div>
-        <p class="small quiet" style="margin:8px 0 0">Coloured: happened this shift, see the list below. Grey: none.</p></section>
       <section class="panel"><h2>Cash drawers</h2>
         ${d.drawers?.length ? html`<div class="dc-drawers">${d.drawers.map((x) => html`<div class="dc-drawer"><div class="grow"><strong>${x.holder}${x.acceptedBy ? ` → ${x.acceptedBy}` : ''}</strong>
             <div class="small quiet">${time(x.from)} – ${x.to ? time(x.to) : 'open'} · cash in ${rs(x.cashInPaise)} · out ${rs(x.cashOutPaise)}${x.closeKind === 'takeover' ? ` · ${x.holder} not present, confirmed by ${x.approvedBy ?? 'a manager'}` : ''}${x.reason ? ` · "${x.reason}"` : ''}</div></div>
@@ -6950,20 +7167,16 @@ async function exceptionsScreen(day = me.business.shiftDay) {
       <div class="scroll"><table class="t"><thead><tr><th>Where</th><th>State</th><th class="num">Sent</th><th class="num">Open for</th></tr></thead><tbody>
         ${d.unpaid.map((o) => html`<tr style="${o.old ? 'color:var(--bad)' : ''}"><td><a href="#/order/${o.id}">${o.place}</a>${o.guestName ? html`<div class="small quiet">${o.guestName}</div>` : ''}</td>
           <td>${statusName[o.status]}${o.billNo ? ' · ' + o.billNo : ''}${o.voided ? html`<div class="small">A bill was voided</div>` : ''}</td><td class="num">${rs(o.sentPaise)}</td><td class="num">${hrs(o.hours)}</td></tr>`)}</tbody></table></div></section>` : ''}
-    <section class="panel" style="margin-top:16px" id="exlist"><div class="line" style="flex-wrap:wrap;gap:10px"><h2 class="grow" style="margin:0">Every exception, in order</h2>
-      <div class="chips">${chip('all', 'All', events.length)}${chip('kot_cancel', 'Cancels', events.filter((e) => e.kind === 'kot_cancel').length)}${chip('discount', 'Discounts', events.filter((e) => e.kind === 'discount').length)}${chip('void', 'Voids', events.filter((e) => e.kind === 'void').length)}${chip('other', 'Other', events.filter((e) => !evKind[e.kind]).length)}</div></div>
-    <p class="quiet small">Every void, reprint, cancelled KOT line, discount and complimentary bill, with who and why. Nothing here can be changed.</p>
-    <div class="scroll"><table class="t"><thead><tr><th>Time</th><th>What</th><th>Bill or item</th><th class="num">Amount</th><th>By</th><th>Reason</th></tr></thead><tbody>
-      ${shown.length ? shown.map((e) => html`<tr><td>${time(e.at)}</td><td><span class="status ${tone[e.kind] ?? 'mute'}">${kind[e.kind]}</span></td><td><strong>${String(e.ref ?? '').split(/,\s*/).map((x, i) => html`${i ? ', ' : ''}${/^[A-Z0-9]+\d{6,}$/.test(x.trim()) ? html`<a href="#/billno/${x.trim()}">${x.trim()}</a>` : x}`)}</strong></td><td class="num">${e.amountPaise === null ? '' : rs(e.amountPaise)}</td><td>${e.byName ?? ''}</td><td>${e.reason ?? ''}${e.detail ? html`<div class="small quiet">${e.detail}</div>` : ''}</td></tr>`)
-        : html`<tr><td colspan="6" class="quiet">Nothing in this shift.</td></tr>`}</tbody></table></div></section>`));
+    `));
   rerender();
 }
 /** The share of each way food left without money, as one bar. */
 const npBar = (np, total) => html`<div class="dc-bar" role="img" aria-label="${np.filter((x) => x.n).map((x) => `${x.label} ${total ? Math.round((x.paise / total) * 100) : 0}%`).join(', ') || 'Nothing'}">${total ? np.filter((x) => x.paise).map((x) => html`<span style="width:${(x.paise / total) * 100}%;background:${x.color}"></span>`) : ''}</div>`;
 actions.npTog = () => { ui.npOpen = !ui.npOpen; rerender(); };
 actions.exSee = (d) => { ui.exF = d.f; rerender(); document.getElementById('exlist')?.scrollIntoView({ behavior: 'smooth' }); };
-actions.exStep = (d) => { const cur = ui.day ?? location.hash.split('/')[2] ?? me.business.shiftDay; go(`#/exceptions/${addDays(cur, Number(d.n))}`); };
+actions.exStep = (d) => { const cur = location.hash.split('/')[2] ?? me.business.shiftDay; go(`#/exceptions/${addDays(cur, Number(d.n))}`); };
 actions.exDay = () => go(`#/exceptions/${ui.day}`);
+actions.exPick = (d, el) => { const v = el?.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) go(`#/exceptions/${v}`); };
 actions.exCopy = async () => {
   try { await navigator.clipboard.writeText(ui.exSummary); flash = { kind: 'ok', text: 'Day summary copied. Paste it into WhatsApp.' }; }
   catch { flash = { kind: 'warn', text: `Copy this summary: ${ui.exSummary.replace(/\n/g, ' · ')}` }; }
@@ -7102,9 +7315,29 @@ actions.tablesSave = async () => {
   flash = { kind: 'ok', text: 'Saved. The counter and check-in use these now.' }; route();
 };
 actions.tablesClear = async () => { if (!confirm('Clear all rooms and tables? The counter then shows the tables used lately.')) return; await api('PUT', B() + '/tables', { sections: [] }); flash = { kind: 'ok', text: 'Cleared.' }; route(); };
-async function settingsScreen(tab = 'menu') {
+// Settings home (4 Dec 2026, from the Back office mock): the settings in 4 groups, each with a line on what it holds.
+const SET_ICON = { 'Menu': html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3v8a3 3 0 0 0 6 0V3M7 3v18M17 3c-2 0-3 3-3 7h3v11"/></svg>`, 'Rooms and tables': html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6M3 18h18M3 14h18M7 10V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v3"/></svg>`, 'Money': html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/></svg>`, 'People and devices': html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-3.5 3-6 7-6s7 2.5 7 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M22 20c0-3-2-5.2-5-5.8"/></svg>` };
+const SETTINGS_GROUPS = [['Menu', [['menu', 'The items, prices and tax'], ['categories', 'Groups of items, serve-in times'], ['addons', 'Extras on an item'], ['stations', 'Kitchen and bar printers and screens']]],
+  ['Rooms and tables', [['tables', 'Sections, tables, rooms and dorms'], ['bookings', 'Rates, Djubo, booking mail']]],
+  ['Money', [['entities', 'GST names and bill limits'], ['accounts', 'Where UPI payments go'], ['cash', 'Float and the day close'], ['reasons', 'Void, discount and other reasons']]],
+  ['People and devices', [['staff', 'Who signs in, PINs, phone jobs'], ['device', 'This counter and its printer'], ['whatsapp', 'The morning report and messages']]]];
+async function settingsScreen(tab = '') {
   const tabs = [['menu', 'Menu', 'menu.edit'], ['categories', 'Categories', 'menu.edit'], ['addons', 'Add-ons', 'menu.edit'], ['stations', 'Stations', 'menu.edit'], ['tables', 'Rooms and tables', 'menu.edit'], ['reasons', 'Reasons', 'menu.edit'], ['entities', 'Billing names', 'entities.edit'], ['accounts', 'UPI accounts', 'entities.edit'],
     ['bookings', 'Rooms and bookings', 'menu.edit'], ['whatsapp', 'WhatsApp', 'whatsapp.edit'], ['staff', 'Staff and PINs', 'staff.manage'], ['cash', 'Cash and day close', 'drawer.float'], ['device', 'This device', 'staff.manage']].filter((t) => can(t[2]));
+  if (!tab && tabs.length > 1) {
+    rerender = () => {
+      const q = (ui.setQ ?? '').trim().toLowerCase();
+      const hit = (k, sub) => !q || `${tabs.find((t) => t[0] === k)[1]} ${sub}`.toLowerCase().includes(q);
+      const groups = SETTINGS_GROUPS.map(([g, it]) => [g, it.filter(([k, sub]) => tabs.some((t) => t[0] === k) && hit(k, sub))]).filter(([, it]) => it.length);
+      paint(shell('#/settings', html`${pageHead('Settings', 'Changes here reach every counter device at once.', html`<div class="acts"><input class="in" type="search" data-model="setQ" data-live value="${ui.setQ ?? ''}" placeholder="Search settings" aria-label="Search settings" style="width:260px"></div>`)}
+        <div class="sgrid">${groups.map(([g, it]) => html`<section class="sgc"><h2><span class="sgi" aria-hidden="true">${SET_ICON[g] ?? ''}</span>${g}</h2>
+          ${it.map(([k, sub]) => html`<a href="#/settings/${k}"><span><b>${tabs.find((t) => t[0] === k)[1]}</b><small>${sub}</small></span><span aria-hidden="true">›</span></a>`)}</section>`)}</div>
+        ${groups.length ? '' : html`<p class="quiet">No setting matches “${ui.setQ}”.</p>`}
+        <p class="small quiet" style="margin-top:12px">You see only what your role can change.</p>`));
+    };
+    rerender();
+    return;
+  }
   if (!tabs.some((t) => t[0] === tab)) tab = tabs[0][0];
   for (const k of KEEP) delete cache[k];
   await load('menu', 'reasons', 'entities', 'payAccounts');
@@ -7124,7 +7357,8 @@ async function settingsScreen(tab = 'menu') {
     ui.secs = t.sections.map((x) => ({ name: x.name, kind: x.kind, text: x.kind === 'dorms' || x.kind === 'rooms' ? '' : x.tables.join(', '),
       rooms: x.kind === 'rooms' ? [...x.tables] : [], dorms: (x.dorms ?? []).map((d) => ({ ...d })), beds: x.dorms?.[0]?.beds ?? 4, letters: !!x.dorms?.[0]?.letters }));
   }
-  const head = html`${pageHead('Settings', 'Changes here reach every counter device at once.')}${tabsNav('Settings', tabs.map(([k, t]) => [`#/settings/${k}`, t, k]), tab)}`;
+  const head = html`${pageHead('Settings', 'Changes here reach every counter device at once.')}${railNav('Settings', [...SETTINGS_GROUPS.map(([g, it]) => [g, it.map(([k]) => tabs.find((t) => t[0] === k)).filter(Boolean).map(([k, t]) => [`#/settings/${k}`, t, k])]),
+    ['', tabs.filter((t) => !SETTINGS_GROUPS.some(([, it]) => it.some(([k]) => k === t[0]))).map(([k, t]) => [`#/settings/${k}`, t, k])]], tab)}`;
   const kinds = { discount: 'Discount', comp: 'Complimentary', void: 'Void', kot_cancel: 'Cancelled KOT line' };
   rerender = () => {
     let body = '';
@@ -8384,10 +8618,19 @@ async function staffApp(bid, job) {
     ui.sv = { app: 'staff', bid, screen: jobs.length ? 'start' : 'noaccess', err: null, pin: '' };
     ui.sv.tick = () => staffApp(bid, job);
     rerender = paintServe; paintServe();
+    staffNeedCounts(jobs);
     return;
   }
   staff.job = pick;
   return pick === 'serve' ? serveScreen(bid) : pick === 'proof' || pick === 'advances' ? proofApp(bid, pick) : pick === 'reports' ? reportsApp(bid) : pick === 'purchases' ? apApp(bid) : countAppScreen(bid);
+}
+/** The Needs you count of each proof job, for the start screen. Read with the person's own sign-in; the server checks the job. */
+async function staffNeedCounts(jobs) {
+  const sv = ui.sv;
+  await Promise.all(jobs.filter((j) => j.key === 'proof' || j.key === 'advances').map(async (j) => {
+    try { (staff.needs ??= {})[j.key] = pfNeedCount(j.key, await serveCall('GET', `/serve/proof?job=${j.key === 'advances' ? 'booking' : 'desk'}`)); } catch { /* the count is a hint; the job still opens */ }
+  }));
+  if (ui.sv === sv && sv.screen === 'start') paintServe();
 }
 /** The start screen (two or more jobs), and the sign-in before anyone is known. */
 function paintStaff() {
@@ -8409,7 +8652,7 @@ function paintStaff() {
   root.innerHTML = asHtml(html`<main class="sv">${top(`Hi ${staff.who.name}`, true)}<div class="sv-body">
     ${staff.who.access.includes('admin') ? html`<div class="st-mode" role="group" aria-label="Admin or Staff">${[['admin', 'Admin'], ['staff', 'Staff']].map(([m, l]) => html`<button type="button" data-act="stMode" data-m="${m}" aria-pressed="${mode === m ? 'true' : 'false'}">${l}</button>`)}</div>` : ''}
     <p class="quiet" style="margin:0">${staff.who.access.includes('admin') && mode === 'staff' ? 'What you do here is saved under your name.' : 'What are you doing now?'}</p>
-    ${jobs.map((j) => html`<button class="st-job" type="button" data-act="stJob" data-j="${j.key}"><span class="st-ic" aria-hidden="true">${j.icon}</span><span><b>${j.name}</b><small>${j.note}</small></span></button>`)}
+    ${jobs.map((j) => html`<button class="st-job" type="button" data-act="stJob" data-j="${j.key}"><span class="st-ic" aria-hidden="true">${j.icon}</span><span><b>${j.name}</b><small>${j.note}</small></span>${staff.needs?.[j.key] ? html`<span class="st-need" aria-label="${staff.needs[j.key]} need you">${NEED_ICON}${staff.needs[j.key]}</span>` : ''}</button>`)}
   </div></main>`);
 }
 actions.stJob = (d) => staffApp(staff.bid, d.j);
@@ -8427,7 +8670,7 @@ function paintStaffBar() {
   staffBar.hidden = !home; document.body.classList.toggle('st-on', !!home);
   if (!home) return;
   const jobs = staffJobsOf(staff.who.access); const now = sv.app === 'staff' ? '' : staff.job;
-  staffBar.innerHTML = asHtml(html`${jobs.length > 1 ? html`<div class="st-tabs">${[{ key: 'start', icon: '🏠', name: 'Start' }, ...jobs].map((j) => html`<button type="button" data-j="${j.key}" aria-current="${(j.key === 'start' ? !now : j.key === now) ? 'true' : 'false'}"><span aria-hidden="true">${j.icon}</span>${j.name}</button>`)}</div>` : ''}
+  staffBar.innerHTML = asHtml(html`${jobs.length > 1 ? html`<div class="st-tabs">${[{ key: 'start', icon: '🏠', name: 'Start' }, ...jobs].map((j) => html`<button type="button" data-j="${j.key}" aria-current="${(j.key === 'start' ? !now : j.key === now) ? 'true' : 'false'}"><span aria-hidden="true">${j.icon}</span>${j.name}${staff.needs?.[j.key] ? html`<em class="st-n" aria-label="${staff.needs[j.key]} need you">${staff.needs[j.key]}</em>` : ''}</button>`)}</div>` : ''}
     <div class="st-biz"><b>${staff.who.business}</b> · Staff</div>`);
 }
 new MutationObserver(() => paintStaffBar()).observe(root, { childList: true });
@@ -8493,7 +8736,8 @@ function paintApprove() {
   const err = sv.err ? html`<p class="sv-err" role="alert">${sv.err}</p>` : '';
   const card = (b, open) => html`<button class="ca-card ap-card" type="button" data-act="apOpen" data-id="${b.id}"><span class="row between"><b>${b.vendor ?? 'Bill'}</b><b>${r0(b.totalPaise)}</b></span>
     <span class="small quiet">${b.invoiceNo ? `Bill ${b.invoiceNo} · ` : ''}${b.billDate ? rpWd(b.billDate) : ''}${b.store ? ` · ${b.store}` : ''} · ${plural(b.lines, 'line')}</span>
-    <span class="small quiet">${open ? `Received${b.receivedBy ? ` by ${b.receivedBy}` : ''}${b.receivedAt ? `, ${dateTime(b.receivedAt)}` : ''}${b.approval === 'cancelled' ? ' · un-approved before' : ''}` : `Approved by ${b.approvedBy ?? '—'}, ${dateTime(b.approvedAt)}`}</span></button>`;
+    <span class="small quiet">${open ? `Received${b.receivedBy ? ` by ${b.receivedBy}` : ''}${b.receivedAt ? `, ${dateTime(b.receivedAt)}` : ''}${b.approval === 'cancelled' ? ' · un-approved before' : ''}` : `Approved by ${b.approvedBy ?? '—'}, ${dateTime(b.approvedAt)}`}</span>
+    ${b.bookr?.state === 'rejected' ? html`<span class="small sv-err">Bookr rejected it</span>` : ''}</button>`;
   if (sv.screen === 'list') {
     const d = sv.d;
     root.innerHTML = asHtml(html`<main class="sv">${top('Approve purchases', false)}<div class="sv-body">${err}
@@ -8507,6 +8751,7 @@ function paintApprove() {
   const b = sv.bill;
   if (!b) { root.innerHTML = asHtml(html`<main class="sv">${top('Bill', true)}<div class="sv-body">${err || html`<p class="quiet">Loading…</p>`}</div></main>`); return; }
   const approved = b.approval === 'approved';
+  const bk = bookrSays(b.bookr);
   root.innerHTML = asHtml(html`<main class="sv">${top(b.invoiceNo ? `Bill ${b.invoiceNo}` : 'Bill', true)}<div class="sv-body">
     <div><b>${b.vendor} · ${r0(b.totalPaise)}</b><div class="small quiet">${b.billDate ? `Bill date ${rpWd(b.billDate)}` : ''}${b.store ? ` · ${b.store}` : ''}</div>
       <div class="small quiet">Received${b.receivedBy ? ` by ${b.receivedBy}` : ''}${b.receivedAt ? `, ${dateTime(b.receivedAt)}` : ''}</div></div>
@@ -8514,8 +8759,11 @@ function paintApprove() {
     <div class="ap-lines">${b.lines.map((l) => html`<div class="ap-ln"><span>${l.description} · ${l.packs} ${l.packs === 1 ? l.packName : apPacks(l.packName)}</span><span>${l.costPerPackPaise === null ? html`<span class="quiet">no price</span>` : r0(l.amountPaise)}</span></div>`)}
       <div class="ap-ln"><b>Total</b><b>${r0(b.totalPaise)}</b></div></div>
     ${err}
+    ${bk?.bad ? html`<p class="sv-err" role="alert">${bk.text}. Tell the owner: it is fixed on the PC.</p>` : ''}
     ${approved ? html`<p class="sv-ok" role="status">${sv.done ? 'Approved. It goes to Bookr.' : 'Approved'} · ${b.approvedBy ?? ''}, ${dateTime(b.approvedAt)}</p>
+        ${bk && !bk.bad ? html`<p class="small quiet" style="margin:0">${bk.text}</p>` : ''}
         <button class="btn big wide" type="button" data-act="apBack">Back to the list</button>`
+      : b.totalPaise <= 0 ? html`<p class="sv-err">No prices on this bill, so its total is ₹0. It can't be approved until the prices are in.</p>`
       : html`<button class="btn pri big wide" type="button" data-act="apApprove" ${sv.busy ? 'disabled' : ''}>${sv.busy ? 'Approving…' : `Approve ${r0(b.totalPaise)}`}</button>
         <p class="small quiet" style="margin:0">Sends it to Bookr's accounts. Something wrong? Don't approve; fix it on the PC first.</p>`}
   </div></main>`);
@@ -8963,9 +9211,18 @@ async function proofApp(bid, job) {
     if (ui.sv?.app === 'proof' && (reading || n % 5 === 0) && document.visibilityState === 'visible') proofLoad();
     if (ui.sv?.app === 'proof' && ui.sv.screen === 'thread' && n % 5 === 0 && document.visibilityState === 'visible') pfThreadLoad(); }, 6000);
 }
+// Needs you made hard to miss (owner, 4 Dec 2026): with anything pending, the tab turns amber with a warning icon and a red
+// count, the other tabs carry a strip that opens it, and the Staff app start screen shows the same count on the job.
+const NEED_ICON = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17h.01"/></svg>`;
+const pfNeedTab = (on, n, dot) => (n
+  ? html`<button type="button" class="pf-need${on ? ' on' : ''}" data-act="pfTab" data-t="n">${NEED_ICON}Needs you<span class="pf-n" aria-label="${n} waiting">${n}</span>${dot}</button>`
+  : html`<button type="button" class="${on ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you 0${dot}</button>`);
+const pfNeedStrip = (n, what, why) => (n ? html`<button type="button" class="pf-strip" data-act="pfTab" data-t="n">${NEED_ICON}<span>${n} ${n === 1 ? `${what} needs` : `${what}s need`} you · ${why}</span><span class="go">Open</span></button>` : '');
+/** What is pending under Needs you for a job, from what the proof screen loaded. */
+const pfNeedCount = (job, d) => (job === 'advances' ? (d?.advances ?? []).filter((x) => x.status === 'pending' || x.status === 'needs').length : (d?.needs ?? []).length);
 async function proofLoad() {
   const sv = ui.sv;
-  try { sv.d = await serveCall('GET', `/serve/proof?job=${sv.job === 'advances' ? 'booking' : 'desk'}`); sv.err = null; }
+  try { sv.d = await serveCall('GET', `/serve/proof?job=${sv.job === 'advances' ? 'booking' : 'desk'}`); sv.err = null; if (staff) (staff.needs ??= {})[sv.job] = pfNeedCount(sv.job, sv.d); }
   catch (e) { if (e.status === 401) { stopProofApp(); return staffApp(sv.bid, sv.job); } sv.err = e.message; }
   if (ui.sv === sv && sv.screen === 'list') paintProof();
 }
@@ -9046,7 +9303,7 @@ function proofDesk(sv, d) {
   if (sv.screen === 'saved') return html`<div class="sv-body pf-body"><div class="pf-toast">Saved: ${sv.saved}. The accountant checks it.</div><button class="pf-opt" type="button" data-act="pfBack">Next payment</button></div>`;
   const reading = d.reading ?? [];
   const tabs = html`<div class="pf-tabs"><button type="button" class="${sv.tab === 'w' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${(d.waiting ?? []).length}</button>
-    <button type="button" class="${sv.tab === 'n' ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you ${(d.needs ?? []).length}${pfThreads() && (d.needs ?? []).some((u) => u.unread) ? html` <span class="pf-dot"></span>` : ''}</button>
+    ${pfNeedTab(sv.tab === 'n', (d.needs ?? []).length, pfThreads() && (d.needs ?? []).some((u) => u.unread) ? html` <span class="pf-dot"></span>` : '')}
     <button type="button" class="${sv.tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${(d.done ?? []).length}${pfThreads() && (d.done ?? []).some((u) => u.unread) ? html` <span class="pf-dot"></span>` : ''}</button></div>`;
   // Place and guest first (owner, 30 Nov 2026); the bill or receipt number and time small below. Card items carry a CARD
   // chip (1 Dec 2026); once one kind is ticked, the other kind is greyed out.
@@ -9076,7 +9333,7 @@ function proofDesk(sv, d) {
   const q2 = sv.q.trim();
   const needs = pfFilter(d.needs ?? [], q2); const done = pfFilter(d.done ?? [], q2);
   const none = (empty) => html`<div class="pf-quiet">${q2.length >= 2 ? 'Nothing found.' : empty}</div>`;
-  if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${pfWho(u)}${pfShotText(u) ? html`<br><span class="m">${pfShotText(u)}</span>` : ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}<br><span class="m">${u.note ?? ''}</span>${pfThreads() && u.threadCount ? html`<br><span class="m">Thread (${u.threadCount})</span>` : ''}${pfThreadTag(u)}</span></button>`)
+  if (sv.tab === 'n') list = needs.length ? needs.map((u) => html`<button type="button" class="pf-row pf-needrow" data-act="pfOpen" data-id="${u.id}"><span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD</span>` : ''} · ${pfWho(u)}${pfShotText(u) ? html`<br><span class="m">${pfShotText(u)}</span>` : ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}<br><span class="m pf-why">${u.diffPaise == null ? (u.note ?? 'Bookr could not use this screenshot') : `${rs(Math.abs(u.diffPaise))} ${u.diffPaise > 0 ? 'more' : 'less'} than the bill · say why`}</span>${u.diffPaise != null && u.note ? html`<br><span class="m">${u.note}</span>` : ''}${pfThreads() && u.threadCount ? html`<br><span class="m">Thread (${u.threadCount})</span>` : ''}${pfThreadTag(u)}</span></button>`)
     : none('Nothing needs you.');
   else if (sv.tab === 'd') list = done.length ? done.map((u) => html`<div class="pf-row"><span class="grow"><b>${(u.items ?? []).map((x, i) => html`${i ? ' + ' : ''}${pfNo(x.no)}`)}</b>${u.mode === 'card' ? html` <span class="pf-card">CARD${u.cardLast4 ? ` ••${u.cardLast4}` : ''}</span>` : ''}${pfWho(u) ? ` · ${pfWho(u)}` : ''}<br><span class="m">${u.status === 'roundoff' ? `matched · ${rs(Math.abs(u.diffPaise ?? 0))} round-off` : u.status === 'explained' ? `explained · ${u.note ?? ''}` : 'matched'}${pfShotText(u) ? ` · ${pfShotText(u)}` : ''}${pfBy(u) ? ` · ${pfBy(u)}` : ''}</span>
       ${pfNoteLine(u)}
@@ -9100,7 +9357,7 @@ function proofDesk(sv, d) {
   }
   const places = [...new Set(sel.map(pfPlace))];
   const srch = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="${sv.tab === 'w' ? 'Name, phone, room, bill no. or amount' : 'Bill no., room, guest, amount or who uploaded'}" aria-label="Search">`;
-  return html`<div class="sv-body pf-body${sel.length ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${srch}${tabs}${list}</div>
+  return html`<div class="sv-body pf-body${sel.length ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast bad">${sv.msg}</div>` : ''}${srch}${tabs}${sv.tab === 'n' ? '' : pfNeedStrip((d.needs ?? []).length, 'payment', (d.needs ?? []).every((u) => u.diffPaise != null) ? 'amount does not match' : 'see why')}${list}</div>
     ${sel.length && sv.tab === 'w' ? pfAct(`${selMode === 'card' ? 'Card slip · ' : ''}${sel.length} ticked${places.length === 1 && places[0] ? ` · ${places[0]}` : ''}`, tot) : ''}`;
 }
 /**
@@ -9123,7 +9380,7 @@ function proofAdvances(sv, d) {
   const dot = (xs) => (pfThreads() && xs.some((x) => x.unread) ? html` <span class="pf-dot"></span>` : '');
   const tab = sv.tab === 'n' || sv.tab === 'd' ? sv.tab : 'w';
   const tabs = html`<div class="pf-tabs"><button type="button" class="${tab === 'w' ? 'on' : ''}" data-act="pfTab" data-t="w">Waiting ${waiting.length}${dot(waiting)}</button>
-    <button type="button" class="${tab === 'n' ? 'on' : ''}" data-act="pfTab" data-t="n">Needs you ${needs.length}${dot(needs)}</button>
+    ${pfNeedTab(tab === 'n', needs.length, dot(needs))}
     <button type="button" class="${tab === 'd' ? 'on' : ''}" data-act="pfTab" data-t="d">Done ${done.length}${dot(done)}</button></div>`;
   const head = (x) => html`<b>${x.guestName}</b><br><span class="m">${x.bookingNo} · stay ${pfStay(x)}${x.by ? ` · by ${x.by}${x.uploadedAt ? ` · ${time(x.uploadedAt)}` : ''}` : x.at ? ` · entered ${time(x.at)}` : ''}</span>`;
   const shot = (x, label = 'See the screenshot') => (x.uploadId ? html`<button type="button" class="pf-link" data-act="pfSeeShot" data-id="${x.uploadId}">${label}</button>` : '');
@@ -9132,7 +9389,7 @@ function proofAdvances(sv, d) {
   let list;
   if (tab === 'n') {
     const xs = needs.filter(hit);
-    list = xs.length ? xs.map((x) => html`<div class="pf-row" style="display:grid;gap:4px"><span>${head(x)}${pfNoteLine(x)}<br><span class="m warn">${x.note ?? 'Pending: correct the amount in Djubo'}</span></span>
+    list = xs.length ? xs.map((x) => html`<div class="pf-row pf-needrow" style="display:grid;gap:4px"><span>${head(x)}${pfNoteLine(x)}<br><span class="m warn pf-why">${x.note ?? 'Pending: correct the amount in Djubo'}</span></span>
       <span class="amt" style="justify-self:end">${rs(x.amountPaise)}</span>${links(x)}
       ${x.uploadId ? html`<button type="button" class="pf-opt pf-addnote" data-act="pfAdvWrong" data-id="${x.uploadId}" data-a="${x.id}">Wrong screenshot: upload again</button>` : ''}</div>`) : none('Nothing needs you.');
   } else if (tab === 'd') {
@@ -9151,7 +9408,7 @@ function proofAdvances(sv, d) {
       ${xs.length ? '' : none('No advance waiting.')}`;
   }
   const srch = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="Guest, booking no. or amount" aria-label="Search">`;
-  return html`<div class="sv-body pf-body${a && tab === 'w' ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast ${sv.msgOk ? '' : 'bad'}">${sv.msg}</div>` : ''}${srch}${tabs}${list}</div>
+  return html`<div class="sv-body pf-body${a && tab === 'w' ? ' pf-acting' : ''}">${sv.msg ? html`<div class="pf-toast ${sv.msgOk ? '' : 'bad'}">${sv.msg}</div>` : ''}${srch}${tabs}${tab === 'n' ? '' : pfNeedStrip(needs.length, 'advance', 'Bookr could not confirm')}${list}</div>
     ${a && tab === 'w' ? pfAct(`${a.guestName} · ${a.bookingNo}`, a.amountPaise) : ''}`;
 }
 actions.pfTab = (d) => { ui.sv.tab = d.t; ui.sv.msg = null; ui.sv.msgOk = false; paintProof(); if (d.t === 'w' && ui.sv.job !== 'advances' && ui.sv.q.trim().length >= 2 && ui.sv.groups === null) { ui.pfQ = ui.sv.q; LIVE_CHECKS.pfQ(); } };

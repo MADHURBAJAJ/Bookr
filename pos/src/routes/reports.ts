@@ -134,8 +134,12 @@ export async function insightsData(db: DB, b: Business, bid: string, from: strin
 
 // The owner's morning check for one shift: the day's money, every exception, food sent to the kitchen that is not paid for,
 // orders left open, whether every bill-number series is unbroken, and whether the shift was closed.
-reportRoutes.get(`${B}/reports/daily-check`, requireAction('reports.view'), async (c) =>
-  c.json(await dailyCheckData(c.env.DB, bizOf(c), c.get('businessId'), date({ d: c.req.query('day') ?? '' }, 'd', 'Shift'))));
+reportRoutes.get(`${B}/reports/daily-check`, requireAction('reports.view'), async (c) => {
+  const day = date({ d: c.req.query('day') ?? '' }, 'd', 'Shift');
+  // Rooms full that night (4 Dec 2026): the same count as the Rooms report, for the Daily check's Rooms tile.
+  const [d, occ] = await Promise.all([dailyCheckData(c.env.DB, bizOf(c), c.get('businessId'), day), occupancy(c.env.DB, bizOf(c), day, day)]);
+  return c.json({ ...d, occupancy: occ });
+});
 
 /** Steps made offline and set aside on one shift day (2 Dec 2026). */
 async function setAsideOn(db: DB, b: Business, bid: string, day: string) {
