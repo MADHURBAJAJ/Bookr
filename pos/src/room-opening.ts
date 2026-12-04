@@ -39,8 +39,9 @@ export async function openingLines(db: DB, bid: string, asOf = OPENING_AS_OF, pa
 
   // Every booking and its OTA copy, once.
   const bks = await all<{ id: string; source: string; ext_ref: string; channel: string | null; status: string; match_id: string | null; ota_ref: string | null;
-    check_in: string | null; check_out: string | null; stay_id: string | null; paid_paise: number | null; updated_at: number; created_at: number; room_labels: string | null }>(db,
-    `SELECT id, source, ext_ref, channel, status, match_id, ota_ref, check_in, check_out, stay_id, paid_paise, updated_at, created_at, room_labels
+    check_in: string | null; check_out: string | null; stay_id: string | null; paid_paise: number | null; updated_at: number; created_at: number; room_labels: string | null;
+    desk_paid_paise: number | null; desk_paid_at: number | null }>(db,
+    `SELECT id, source, ext_ref, channel, status, match_id, ota_ref, check_in, check_out, stay_id, paid_paise, updated_at, created_at, room_labels, desk_paid_paise, desk_paid_at
      FROM bookings WHERE business_id = ?`, bid);
   const byId = new Map(bks.map((b) => [b.id, b]));
   const twinOf = (b: typeof bks[number]) => bks.find((x) => x.id !== b.id && (x.match_id === b.id || x.id === b.match_id)) ?? null;
@@ -131,7 +132,9 @@ export async function openingLines(db: DB, bid: string, asOf = OPENING_AS_OF, pa
     const isOta = b.source === 'mmt' || !!ota.ota;
     const paidB = hasLog(b.id) ? paidThen.get(b.id)! : b.paid_paise ?? 0;
     const otaPaid = twin ? (hasLog(twin.id) ? paidThen.get(twin.id)! : twin.paid_paise ?? 0) : 0;
-    const team = isOta ? 0 : Math.max(0, paidB - otaPaid);
+    // Money reception took (marked in Djubo by reception) is not the booking team's: it needs a POS receipt, an advance here.
+    const desk = b.desk_paid_at && b.desk_paid_at < CUT ? b.desk_paid_paise ?? 0 : 0;
+    const team = isOta ? 0 : Math.max(0, paidB - otaPaid - desk);
     const hotel = advs.filter((a) => a.booking_id && (a.booking_id === b.id || a.booking_id === twin?.id));
     const p = ota.otaBookingId && !used.has(ota.otaBookingId) ? paid.get(ota.otaBookingId) : undefined;
     if (!team && !hotel.length && !p) continue;
@@ -163,7 +166,13 @@ export async function openingLines(db: DB, bid: string, asOf = OPENING_AS_OF, pa
      WHERE i.business_id = ? AND i.shift_day <= ? GROUP BY i.invoice_no, e.booking_id, e.note HAVING a <> 0 ORDER BY i.seq`, bid, asOf);
   for (const r of inv) {
     const b = r.booking_id ? byId.get(r.booking_id) ?? null : null;
-    const o = b ? otaFor(b) : { ota: otaOf(r.note.slice(8), null), otaBookingId: null };
+    let o: { ota: string | null; otaBookingId: string | null } = b ? otaFor(b) : { ota: otaOf(r.note.slice(8), null), otaBookingId: null };
+    // The OTA copy is sometimes linked to the stay's other Djubo booking (an extension): take an OTA id from the stay.
+    if (!o.otaBookingId) {
+      const stayIds = new Set([r.stay_id, ...(await all<{ id: string }>(db, 'SELECT id FROM stays WHERE group_stay_id = ?', r.stay_id)).map((x) => x.id)]);
+      const other = bks.filter((x) => x.stay_id && stayIds.has(x.stay_id)).map((x) => otaFor(x)).find((x) => x.otaBookingId && !used.has(x.otaBookingId) && (!o.ota || x.ota === o.ota));
+      if (other) o = other;
+    }
     if (o.otaBookingId && (paid.has(o.otaBookingId) || used.has(o.otaBookingId))) continue;
     if (o.otaBookingId) used.add(o.otaBookingId);
     out.push({ bookingNo: b?.ext_ref ?? null, stayId: r.stay_id, room: r.room, ...o, status: 'invoiced', kind: 'ota_due', amountPaise: r.a, paymentId: null, paidOn: null,
