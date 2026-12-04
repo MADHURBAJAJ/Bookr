@@ -78,7 +78,8 @@ staffProofRoutes.post('/serve/proof/uploads', async (c) => {
   if (!items.length || items.length > 40) fail(400, 'Tick what this payment covers.');
   // An advance is proved from Booking advances; bills and receipts from Payment proof.
   const w = await who(c, items.some((x) => x.startsWith('a:')) ? 'booking' : 'desk');
-  const ok = w.job === 'booking' ? items.length === 1 && /^a:[\w-]{8,64}$/.test(items[0]) : items.every((x) => /^c?[br]:[\w-]{8,64}$/.test(x));
+  // Several bookings on one screenshot (owner, 4 Dec 2026), as bills on Payment proof; Bookr decides what it takes.
+  const ok = w.job === 'booking' ? items.every((x) => /^a:[\w-]{8,64}$/.test(x)) : items.every((x) => /^c?[br]:[\w-]{8,64}$/.test(x));
   if (!ok) fail(400, 'Only listed items can be ticked.');
   if (w.job === 'desk' && new Set(items.map((x) => x.startsWith('c'))).size > 1) fail(400, 'Tick UPI and card apart.');
   const how = c.req.query('how') === 'camera' ? 'camera' : 'upload';
@@ -97,7 +98,8 @@ staffProofRoutes.post('/serve/proof/uploads', async (c) => {
  * slips). Bookr reads each and adds them up against what was ticked; the same screenshot (UTR) never counts twice.
  */
 staffProofRoutes.post('/serve/proof/uploads/:id/shots', async (c) => {
-  const w = await who(c, 'desk');
+  // From Payment proof or Booking advances (owner, 4 Dec 2026).
+  const w = await who(c, c.req.query('job') === 'booking' ? 'booking' : 'desk');
   const id = c.req.param('id');
   if (!/^[\w-]{8,64}$/.test(id)) fail(404, 'Not found.');
   const how = c.req.query('how') === 'camera' ? 'camera' : 'upload';
