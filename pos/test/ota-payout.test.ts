@@ -7,7 +7,7 @@ import { dispose, env, q, setupBusiness } from './helpers';
 import { receiveMail } from '../src/mail';
 import { readMmt, setReader } from '../src/booking-readers';
 import { readPayout, readVoucherMoney } from '../src/ota-payouts';
-import { openingLines, openingTotals } from '../src/room-opening';
+import { openingAll, openingLines, openingTotals } from '../src/room-opening';
 import { sendOutbox } from '../src/sync';
 
 afterAll(dispose);
@@ -126,6 +126,23 @@ describe('the opening for Bookr', () => {
       ['future', 'booking_team', 'DJ-2', null, 70_000, null]]));
     expect(lines).toHaveLength(4);
     expect(openingTotals(lines).booking_team).toEqual({ count: 2, paise: 170_000, plus: 170_000, minus: 0 });
+  });
+});
+
+describe('an opening left behind by a payout', () => {
+  it('is rebuilt on the timer when a payout up to the opening day came after it was made, and only then', async () => {
+    const s = await setupBusiness();
+    const ins = (kind: string, body: object, at: number) => env.DB.prepare('INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(crypto.randomUUID(), s.businessId, kind, JSON.stringify(body), at).run();
+    const madeAt = async () => JSON.parse((await q("SELECT body FROM outbox WHERE business_id = ? AND kind = 'room_opening'", s.businessId))[0].body).madeAt;
+    await ins('room_opening', { v: 1, asOf: '2026-11-30', madeAt: 1000, lines: [] }, 1000);
+    await ins('ota_payout', { v: 1, ref: 'payout:LATER:MakeMyTrip', payoutDay: '2026-12-07', lines: [] }, 2000);   // after the opening day: no rebuild
+    await openingAll(env.DB);
+    expect(await madeAt()).toBe(1000);
+    await ins('ota_payout', { v: 1, ref: 'payout:CUT:MakeMyTrip', payoutDay: '2026-11-27', lines: [] }, 3000);
+    await openingAll(env.DB);
+    expect(await madeAt()).toBeGreaterThan(3000);
+    expect(await q("SELECT id FROM outbox WHERE business_id = ? AND kind = 'room_opening'", s.businessId)).toHaveLength(1);
   });
 });
 

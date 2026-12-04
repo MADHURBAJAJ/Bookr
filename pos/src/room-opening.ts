@@ -211,6 +211,11 @@ export async function openingAll(db: DB) {
     AND EXISTS (SELECT 1 FROM stays s WHERE s.business_id = b.id AND s.check_in <= ?)
     AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.business_id = b.id AND o.kind = 'room_opening')`, OPENING_AS_OF);
   for (const b of bs) await queueOpening(db, b.id).catch((e) => console.error('room opening', b.id, e));
+  // A waiting opening made before the newest payout up to the opening day (its rebuild was cut short): rebuild it.
+  const stale = await all<{ id: string }>(db, `SELECT o.business_id AS id FROM outbox o WHERE o.kind = 'room_opening' AND o.sent_at IS NULL
+    AND json_extract(o.body, '$.madeAt') < (SELECT MAX(p.created_at) FROM outbox p WHERE p.business_id = o.business_id AND p.kind = 'ota_payout'
+      AND json_extract(p.body, '$.payoutDay') <= ?)`, OPENING_AS_OF);
+  for (const b of stale) await queueOpening(db, b.id).catch((e) => console.error('room opening', b.id, e));
 }
 
 /** A payout by the as-of day changes the opening's ota_due: the one still waiting is rebuilt (one already sent is not). */

@@ -13,6 +13,7 @@ import { linkReservation } from './routes/frontdesk';
 import { CLOSED_TO, clock, tableLayout, type Business } from './util';
 import { isPayoutMail, queuePayout } from './ota-payouts';
 import { isCardReport, queueCardReport } from './card-reports';
+import { openingAfterPayout } from './room-opening';
 
 /** An ICICI card statement (5 Dec 2026): its card_report message to Bookr. */
 async function readCardMail(env: Env, businessId: string, mailId: string, mail: Email, messageId: string, receivedAt: number) {
@@ -22,9 +23,11 @@ async function readCardMail(env: Env, businessId: string, mailId: string, mail: 
 }
 /** A MakeMyTrip payout mail (5 Dec 2026): its ota_payout messages to Bookr. */
 async function readPayoutMail(env: Env, businessId: string, mailId: string, mail: Email) {
-  let r: { status: string; note: string };
+  let r: { status: string; note: string; payoutDay?: string | null };
   try { r = await queuePayout(env, businessId, mailId, mail); } catch (e) { r = { status: 'failed', note: `Could not read this payout: ${(e as Error).message}`.slice(0, 300) }; }
   await stmt(env.DB, 'UPDATE inbound_mails SET status = ?, note = ? WHERE id = ?', r.status, r.note, mailId).run();
+  // The opening is rebuilt last: it is slow, and if it is cut short the mail's note is already right (the timer rebuilds it).
+  if (r.payoutDay) await openingAfterPayout(env.DB, businessId, r.payoutDay).catch((e) => console.error('room opening', businessId, e));
 }
 
 const GMAIL_CONFIRM = 'forwarding-noreply@google.com';
