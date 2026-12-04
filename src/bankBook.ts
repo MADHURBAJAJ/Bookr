@@ -226,7 +226,7 @@ export async function bookLines(db: DB, bid: string, userId: string, item: { row
   const bk = await books(db, bid);
   const bank = bk.byAccount.get(rows[0].account_id);
   if (!bank) throw new BookError('This bank account has no ledger.');
-  const ls = await all<{ id: string; grp: string }>(db, 'SELECT id, grp FROM ledgers WHERE business_id = ? AND id IN (SELECT value FROM json_each(?))', bid, JSON.stringify(item.lines.map((l) => l.ledgerId)));
+  const ls = await all<{ id: string; grp: string; account_id: string | null }>(db, 'SELECT id, grp, account_id FROM ledgers WHERE business_id = ? AND id IN (SELECT value FROM json_each(?))', bid, JSON.stringify(item.lines.map((l) => l.ledgerId)));
   if (ls.length !== new Set(item.lines.map((l) => l.ledgerId)).size) throw new BookError('A ledger is not of this business.');
   if (item.lines.some((l) => l.ledgerId === bank)) throw new BookError('Choose a ledger other than this bank.');
   const contra = ls.every((l) => l.grp === 'bank' || l.grp === 'cash');
@@ -242,6 +242,14 @@ export async function bookLines(db: DB, bid: string, userId: string, item: { row
     stmt(db, 'INSERT INTO voucher_lines (id, voucher_id, business_id, ledger_id, dr_paise, cr_paise) VALUES (?, ?, ?, ?, 0, ?)', newId(), id, bid, bank, total),
     ...rows.map((r) => stmt(db, 'INSERT INTO bank_row_books (bank_row_id, business_id, voucher_id, done_by, done_at) VALUES (?, ?, ?, ?, ?)', r.id, bid, id, userId, t)),
   ];
+  // A transfer to an own account: the same amount and reference coming into it is the same money, booked by this voucher too (4 Dec 2026).
+  if (contra && rows.length === 1 && ls.length === 1 && ls[0].account_id) {
+    const rf = [...refs(r0.description)];
+    const pair = rf.length ? await one<{ id: string }>(db, `SELECT r.id FROM bank_rows r WHERE r.business_id = ? AND r.account_id = ? AND r.direction = 'CR' AND r.amount_paise = ?
+      AND abs(r.posted_at - ?) < 172800000 AND (SELECT count(*) FROM json_each(?) j WHERE instr(r.description, j.value) > 0) > 0
+      AND NOT EXISTS (SELECT 1 FROM bank_row_books k WHERE k.bank_row_id = r.id) LIMIT 1`, bid, ls[0].account_id, r0.amount_paise, r0.posted_at, JSON.stringify(rf)) : null;
+    if (pair) batch.push(stmt(db, 'INSERT INTO bank_row_books (bank_row_id, business_id, voucher_id, done_by, done_at) VALUES (?, ?, ?, ?, ?)', pair.id, bid, id, userId, t));
+  }
   // "Next time, this UPI ID / shop is this ledger": one line, one ledger.
   if (item.remember && rows.length === 1 && item.lines.length === 1) {
     const kind = r0.vpa ? 'vpa' : 'shop';
@@ -267,6 +275,7 @@ export async function skipLine(db: DB, bid: string, userId: string, rowId: strin
 export async function undoLine(db: DB, bid: string, rowId: string) {
   const k = await one<{ voucher_id: string | null }>(db, 'SELECT voucher_id FROM bank_row_books WHERE bank_row_id = ? AND business_id = ?', rowId, bid);
   if (!k) throw new BookError('This bank line is not booked.');
+  if (k.voucher_id && !(await one(db, "SELECT 1 FROM vouchers WHERE id = ? AND source_kind = 'bank'", k.voucher_id))) throw new BookError('Booked from the UPI statement of its shift: undo it there.');
   if (k.voucher_id) await db.batch([stmt(db, 'DELETE FROM bank_row_books WHERE voucher_id = ?', k.voucher_id), stmt(db, "DELETE FROM vouchers WHERE id = ? AND business_id = ? AND source_kind = 'bank'", k.voucher_id, bid)]);
   else await stmt(db, 'DELETE FROM bank_row_books WHERE bank_row_id = ?', rowId).run();
 }

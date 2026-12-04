@@ -7,6 +7,9 @@ import { addDays, istDay } from '../time';
 import { CashBookError, bookCash, cashToBook, doneCash, skipCash, undoCash } from '../cashToBook';
 import { ProofBookError, bookProof, doneProof, proofToBook, skipProof, undoProof } from '../proofToBook';
 import { BookError, bookLines, doneLines, skipLine, toBook, undoLine } from '../bankBook';
+import { MoneyInError, bookIn, doneIn, moneyIn, skipIn } from '../moneyIn';
+import { UpiBookError, bookUpi, undoUpi, upiView } from '../upiStatement';
+import { todayFlow } from '../today';
 import { GROUPS, LEDGER_START, LedgerError, addLedger, books, editLedger, dayBook, deleteLedger, ledgerEntries, ledgerList, moveLines, mapSection, openingSaved, openingSuggest, saveOpening, sections, type Group } from '../ledger';
 
 /** Full accounts (3 Dec 2026): Day book, Ledgers, Opening and Sales sections. Owner and Accountant only, per business. */
@@ -215,5 +218,58 @@ ledgerRoutes.post(`${P}/proof/undo`, requireRole('ledger.post'), async (c) => {
   const data = await body(c);
   const rowId = text(data, 'rowId', 'Screenshot', { max: 100 })!;
   try { await undoProof(c.env.DB, c.get('businessId'), rowId); } catch (e) { if (e instanceof ProofBookError) fail(400, e.message); throw e; }
+  return c.json({ ok: true });
+});
+
+/** Today (4 Dec 2026): the oldest open day and what each step still has. */
+ledgerRoutes.get(`${P}/today`, requireRole('ledger.view'), async (c) => c.json(await todayFlow(c.env.DB, c.get('businessId'))));
+
+/** Book bank · Money in (4 Dec 2026): money into the bank other than guest UPI. Undo is the Money out undo. */
+ledgerRoutes.get(`${P}/bank-in`, requireRole('ledger.view'), async (c) => {
+  const db = c.env.DB, bid = c.get('businessId');
+  return c.json({ ...(await moneyIn(db, bid)), done: await doneIn(db, bid) });
+});
+
+ledgerRoutes.post(`${P}/bank-in/book`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const items = Array.isArray(data.items) ? data.items.slice(0, 100) : [];
+  const results: { rowIds: string[]; voucherId?: string; error?: string }[] = [];
+  for (const x of items as { rowIds?: unknown; lines?: unknown; remember?: unknown; pairRowId?: unknown }[]) {
+    const rowIds = Array.isArray(x?.rowIds) ? x.rowIds.filter((i): i is string => typeof i === 'string').slice(0, 200) : [];
+    const lines = Array.isArray(x?.lines) ? (x.lines as { ledgerId?: unknown; paise?: unknown }[]).map((l) => ({ ledgerId: String(l?.ledgerId ?? ''), paise: Number(l?.paise) })) : [];
+    try { results.push({ rowIds, voucherId: await bookIn(c.env.DB, c.get('businessId'), c.get('user').id,
+      { rowIds, lines, remember: x?.remember === true, pairRowId: typeof x?.pairRowId === 'string' ? x.pairRowId : null }) }); }
+    catch (e) { if (e instanceof MoneyInError) results.push({ rowIds, error: e.message }); else throw e; }
+  }
+  return c.json({ results });
+});
+
+ledgerRoutes.post(`${P}/bank-in/skip`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const rowId = text(data, 'rowId', 'Bank line')!;
+  const note = text(data, 'note', 'Why', { max: 200 })!;
+  try { await skipIn(c.env.DB, c.get('businessId'), c.get('user').id, rowId, note); } catch (e) { if (e instanceof MoneyInError) fail(400, e.message); throw e; }
+  return c.json({ ok: true });
+});
+
+/** Reconcile UPI (4 Dec 2026): a shift's POS UPI against the bank, each line booked against UPI to clear. */
+ledgerRoutes.get(`${P}/upi/:day`, requireRole('ledger.view'), async (c) => {
+  const day = c.req.param('day');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < LEDGER_START) fail(400, 'Choose a shift from 1 Dec 2026.');
+  return c.json(await upiView(c.env.DB, c.get('businessId'), day));
+});
+
+ledgerRoutes.post(`${P}/upi/book`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const day = text(data, 'day', 'Shift', { max: 10 })!, key = text(data, 'key', 'Line', { max: 400 })!;
+  const lines = Array.isArray(data.lines) ? (data.lines as { ledgerId?: unknown; paise?: unknown }[]).slice(0, 20).map((l) => ({ ledgerId: String(l?.ledgerId ?? ''), paise: Number(l?.paise) })) : [];
+  try { return c.json({ voucherId: await bookUpi(c.env.DB, c.get('businessId'), c.get('user').id, { day, key, lines, bookingKey: typeof data.bookingKey === 'string' ? data.bookingKey : null }) }); }
+  catch (e) { if (e instanceof UpiBookError) fail(400, e.message); throw e; }
+});
+
+ledgerRoutes.post(`${P}/upi/undo`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const day = text(data, 'day', 'Shift', { max: 10 })!, key = text(data, 'key', 'Line', { max: 400 })!;
+  try { await undoUpi(c.env.DB, c.get('businessId'), day, key); } catch (e) { if (e instanceof UpiBookError) fail(400, e.message); throw e; }
   return c.json({ ok: true });
 });

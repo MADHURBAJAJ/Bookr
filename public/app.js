@@ -136,7 +136,7 @@ const rupeesForInput = (p) => { const r = rupeeParts(p); return `${r.neg ? '-' :
 const rs = (p) => { const r = rupeeParts(p); return r.paise === '00' ? `${r.neg ? '−' : ''}${inrWhole.format(r.rupees)}` : money(p); };
 const rsIn = (p) => { const r = rupeeParts(p); return r.paise === '00' ? `${r.neg ? '-' : ''}${r.rupees}` : rupeesForInput(p); };
 // A school (it keeps cash books) opens on them: the books page, or a cashier's own book (see routeInner).
-const home = (b) => (isNewMode(b) ? `#/b/${b.id}/daybook` : b.cashBooks ? `#/b/${b.id}` : `#/b/${b.id}/${b.actions.includes('reports.view') ? 'dashboard' : b.actions.includes('rows.upload') ? 'bringin' : 'accounts'}`);
+const home = (b) => (isNewMode(b) ? `#/b/${b.id}/today` : b.cashBooks ? `#/b/${b.id}` : `#/b/${b.id}/${b.actions.includes('reports.view') ? 'dashboard' : b.actions.includes('rows.upload') ? 'bringin' : 'accounts'}`);
 const go = (hash) => { if (location.hash !== hash) location.hash = hash; else route(); };
 
 function relative(ts) {
@@ -197,7 +197,7 @@ function navStart(parts) {
   const seq = ++navSeq;
   const main = app.querySelector('.main');
   const [screen, query = ''] = (parts[2] || 'dashboard').split('?');
-  const item = parts[0] === 'b' ? NAV.find((n) => n.key === screen || n.screens?.includes(screen)) : null;
+  const item = parts[0] === 'b' ? navItem(screen) : null;
   if (main && item) app.querySelectorAll('.side a.nav').forEach((a) => a.classList.toggle('on', a.dataset.navkey === item.key));
   const undo = [];
   const fade = setTimeout(() => {
@@ -288,6 +288,30 @@ const NAV = [
   { key: 'schools', label: 'Schools and cashiers', needs: 'accounts.edit', group: 'Settings' },
   { key: 'wagroups', label: 'WhatsApp groups', needs: 'wa.review', group: 'Settings', when: (b) => !b.cashBooks },
 ];
+// The New menu (owner, 4 Dec 2026, mock approved): Today; the day's four steps in work order; Books; Look up; Set-up
+// folded, with Old books (view only) at its foot in place of the New/Old switch. The Old menu above stays as it is.
+const DAY_GROUP = 'The day · in work order';
+const NEW_NAV = [
+  { key: 'today', label: 'Today', needs: 'ledger.view', badge: 'nday' },
+  { key: 'proof', label: 'Payment proofs', n: 1, needs: 'proof.review', group: DAY_GROUP, badge: 'n1', wait: true },
+  { key: 'cashtobook', label: 'Book cash', n: 2, needs: 'ledger.view', group: DAY_GROUP, badge: 'n2' },
+  { key: 'banktobook', label: 'Book bank', n: 3, needs: 'ledger.view', group: DAY_GROUP, badge: 'n3' },
+  { key: 'closeday', label: 'Close day', n: 4, needs: 'ledger.view', group: DAY_GROUP, badge: 'n4' },
+  { key: 'daybook', label: 'Day book', needs: 'ledger.view', group: 'Books' },
+  { key: 'ledgers', label: 'Ledgers', needs: 'ledger.view', group: 'Books' },
+  { key: 'reports', label: 'Reports', needs: 'reports.view', group: 'Books', screens: ['reports', 'funds', 'pending', 'statement', 'bills'] },
+  { key: 'directors', label: 'Directors · Loans', needs: 'reports.view', group: 'Books', screens: ['directors', 'loans'] },
+  { key: 'parties', label: 'Parties', needs: 'heads.view', group: 'Books' },
+  { key: 'pos', label: 'POS bills', needs: 'sales.view', group: 'Look up' },
+  { key: 'whatsapp', label: 'WhatsApp', needs: 'wa.review', group: 'Look up' },
+  { key: 'opening', label: 'Opening', needs: 'ledger.view', group: 'Settings' },
+  { key: 'sections', label: 'Sales sections', needs: 'ledger.view', group: 'Settings' },
+  { key: 'accounts', label: 'Accounts', group: 'Settings' },
+  { key: 'heads', label: 'Heads and rules', group: 'Settings' },
+  { key: 'users', label: 'Users and roles', owner: true, group: 'Settings' },
+  { key: 'wagroups', label: 'WhatsApp groups', needs: 'wa.review', group: 'Settings' },
+];
+const navItem = (screen) => NAV.find((n) => n.key === screen || n.screens?.includes(screen)) ?? NEW_NAV.find((n) => n.key === screen || n.screens?.includes(screen));
 // New and Old (3 Dec 2026): New shows only the new books and the screens both share; Old shows today's menu. Remembered
 // per login on this device; only for the Owner and Accountant of a hotel (ledger.view), who start on New.
 const SHARED_KEYS = new Set(['days', 'pos', 'proof', 'whatsapp']);
@@ -300,7 +324,22 @@ function isNewMode(b) {
 const inMode = (b, n) => (isNewMode(b) ? n.fresh || SHARED_KEYS.has(n.key) || n.group === 'Settings' : !n.fresh);
 // The menu counts: the Today figures, kept a minute so moving between pages does not ask again.
 let navCounts = { bizId: null, at: 0, n: null };
+let newCounts = { bizId: null, at: 0, t: null };
+/** Today's figures for the New menu, kept a minute. */
+async function todayFigures(biz, fresh = false) {
+  if (fresh || newCounts.bizId !== biz.id || Date.now() - newCounts.at > 60000) newCounts = { bizId: biz.id, at: Date.now(), t: await api('GET', `/businesses/${biz.id}/ledger/today`) };
+  return newCounts.t;
+}
 async function fillNavCounts(biz) {
+  if (isNewMode(biz)) {
+    let t; try { t = await todayFigures(biz); } catch { return; }
+    const o = t.open, set = (k, v) => { const el = document.querySelector(`[data-navn="${k}"]`); if (el) { el.textContent = v ? String(v) : ''; el.hidden = !v; } };
+    const sum = (f) => t.days.reduce((a, d) => a + f(d), 0);
+    set('nday', o ? shortDayLabel(o.day) : '');
+    set('n1', sum((d) => d.proofs)); set('n2', sum((d) => d.cash)); set('n3', sum((d) => d.bankOut + d.moneyIn + d.upi));
+    const left = t.days.filter((d) => !d.closed).length; set('n4', left ? `${left} open` : '');
+    return;
+  }
   // A school's Today has its own list; the hotel's counts are not shown beside it.
   if (!biz.actions.includes('reports.view') || biz.cashBooks) return;
   const show = () => {
@@ -501,10 +540,12 @@ function wireShiftCalendar(biz, box, day, cal, to) {
 }
 
 function shell(biz, current, title, subtitle, body, opts = {}) {
-  const shown = NAV.filter((n) => inMode(biz, n) && (!n.owner || biz.role === 'owner') && (!n.needs || biz.actions.includes(n.needs)) && (!n.when || n.when(biz))
+  const fresh = isNewMode(biz);
+  const shown = fresh ? NEW_NAV.filter((n) => (!n.owner || biz.role === 'owner') && (!n.needs || biz.actions.includes(n.needs)))
+    : NAV.filter((n) => inMode(biz, n) && (!n.owner || biz.role === 'owner') && (!n.needs || biz.actions.includes(n.needs)) && (!n.when || n.when(biz))
     && (n.key !== 'shifts' || SHIFT_SCREENS.some(([, , need]) => biz.actions.includes(need))));
   const link = (n) => html`<a class="nav ${(n.screens ?? [n.key]).includes(current) ? 'on' : ''}" data-navkey="${n.key}" href="${navHref(biz, n.key)}">
-      <span>${n.label}</span>${n.key === 'shifts' ? html`<span class="vo">view only</span>` : ''}${n.badge ? html`<span class="nav-n" data-navn="${n.badge}" hidden></span>` : ''}</a>`;
+      ${n.n ? html`<span class="nav-step">${n.n}</span>` : ''}<span>${n.label}</span>${n.key === 'shifts' ? html`<span class="vo">view only</span>` : ''}${n.badge ? html`<span class="nav-n ${n.wait ? 'wait' : ''}" data-navn="${n.badge}" hidden></span>` : ''}</a>`;
   const settings = shown.filter((n) => n.group === 'Settings');
   const inSettings = settings.some((n) => (n.screens ?? [n.key]).includes(current));
   let lastGroup = null;
@@ -512,14 +553,15 @@ function shell(biz, current, title, subtitle, body, opts = {}) {
     const head = n.group && n.group !== lastGroup ? html`<div class="nav-g">${n.group}</div>` : '';
     lastGroup = n.group ?? lastGroup;
     return html`${head}${link(n)}`;
-  }), settings.length ? html`<details class="nav-set" ${inSettings ? 'open' : ''}><summary class="nav-g">Settings</summary>${settings.map(link)}</details>` : ''];
+  }), settings.length ? html`<details class="nav-set" ${inSettings ? 'open' : ''}><summary class="nav-g">${fresh ? 'Set-up' : 'Settings'}</summary>${settings.map(link)}
+    ${fresh ? html`<button type="button" class="nav nav-old" data-mode="old">Old books (view only)</button>` : ''}</details>` : ''];
   const others = me.businesses.map((b) => html`
     <a href="#/b/${b.id}/${current}" class="${b.id === biz.id ? 'on' : ''}"><span>${b.name}</span><span class="chip">${ROLE_LABELS[b.role]}</span></a>`);
   return html`
   <div class="shell">
     <aside class="side">
       <div class="brand">Bookr</div>
-      ${canNew(biz) ? html`<div class="mode-sw" role="group" aria-label="Menu"><button type="button" data-mode="new" class="${isNewMode(biz) ? 'on' : ''}">New</button><button type="button" data-mode="old" class="${isNewMode(biz) ? '' : 'on'}">Old</button></div>` : ''}
+      ${canNew(biz) && !fresh ? html`<div class="mode-sw" role="group" aria-label="Menu"><button type="button" data-mode="new" class="${isNewMode(biz) ? 'on' : ''}">New</button><button type="button" data-mode="old" class="${isNewMode(biz) ? '' : 'on'}">Old</button></div>` : ''}
       ${nav}
     </aside>
     <main class="main">
@@ -2247,6 +2289,8 @@ const istDayFmt = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', d
 const when = (ms) => (ms == null ? '' : istFmt.format(new Date(ms)).replace(/\s?(am|pm)$/i, (m) => m.toLowerCase()));
 const dayLabel = (day) => istDayFmt.format(new Date(Date.parse(`${day}T12:00:00+05:30`)));
 const todayIst = () => new Date(Date.now() + IST_MS).toISOString().slice(0, 10);
+const shortDayLabel = (day) => new Date(Date.parse(`${day}T12:00:00+05:30`)).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+const weekDayLabel = (day) => new Date(Date.parse(`${day}T12:00:00+05:30`)).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
 /** epoch ms ↔ the value of an <input type="datetime-local" step="1">, in India time. */
 const toLocalInput = (ms) => new Date(ms + IST_MS).toISOString().slice(0, 19);
 const fromLocalInput = (v) => {
@@ -13656,7 +13700,7 @@ async function routeInner() {
       if (screen === 'accounts') return accountsView(biz, parts[3]);
       if (screen === 'heads') return headsView(biz, parts[3]);
       if (screen === 'users' && biz.role === 'owner') return usersView(biz, parts[3]);
-      const item = NAV.find((n) => n.key === screen || n.screens?.includes(screen));
+      const item = navItem(screen);
       if (item?.needs && !biz.actions.includes(item.needs)) return go(home(biz));
       // The old Upload page is gone: Bring in takes every file now.
       if (!biz.cashBooks && ['review', 'bringin', 'reconcile', 'upi'].includes(screen)) biz = oldRo(biz);
@@ -13698,9 +13742,10 @@ async function routeInner() {
       if (screen === 'daybook') return biz.actions.includes('ledger.view') ? dayBookView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'ledgers') return biz.actions.includes('ledger.view') ? ledgersView(biz, parts[3], query) : go(home(biz));
       if (screen === 'opening') return biz.actions.includes('ledger.view') ? openingView(biz) : go(home(biz));
-      if (screen === 'banktobook') return biz.actions.includes('ledger.view') ? toBookView(biz, 'bank') : go(home(biz));
+      if (screen === 'banktobook') return biz.actions.includes('ledger.view') ? toBookView(biz, new URLSearchParams(query).get('tab') === 'in' ? 'in' : 'bank', query) : go(home(biz));
+      if (screen === 'today' || screen === 'closeday') return biz.actions.includes('ledger.view') && !biz.cashBooks ? todayView(biz, screen, query) : go(home(biz));
       if (screen === 'prooftobook') return biz.actions.includes('ledger.view') ? toBookView(biz, 'proof') : go(home(biz));
-      if (screen === 'cashtobook') return biz.actions.includes('ledger.view') ? toBookView(biz, 'cash') : go(home(biz));
+      if (screen === 'cashtobook') return biz.actions.includes('ledger.view') ? toBookView(biz, 'cash', query) : go(home(biz));
       if (screen === 'sections') return biz.actions.includes('ledger.view') ? sectionsView(biz) : go(home(biz));
       if (screen === 'days') return biz.actions.includes('bank.link') && !biz.cashBooks ? daysView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
       if (screen === 'whatsapp') return biz.actions.includes('wa.review') ? whatsappView(biz, query) : go(home(biz));
@@ -14261,16 +14306,21 @@ const LEDGER_OPT_GROUPS = [['Suppliers', ['sundry_creditors']], ['Purchases (dir
  * whole list). Every line has Book; ⋯ has "next time", a split into three parts and skip with a reason. Nothing is
  * booked by itself.
  */
-async function toBookView(biz, kind) {
-  const cash = kind === 'cash', proof = kind === 'proof';
-  const base = `/businesses/${biz.id}/ledger/${kind}`;
+async function toBookView(biz, kind, query) {
+  // Money in (4 Dec 2026, mock approved): Book bank's second tab; undo is the bank undo, which works on any bank line.
+  const cash = kind === 'cash', proof = kind === 'proof', inn = kind === 'in';
+  const base = `/businesses/${biz.id}/ledger/${inn ? 'bank-in' : kind}`;
+  const undoBase = inn ? `/businesses/${biz.id}/ledger/bank` : base;
   const ed = biz.actions.includes('ledger.post');
-  const prefKey = `bookr.${proof ? 'ptb' : cash ? 'ctb' : 'btb'}.${biz.id}`;
+  const fresh = isNewMode(biz);
+  const prefKey = `bookr.${proof ? 'ptb' : cash ? 'ctb' : inn ? 'bin' : 'btb'}.${biz.id}`;
   let pref = {};
   try { pref = JSON.parse(localStorage.getItem(prefKey) || '{}') || {}; } catch { /* storage unavailable */ }
-  let r = await api('GET', base);
+  const qDay = new URLSearchParams(query ?? '').get('day');
+  const shape = (x) => { if (inn) for (const it of x.items) { it.paidTo = it.paidBy; it.lines = it.rowIds.length; } return x; };
+  let r = shape(await api('GET', base));
   const today = todayIst();
-  const st = { from: isDay(pref.from) && pref.from >= r.start ? pref.from : r.start, to: today, bank: pref.bank || 'all', pill: 'sure',
+  const st = { from: isDay(qDay) && qDay >= r.start ? qDay : isDay(pref.from) && pref.from >= r.start ? pref.from : r.start, to: isDay(qDay) && qDay >= r.start ? qDay : today, bank: pref.bank || 'all', pill: 'sure',
     tick: new Map(), led: new Map(), more: new Set(), open: new Set(), split: new Map(), note: new Map(), remember: new Map(), err: new Map(), last: null };
   const savePref = () => { try { localStorage.setItem(prefKey, JSON.stringify({ from: st.from, bank: st.bank })); } catch { /* storage unavailable */ } };
   const GROUPS = proof
@@ -14278,11 +14328,14 @@ async function toBookView(biz, kind) {
     : cash
     ? [['sure', 'Sure', 'POS head or note booked this way before'], ['check', 'Check', 'a guess: look, then book'], ['ask', 'Ask', 'no clue: choose a ledger'],
       ['own', 'Directors', 'cash a director took: a withdrawal, not an expense']]
+    : inn ? [['sure', 'Sure', "QR settlements, card and the old shift's guest UPI; guest UPI of a shift is booked in its Reconcile UPI above"], ['check', 'Check', 'a name Bookr knows, first time'],
+      ['ask', 'Ask', "a loan, a director's money or anything new: Suspense until known"], ['transfer', 'Transfer', 'from your own account: a Contra, both lines booked']]
     : [['sure', 'Sure', 'booked this way before, usual amount'], ['check', 'Check', 'a guess: look, then book'], ['ask', 'Ask', 'no clue: choose a ledger'],
       ['transfer', 'Transfer', 'to your own account: a Contra, not an expense'], ['fees', 'UPI charges', "the bank's UPI fees, one line per account and day"]];
   const TICK = new Set(cash || proof ? ['sure'] : ['sure', 'transfer', 'fees']);
   const W = proof ? { lines: 'differences', head: 'Bill or receipt', amt: 'Difference ₹', filter: 'Staff', all: 'All staff', where: 'Payment proof' }
     : cash ? { lines: 'cash lines', head: 'Paid for', amt: 'Cash ₹', filter: 'Entered by', all: 'All staff', where: 'the cash book' }
+    : inn ? { lines: 'bank lines', head: 'From', amt: 'Cr ₹', filter: 'Bank', all: 'All banks', where: 'the banks' }
     : { lines: 'bank lines', head: 'Paid to', amt: 'Dr ₹', filter: 'Bank', all: 'All banks', where: 'the banks' };
   const key = (it) => it.rowIds[0];
   const grpOf = (it) => (it.kind === 'upi_fee' ? 'fees' : it.s.state);
@@ -14300,10 +14353,11 @@ async function toBookView(biz, kind) {
   const ledOf = (it) => (st.led.has(key(it)) ? st.led.get(key(it)) : it.s.ledgerId ?? '');
   const ticked = (it) => (st.tick.has(key(it)) ? st.tick.get(key(it)) : TICK.has(grpOf(it)));
   const remOf = (it) => (st.remember.has(key(it)) ? st.remember.get(key(it)) : it.s.state === 'check' || it.s.state === 'ask');
-  const canRemember = (it) => !!it.key && it.rowIds.length === 1;
+  const canRemember = (it) => !!it.key && it.rowIds.length === 1 && it.s.state !== 'transfer';
   const whyCls = (it) => (/usual|new ID|changed|same ₹|ledger yet|choose whose|round sum|none in the POS|but (more|less) came|skip this/.test(it.s.why) ? 'w' : '');
   const subOf = (it) => (proof ? `${it.time ? `${it.time} · ` : ''}${it.by}` : cash ? `${hm(it.at)} · ${it.by}` : `${it.kind === 'upi_fee' ? '' : `${hm(it.at)} · `}${bankShort(it.account)}`);
-  const under = (it) => (proof ? html`${it.who ? html`<div class="s">${it.who}</div>` : ''}${it.msg ? html`<div class="s">“${it.msg}” · ${it.by}${it.msgs > 1 ? ` · 💬 ${it.msgs}` : ''}</div>` : ''}<div><span class="btb-head">${it.roundOff ? 'round off' : it.reason || 'no reason yet'}</span></div>` : cash ? (it.head ? html`<div><span class="btb-head">${it.head}</span></div>` : '') : it.vpa ? html`<div class="s">${it.vpa}</div>` : '');
+  const inUnder = (it) => html`<div class="s">${it.description}</div>`;
+  const under = (it) => (inn ? inUnder(it) : proof ? html`${it.who ? html`<div class="s">${it.who}</div>` : ''}${it.msg ? html`<div class="s">“${it.msg}” · ${it.by}${it.msgs > 1 ? ` · 💬 ${it.msgs}` : ''}</div>` : ''}<div><span class="btb-head">${it.roundOff ? 'round off' : it.reason || 'no reason yet'}</span></div>` : cash ? (it.head ? html`<div><span class="btb-head">${it.head}</span></div>` : '') : it.vpa ? html`<div class="s">${it.vpa}</div>` : '');
   const leftText = (it) => { const left = splitLeft(it); return left ? `Left to split: ₹ ${money(left)}` : `Adds up to ₹ ${money(it.paise)}`; };
   const splitLeft = (it) => it.paise - (st.split.get(key(it)) ?? []).reduce((t, p) => t + (parsePaiseText(p.amt || 'x') ?? 0), 0);
 
@@ -14314,7 +14368,7 @@ async function toBookView(biz, kind) {
   const moreBox = (it) => {
     const k = key(it), sp = st.split.get(k), left = sp ? splitLeft(it) : 0;
     return html`<div class="btb-more">
-      ${canRemember(it) && !sp ? html`<label class="btb-chk"><input type="checkbox" data-remember="${k}" ${remOf(it) ? 'checked' : ''}> ${proof ? `Next time, staff reason "${it.reason}" with ${it.diff < 0 ? 'less' : 'more'} coming is always this ledger` : cash ? `Next time, head ${it.head ?? '(none)'} with "${it.key}" in the note is always this ledger` : `Next time, ${it.vpa ? 'this UPI ID' : 'this shop'} is always this ledger`}</label>` : ''}
+      ${canRemember(it) && !sp ? html`<label class="btb-chk"><input type="checkbox" data-remember="${k}" ${remOf(it) ? 'checked' : ''}> ${inn ? 'Next time, money from this party is always this ledger' : proof ? `Next time, staff reason "${it.reason}" with ${it.diff < 0 ? 'less' : 'more'} coming is always this ledger` : cash ? `Next time, head ${it.head ?? '(none)'} with "${it.key}" in the note is always this ledger` : `Next time, ${it.vpa ? 'this UPI ID' : 'this shop'} is always this ledger`}</label>` : ''}
       <div><div class="s">Split into parts</div>
         ${sp ? html`${sp.map((p, n) => html`<div class="btb-split">${combo(k, n, p.ledgerId)}<input class="amt" inputmode="decimal" placeholder="₹" data-samt="${k}" data-part="${n}" value="${p.amt}"></div>`)}
           <div class="s"><span class="${left ? 'w' : ''}" data-left="${k}">${leftText(it)}</span> · <button type="button" class="linkish" data-nosplit="${k}">No split</button></div>`
@@ -14406,12 +14460,17 @@ async function toBookView(biz, kind) {
       <div id="btbmsg"></div>
       <div class="btb-comp">${computer()}</div>
       <div class="btb-phone">${phone()}</div>
+      ${fresh && !vis.length ? html`<div id="tbdone"></div>` : ''}
       ${doneBox()}
       <div class="btb-toast" ${st.last ? '' : 'hidden'}><span>${st.last?.text ?? ''}</span>${st.last?.undo?.length ? html`<button type="button" data-toastundo>Undo</button>` : ''}</div>`.__html;
+    if (fresh && !vis.length && !proof) {
+      const days = st.from === st.to ? shortDay(st.from) : `${shortDay(st.from)} to ${shortDay(st.to)}`;
+      doneBanner(biz, document.getElementById('tbdone'), cash ? 2 : 3, cash ? `Cash booked for ${days}.` : `${inn ? 'Money in' : 'Money out'} booked for ${days}.`, cash ? null : inn ? 'in' : 'out');
+    }
   };
 
   const reload = async () => {
-    r = await api('GET', base);
+    r = shape(await api('GET', base));
     tree = ledgerTree(r.ledgers); byId = new Map(tree.map((l) => [l.id, l]));
     const live = new Set(r.items.map(key));
     for (const m of [st.tick, st.led, st.split, st.note, st.remember, st.err]) for (const k of [...m.keys()]) if (!live.has(k)) m.delete(k);
@@ -14432,7 +14491,7 @@ async function toBookView(biz, kind) {
     }
     const ledgerId = ledOf(it);
     if (!ledgerId) return 'Choose a ledger first.';
-    return { rowIds: it.rowIds, lines: [{ ledgerId, paise: it.paise }], remember: canRemember(it) && remOf(it) };
+    return { rowIds: it.rowIds, lines: [{ ledgerId, paise: it.paise }], remember: canRemember(it) && remOf(it), ...(inn && it.s.pairRowId && ledgerId === it.s.ledgerId ? { pairRowId: it.s.pairRowId } : {}) };
   };
   const book = async (its) => {
     const ok = [];
@@ -14451,9 +14510,23 @@ async function toBookView(biz, kind) {
     } catch (err) { showError(document.getElementById('btbmsg'), err); }
   };
 
-  render(shell(biz, proof ? 'prooftobook' : cash ? 'cashtobook' : 'banktobook', proof ? 'Proof to book' : cash ? 'Cash to book' : 'Bank to book', proof ? `Where a payment screenshot and the POS differ · from ${dayLabel(r.start)} · the other side is UPI to clear` : cash ? `Cash paid out, from the POS cash book · from ${dayLabel(r.start)} · Cr Cash (counter)` : `Payments out of the bank from ${dayLabel(r.start)}`, html`<div id="btb"></div>`));
+  const bankTitle = fresh ? 'Book bank' : 'Bank to book';
+  let tabs = '';
+  if (fresh && (inn || kind === 'bank')) {
+    let other = null;
+    try { other = await api('GET', `/businesses/${biz.id}/ledger/${inn ? 'bank' : 'bank-in'}`); } catch { /* the tab count only */ }
+    const [nOut, nIn] = inn ? [other?.items.reduce((t, i) => t + i.lines, 0), r.items.length] : [r.items.reduce((t, i) => t + i.lines, 0), other?.items.length];
+    const dq = isDay(qDay) ? `day=${qDay}` : '';
+    tabs = html`<div class="bk-tabs" role="tablist"><a role="tab" class="${inn ? '' : 'on'}" aria-selected="${!inn}" href="#/b/${biz.id}/banktobook${dq ? `?${dq}` : ''}">Money out${nOut != null ? ` · ${nOut}` : ''}</a>
+      <a role="tab" class="${inn ? 'on' : ''}" aria-selected="${inn}" href="#/b/${biz.id}/banktobook?tab=in${dq ? `&${dq}` : ''}">Money in${nIn != null ? ` · ${nIn}` : ''} + UPI by shift</a></div>`;
+  }
+  render(shell(biz, proof ? 'prooftobook' : cash ? 'cashtobook' : 'banktobook', proof ? 'Proof to book' : cash ? (fresh ? 'Book cash' : 'Cash to book') : bankTitle,
+    proof ? `Where a payment screenshot and the POS differ · from ${dayLabel(r.start)} · the other side is UPI to clear` : cash ? `Cash paid out, from the POS cash book · from ${dayLabel(r.start)} · Cr Cash (counter)`
+      : inn ? `Money into the bank from ${dayLabel(r.start)} · the other side is the bank` : `Payments out of the bank from ${dayLabel(r.start)}`,
+    html`${tabs}${inn ? html`<div id="upibox"></div>` : ''}<div id="btb"></div>`));
   wireShell();
   draw();
+  if (inn) upiBox(biz, document.getElementById('upibox'), ed, isDay(qDay) ? qDay : null).catch((err) => showError(document.getElementById('upibox'), err));
   const root = document.getElementById('btb');
 
   // The ledger box: one list under the box being typed in.
@@ -14565,12 +14638,188 @@ async function toBookView(biz, kind) {
       try { for (const rowId of it.rowIds) await api('POST', `${base}/skip`, { rowId, note }); toast(`Skipped · ${it.paidTo} ₹ ${rs0(it.paise)}`, it.rowIds); await reload(); }
       catch (err) { showError(document.getElementById('btbmsg'), err); }
     } else if (d.undo !== undefined && d.undo) {
-      try { await api('POST', `${base}/undo`, { rowId: d.undo }); st.last = null; await reload(); } catch (err) { showError(document.getElementById('btbmsg'), err); }
+      try { await api('POST', `${undoBase}/undo`, { rowId: d.undo }); st.last = null; await reload(); } catch (err) { showError(document.getElementById('btbmsg'), err); }
     } else if (d.toastundo !== undefined) {
       const ids = st.last?.undo ?? [];
-      try { for (const rowId of ids) await api('POST', `${base}/undo`, { rowId }); st.last = null; await reload(); } catch (err) { showError(document.getElementById('btbmsg'), err); }
+      try { for (const rowId of [...new Set(ids)]) await api('POST', `${undoBase}/undo`, { rowId }).catch((e) => { if (!/not booked/.test(e?.message ?? '')) throw e; }); st.last = null; await reload(); } catch (err) { showError(document.getElementById('btbmsg'), err); }
     }
   });
+}
+
+// ---------- Today and the day's four steps (owner, 4 Dec 2026, mock approved)
+
+/** The step Next goes to for a day: the first with work, skipping one waiting for staff; Close day after the last. */
+function nextStep(biz, d, after = 0) {
+  if (!d) return null;
+  const b = `#/b/${biz.id}`;
+  const steps = [
+    [2, d.cash, `Book cash for ${shortDayLabel(d.day)}`, `${b}/cashtobook?day=${d.day}`],
+    [3, d.bankOut + d.moneyIn + d.upi, `Book bank and reconcile UPI for ${shortDayLabel(d.day)}`, `${b}/banktobook?day=${d.day}${d.bankOut ? '' : '&tab=in'}`],
+  ];
+  const s = steps.find(([n, c]) => n > after && c > 0);
+  if (s) return { n: s[0], label: s[2], href: s[3] };
+  return { n: 4, label: d.closed ? `Open ${shortDayLabel(d.day)} closed ✓` : `Close ${shortDayLabel(d.day)}`, href: `${b}/closeday?day=${d.day}` };
+}
+
+/** "✓ done · Next" at the foot of a to-book screen once nothing is left for the days shown. */
+async function doneBanner(biz, el, step, what, tab) {
+  if (!el) return;
+  let t; try { t = await todayFigures(biz, true); } catch { return; }
+  const d = t.open, bb = `#/b/${biz.id}/banktobook`;
+  // Book bank has two tabs and the UPI statements: the rest of step 3 first.
+  const nx = d && tab === 'out' && d.moneyIn + d.upi ? { label: `Money in and UPI for ${shortDayLabel(d.day)}`, href: `${bb}?tab=in&day=${d.day}` }
+    : d && tab === 'in' && d.upi ? { label: `Reconcile UPI for the ${shortDayLabel(d.day)} shift`, href: `${bb}?tab=in&day=${d.day}` }
+    : d && tab === 'in' && d.bankOut ? { label: `Money out for ${shortDayLabel(d.day)}`, href: `${bb}?day=${d.day}` }
+    : nextStep(biz, d, step);
+  el.innerHTML = html`<div class="tf-banner"><span class="tf-tick">✓</span><div style="flex:1;min-width:200px"><b>${what}</b>${t.open ? ` Oldest open day: ${weekDayLabel(t.open.day)}.` : ' Every day is closed.'}</div>
+    ${nx ? html`<a class="btn tf-next" href="${nx.href}">Next: ${nx.label.replace(/^./, (c) => c.toLowerCase())} →</a>` : ''}</div>`.__html;
+}
+
+async function todayView(biz, screen, query) {
+  const t = await todayFigures(biz, true);
+  const q = new URLSearchParams(query ?? '');
+  const d = t.days.find((x) => x.day === q.get('day')) ?? t.open;
+  const close = screen === 'closeday';
+  const b = `#/b/${biz.id}`;
+  const rs = (p) => `${p < 0 ? '−' : ''}${Math.round(Math.abs(p) / 100).toLocaleString('en-IN')}`;
+  const left = t.days.filter((x) => !x.closed);
+  const after = d ? left.filter((x) => x.day > d.day).length : 0;
+  const nx = nextStep(biz, d);
+  const bankBits = (x) => [x.bankOut ? `${x.bankOut} out` : '', x.moneyIn ? `${x.moneyIn} in` : '', x.upi ? `${x.upi} to reconcile` : ''].filter(Boolean).join(' · ');
+  const steps = d ? [
+    { n: 1, t: 'Payment proofs', st: d.proofs ? 'wait' : 'done', s: d.proofs ? `${d.proofs} wait for staff` : 'none waiting', href: `${b}/proof`,
+      sub: d.proofs ? `${d.proofs} screenshot${d.proofs > 1 ? 's' : ''} not settled yet (no reason, or not read). Next skips this step while staff answer.` : 'Every screenshot of the day matched, explained or rounded off.' },
+    { n: 2, t: 'Book cash', st: d.cash ? 'todo' : 'done', s: d.cash ? `${d.cash} to book` : 'nothing to book', href: `${b}/cashtobook?day=${d.day}`,
+      sub: d.cash ? `${d.cash} cash line${d.cash > 1 ? 's' : ''} paid out of the drawer, not booked yet` : `No cash paid out left to book on ${shortDayLabel(d.day)}` },
+    { n: 3, t: 'Book bank', st: bankBits(d) ? 'todo' : 'done', s: bankBits(d) || 'all booked', href: `${b}/banktobook?day=${d.day}${d.bankOut ? '' : '&tab=in'}`,
+      sub: `${d.bankOut} money out · ${d.moneyIn} money in · ${shortDayLabel(d.day)} shift UPI: ${d.upi ? `${d.upi} line${d.upi > 1 ? 's' : ''} to book` : 'reconciled'}, ${d.agrees ? 'agrees ✓' : 'does not agree yet'}` },
+    { n: 4, t: 'Close day', st: d.closed ? 'done' : 'todo', s: d.closed ? 'closed' : 'after 3', href: `${b}/closeday?day=${d.day}`,
+      sub: d.closed ? 'Closed: nothing left to book and the UPI reconciled.' : 'Closes by itself when steps 1 to 3 are done and the UPI is reconciled.' },
+  ] : [];
+  for (const x of steps) if (nx && x.n === nx.n && x.st !== 'done') x.st = 'here';
+  const tile = (x) => html`<div class="tf-tile ${x.st}"><span class="tf-dot">${x.st === 'done' ? '✓' : x.n}</span>
+    <div><b>${x.t}</b>${x.st === 'wait' ? html` <span class="btb-chip c-wait">waiting for staff</span>` : ''}<div class="s">${x.sub}</div></div>
+    ${x.n === 4 ? html`<span></span>` : html`<a class="btn ${x.st === 'here' ? '' : 'plain'}" href="${x.href}">${x.st === 'here' ? 'Book' : 'Open'}</a>`}</div>`;
+  const mark = (ok, here, wait) => html`<i class="tf-m ${ok ? 'ok' : here ? 'todo' : wait ? 'w' : ''}"></i>`;
+  const row = (x) => { const n = d && x.day === d.day ? nextStep(biz, x) : null; return html`<tr class="${d && x.day === d.day ? 'cur' : ''}"><td>${weekDayLabel(x.day)}</td>
+    <td>${mark(!x.proofs, false, x.proofs)}${x.proofs ? `${x.proofs} staff` : '✓'}</td>
+    <td>${mark(!x.cash, n?.n === 2)}${x.cash || '—'}</td>
+    <td>${mark(!(x.bankOut + x.moneyIn), n?.n === 3)}${x.bankOut + x.moneyIn ? `${x.bankOut} · ${x.moneyIn} in` : '✓'}</td>
+    <td>${mark(x.reconciled, n?.n === 3 && x.upi)}${x.reconciled ? '✓' : `${x.upi} · ${x.agrees ? 'agrees' : 'differs'}`}</td>
+    <td>${mark(x.closed)}${x.closed ? 'closed' : 'open'}</td>
+    <td>${d && x.day === d.day ? html`<span class="btb-chip c-sure">shown now</span>` : html`<a class="btn plain sm" href="${b}/${close ? 'closeday' : 'today'}?day=${x.day}">Open</a>`}</td></tr>`; };
+  const daysCard = html`<section class="card"><h3 style="font-size:15px;margin:0 0 8px">${close ? 'Days, oldest first' : 'Open days'}</h3><div class="dcl-wrap"><table class="dcl tf-days">
+    <thead><tr><th>Day</th><th>1 Proofs</th><th>2 Book cash</th><th>3 Book bank</th><th>UPI to reconcile</th><th>4 Close</th><th></th></tr></thead>
+    <tbody>${(close ? t.days : left).map(row)}</tbody></table></div>
+    <div class="tf-legend"><span><i class="tf-m ok"></i>done</span><span><i class="tf-m todo"></i>Next goes here</span><span><i class="tf-m"></i>to do</span><span><i class="tf-m w"></i>waiting for staff</span></div>
+    ${t.running ? html`<div class="s" style="margin-top:6px">${weekDayLabel(t.running.day)}: the shift is still open. It shows here once it closes at 8 am.</div>` : ''}</section>`;
+  const sub = d ? html`${d.closed ? 'Day' : 'Oldest open day'}: <b>${weekDayLabel(d.day)} ${d.day.slice(0, 4)}</b>${after ? ` · ${after} more day${after > 1 ? 's' : ''} open after it` : ''}` : `Every day from ${dayLabel(t.start)} is closed.`;
+  const body = d ? html`
+    <section class="card tf-card">
+      <div class="tf-steps">${steps.map((x) => html`<div class="tf-st ${x.st}"><span class="tf-dot">${x.st === 'done' ? '✓' : x.n}</span><b>${x.t}</b><span class="s">${x.s}</span></div>`)}</div>
+      <div class="tf-nextrow">${nx ? html`<a class="btn tf-next" href="${nx.href}">Next: ${nx.label.replace(/^./, (c) => c.toLowerCase())} →</a>` : ''}
+        ${d.proofs && nx?.n !== 1 ? html`<span class="s">Step 1 is waiting for staff, so Next skips it. It comes back when they answer.</span>` : ''}</div>
+    </section>
+    <div class="tf-tiles">${steps.map(tile)}</div>
+    ${daysCard}` : daysCard;
+  render(shell(biz, close ? 'closeday' : 'today', close ? 'Close day' : 'Today', sub, close ? html`
+    <section class="card"><div class="s">A day closes by itself once every proof is settled, nothing is left to book, and its shift's UPI is reconciled (UPI to clear ₹0 for the shift). Nothing to press.</div>
+    ${d ? html`<div style="margin-top:8px">${weekDayLabel(d.day)}: ${d.closed ? html`<b class="ok-msg">closed ✓</b>` : html`open · ${[d.proofs ? `${d.proofs} proofs waiting` : '', d.cash ? `${d.cash} cash to book` : '', bankBits(d)].filter(Boolean).join(' · ') || 'UPI not reconciled yet'}`}
+      ${nx && !d.closed && nx.n < 4 ? html` <a class="btn sm" href="${nx.href}">${nx.label}</a>` : ''}</div>` : ''}</section>${daysCard}` : body));
+  wireShell();
+}
+
+/** Book bank · Money in: the UPI money on its way by shift (UPI to clear), each shift opening its Reconcile UPI statement. */
+async function upiBox(biz, el, ed, focusDay) {
+  if (!el) return;
+  const t = await todayFigures(biz, true);
+  const rs = (p) => `${p < 0 ? '−' : ''}${Math.round(Math.abs(p) / 100).toLocaleString('en-IN')}`;
+  const sg = (p) => (p > 0 ? `+${rs(p)}` : rs(p));
+  const rows = [...t.days.map((d) => ({ ...d, live: false })), ...(t.running ? [{ ...t.running, live: true }] : [])];
+  const tot = (f) => rows.reduce((a, d) => a + f(d.box), 0);
+  let openDay = rows.some((d) => d.day === focusDay) ? focusDay : null;
+  const draw = () => {
+    el.innerHTML = html`<section class="card upi-box"><h3 style="font-size:15px;margin:0 0 8px">UPI money on its way, by shift (UPI to clear)</h3>
+      <div class="dcl-wrap"><table class="dcl upi-tbl"><thead><tr><th>Shift</th><th class="r">POS UPI bills ₹</th><th class="r">Differences ₹</th><th class="r">Reached the bank in the shift ₹</th>
+        <th class="r">Yes Bank QR, settled next day ₹</th><th class="r">Not yet in bank ₹</th><th>Statement</th></tr></thead><tbody>
+      ${rows.map((d) => html`<tr class="${d.day === openDay ? 'cur' : ''}"><td><button type="button" class="linkish" data-shift="${d.day}">${shortDayLabel(d.day)} ${d.day === openDay ? '▾' : '▸'}</button></td>
+        <td class="r">${rs(d.box.pos)}</td><td class="r">${sg(d.box.diffs)}</td><td class="r">${rs(d.box.bank)} · ${d.box.bankLines}</td>
+        <td class="r">${d.box.qr ? (d.box.qrOn ? `${rs(d.box.qr)} · on ${shortDayLabel(d.box.qrOn)}` : `${rs(d.box.qr)} due · not in yet`) : '—'}</td>
+        <td class="r">${rs(d.box.notYet)}${d.live ? ' · shift open' : ''}</td>
+        <td>${d.live ? html`<span class="s">shift open</span>` : d.reconciled ? html`<span class="btb-chip c-sure">reconciled</span>` : html`<span class="btb-chip c-check">${d.upi} to book</span>`}</td></tr>
+        ${d.day === openDay ? html`<tr class="th-row"><td colspan="7"><div id="upi-sp"><div class="s">Loading the statement…</div></div></td></tr>` : ''}`)}
+      <tr style="font-weight:600"><td>Total</td><td class="r">${rs(tot((b) => b.pos))}</td><td class="r">${sg(tot((b) => b.diffs))}</td><td class="r">${rs(tot((b) => b.bank))}</td><td class="r">${rs(tot((b) => b.qr))}</td><td class="r">${rs(tot((b) => b.notYet))}</td><td></td></tr>
+      </tbody></table></div>
+      <div class="s" style="margin-top:6px">A shift runs 8 am to 8 am (POS shift close). Each UPI bank line goes to the shift open at its bank time. The Yes Bank QR pays out once a day for the shift before. Open a shift to book its lines.</div></section>`.__html;
+    if (openDay) upiStatementPanel(biz, document.getElementById('upi-sp'), openDay, ed, async () => { newCounts.at = 0; await upiBox(biz, el, ed, openDay); fillNavCounts(biz); });
+  };
+  el.onclick = (e) => { const x = e.target.closest('[data-shift]'); if (!x) return; openDay = openDay === x.dataset.shift ? null : x.dataset.shift; draw(); };
+  draw();
+}
+
+async function upiStatementPanel(biz, el, day, ed, changed) {
+  if (!el) return;
+  let v;
+  try { v = await api('GET', `/businesses/${biz.id}/ledger/upi/${day}`); } catch (err) { showError(el, err); return; }
+  const tree = ledgerTree(v.ledgers), path = (id) => tree.find((l) => l.id === id)?.path ?? '';
+  const pick = new Map();
+  const hm = (ms) => (ms == null ? '' : new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' }));
+  const rs = (p) => `${p < 0 ? '−' : ''}${(Math.abs(p) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+  const sg = (p) => (p > 0 ? `+${rs(p)}` : rs(p));
+  const lvl = { sure: 'Sure', check: 'Check', ask: 'Ask' };
+  const flagText = (f) => (f ?? '').replace(/in the settlement of (\d{4}-\d{2}-\d{2}) ✓/, (_, d) => `settled ${shortDayLabel(d)} ✓`);
+  const how = (l) => (l.side === 'dr' ? `Dr UPI to clear, Cr ${path(pick.get(l.key) ?? l.ledgerId) || 'the ledger'}` : `Dr ${path(pick.get(l.key) ?? l.ledgerId) || 'the ledger'}, Cr UPI to clear`);
+  const opts = (sel) => tree.filter((l) => l.id !== v.clearLedgerId && l.grp !== 'bank').map((l) => html`<option value="${l.id}" ${l.id === sel ? 'selected' : ''}>${l.path}</option>`);
+  const line = (l, amt) => html`<div class="rr"><span class="rt">${hm(l.at)}</span>
+    <span>${l.text}${l.staff ? ` · ${l.staff}` : ''} ${l.level ? html`<span class="btb-chip c-${l.level}">${lvl[l.level]}</span>` : !l.key && /✓/.test(l.flag ?? '') ? html`<span class="btb-chip c-sure">Sure</span>` : !l.key ? html`<span class="btb-chip c-wait">Waits</span>` : ''}
+      <small>${flagText(l.flag)}${l.key ? ` · ${how(l)}` : ''}</small></span>
+    <span class="ra">${amt}</span>
+    ${!l.key ? html`<span class="s">nothing to book</span><span></span>`
+      : l.booked && !l.booked.changed ? html`<span class="s">✓ ${l.booked.ledgers ?? ''}</span>${ed ? html`<button type="button" class="btn plain sm" data-uundo="${l.key}">Undo</button>` : html`<span></span>`}`
+      : l.booked ? html`<span class="s bad">changed since booked</span>${ed ? html`<button type="button" class="btn plain sm" data-uundo="${l.key}">Undo</button>` : html`<span></span>`}`
+      : ed && v.ended ? html`<select data-uled="${l.key}" aria-label="Ledger"><option value="">Choose a ledger</option>${opts(pick.get(l.key) ?? l.ledgerId)}</select><button type="button" class="btn sm" data-ubook="${l.key}">Book</button>`
+      : html`<span>${path(l.ledgerId)}</span><span></span>`}</div>`;
+  const all = () => [...v.notInBank.lines, ...v.diffs.lines, ...v.bankOnly.lines];
+  const draw = () => {
+    const sure = all().filter((l) => l.key && !l.booked && l.level === 'sure' && l.ledgerId);
+    const recvOpen = v.recv.paise && (!v.recv.booked || v.recv.booked.changed);
+    el.innerHTML = html`<div class="sp">
+      <div class="sph"><b>Reconcile UPI · ${shortDayLabel(day)} shift</b><span class="s">POS against the bank · Bookr's matching rules · 8:00 am to 8:00 am${v.ended ? '' : ' · the shift is still open'}</span></div>
+      <div class="rr tot"><span></span><span>UPI in the POS · ${v.pos.count} payments</span><span class="ra">${rs(v.pos.paise)}</span><span></span><span></span></div>
+      <div class="rh">Less: UPI in the POS, not in the bank</div>${v.notInBank.lines.map((l) => line(l, rs(l.paise)))}
+      <div class="rr sub"><span></span><span></span><span class="ra">${rs(-v.notInBank.paise)}</span><span></span><span></span></div>
+      <div class="rh">Add: bank more or less than the POS (${v.diffs.lines.length})</div>${v.diffs.lines.map((l) => line(l, sg(l.paise)))}
+      <div class="rr sub"><span></span><span></span><span class="ra">${sg(v.diffs.paise)}</span><span></span><span></span></div>
+      <div class="rh">Add: in the bank, not in the POS (${v.bankOnly.lines.length})</div>${v.bankOnly.lines.map((l) => line(l, sg(l.paise)))}
+      <div class="rr sub"><span></span><span></span><span class="ra">${sg(v.bankOnly.paise)}</span><span></span><span></span></div>
+      <div class="rr tot"><span></span><span>UPI received in the bank · ${v.bank.count} lines ${v.agrees ? html`<span class="btb-chip c-sure">agrees ✓</span>` : html`<span class="btb-chip c-ask">does not agree</span>`}
+        <small>${v.recv.accounts.map((a) => `${a.account} ${rs(a.paise)}`).join(' · ')} · one voucher, Dr the bank, Cr UPI to clear</small></span><span class="ra">${rs(v.bank.paise)}</span>
+        ${!v.recv.paise ? html`<span></span><span></span>` : v.recv.booked && !v.recv.booked.changed ? html`<span class="s">✓ booked</span>${ed ? html`<button type="button" class="btn plain sm" data-uundo="recv">Undo</button>` : html`<span></span>`}`
+          : v.recv.booked ? html`<span class="s bad">new bank lines since booked</span>${ed ? html`<button type="button" class="btn plain sm" data-uundo="recv">Undo</button>` : html`<span></span>`}`
+          : ed && v.ended ? html`<span></span><button type="button" class="btn sm" data-ubook="recv">Book</button>` : html`<span></span><span></span>`}</div>
+      ${v.gone.length ? html`<div class="rh">Booked, but the statement no longer has the line</div>${v.gone.map((g) => html`<div class="rr"><span></span><span>${g.ledgers ?? ''} <small>a receipt or screenshot changed after it was booked · undo it</small></span><span class="ra">${rs(g.paise)}</span><span></span>${ed ? html`<button type="button" class="btn plain sm" data-uundo="${g.key}">Undo</button>` : html`<span></span>`}</div>`)}` : ''}
+      ${v.look.length ? html`<div class="rh">Matched, worth a look</div>${v.look.map((l) => html`<div class="rr m"><span class="rt">${hm(l.at)}</span><span>${l.text} · ${l.flag}</span><span class="ra">${rs(l.paise)}</span><span></span><span></span></div>`)}` : ''}
+      <div class="tf-banner ${v.reconciled ? '' : 'todo'}" style="padding:10px 12px">${v.reconciled ? html`<span class="tf-tick">✓</span><span>The ${shortDayLabel(day)} shift is reconciled: UPI to clear ₹0 for the shift.</span>`
+        : html`<span style="flex:1">When every line is booked, UPI to clear for the ${shortDayLabel(day)} shift is ₹0 and the shift is reconciled.</span>${ed && v.ended && (sure.length || (recvOpen && v.agrees && !v.recv.booked)) ? html`<button type="button" class="btn" data-usure>Book all Sure · ${sure.length + (recvOpen && v.agrees && !v.recv.booked ? 1 : 0)}</button>` : ''}`}</div>
+      <div class="s">${v.matched} payments matched one to one or through their screenshot.</div><div class="form-msg" id="upi-msg"></div></div>`.__html;
+  };
+  const post = async (path_, body) => { try { await api('POST', `/businesses/${biz.id}/ledger/upi/${path_}`, { day, ...body }); return true; } catch (err) { showError(document.getElementById('upi-msg'), err); return false; } };
+  const bookOne = (l) => post('book', l === 'recv' ? { key: 'recv', lines: [] } : { key: l.key, lines: [{ ledgerId: pick.get(l.key) ?? l.ledgerId, paise: Math.abs(l.paise) }], bookingKey: l.bookingKey ?? null });
+  el.onchange = (e) => { const t = e.target; if (t.dataset.uled) { pick.set(t.dataset.uled, t.value); draw(); } };
+  el.onclick = async (e) => {
+    const x = e.target.closest('button'); if (!x) return;
+    const d = x.dataset;
+    if (d.ubook === 'recv') { if (await bookOne('recv')) await changed(); }
+    else if (d.ubook) { const l = all().find((y) => y.key === d.ubook); if (!(pick.get(l.key) ?? l.ledgerId)) { document.getElementById('upi-msg').textContent = 'Choose a ledger first.'; return; } if (await bookOne(l)) await changed(); }
+    else if (d.uundo) { if (await post('undo', { key: d.uundo })) await changed(); }
+    else if (d.usure !== undefined) {
+      x.disabled = true;
+      if (v.recv.paise && !v.recv.booked && v.agrees) await bookOne('recv');
+      for (const l of all().filter((y) => y.key && !y.booked && y.level === 'sure' && y.ledgerId)) await bookOne(l);
+      await changed();
+    }
+  };
+  draw();
 }
 
 /** Sales sections: each POS menu section and the sales ledger its items go to. Changing one re-posts those bills. */
