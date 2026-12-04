@@ -9345,15 +9345,15 @@ function proofDesk(sv, d) {
     const q = sv.q.trim();
     const body = !q || q.length < 2 ? waitingBody()
       : sv.groups === null ? html`<div class="pf-quiet">Searching…</div>`
-      : !sv.groups.length ? (pfSentHits(d, q) ? '' : html`<div class="pf-quiet">Nothing found.</div>`)
-      : sv.groups.map((g) => { const tick = (g.items ?? []).filter((it) => (it.kind === 'bill' || it.kind === 'receipt') && !it.info && it.tickable !== false);
+      : !sv.groups.some((g) => (g.items ?? []).length || (g.owe ?? []).length) ? (pfSentHits(d, q) || pfOlderHits(d, sv.groups) ? '' : html`<div class="pf-quiet">Nothing found.</div>`)
+      : sv.groups.filter((g) => (g.items ?? []).length || (g.owe ?? []).length).map((g) => { const tick = (g.items ?? []).filter((it) => (it.kind === 'bill' || it.kind === 'receipt') && !it.info && it.tickable !== false);
           const grey = [...(Array.isArray(g.owe) ? g.owe : []), ...(g.items ?? []).filter((it) => it.info || it.tickable === false)];
           return html`<div class="pf-gh"><span>${g.name}${g.phone ? ` · ••••${String(g.phone).slice(-4)}` : ''}</span><span>${tick.length} to prove</span></div>
           ${tick.map(row)}
           ${grey.map((it) => html`<div class="pf-it grey"><span style="width:18px"></span><span class="grow">${it.no} · on ${it.mode ?? it.kind}${it.shiftDay && it.shiftDay !== d.shiftDay ? ` · ${pfDay(it.shiftDay)} shift` : ''}<br><span class="m">paid through a receipt, not ticked here</span></span><span class="amt">${rs(it.amountPaise)}</span></div>`)}
           ${tick.length ? '' : html`<div class="m" style="padding:0 4px">Nothing to tick now. Money for these bills comes in on a receipt in the POS; it then shows here.</div>`}`; });
     list = html`      ${reading.map((u) => html`<div class="pf-row"><span class="grow"><span class="pf-spin"></span> Reading… <b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${pfWho(u) ? ` · ${pfWho(u)}` : ''}${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}${pfNoteLine(u)}</span><span class="amt">${rs(u.tickedPaise ?? 0)}</span></div>`)}
-      <div class="pf-list">${body}${q.length >= 2 ? pfSentHits(d, q) : ''}</div>`;
+      <div class="pf-list">${body}${q.length >= 2 ? html`${pfSentHits(d, q)}${pfOlderHits(d, sv.groups)}` : ''}</div>`;
   }
   const places = [...new Set(sel.map(pfPlace))];
   const srch = html`<input class="pf-srch" type="search" data-model="pfQ" data-live="pfQ" value="${sv.q}" placeholder="${sv.tab === 'w' ? 'Name, phone, room, bill no. or amount' : 'Bill no., room, guest, amount or who uploaded'}" aria-label="Search">`;
@@ -9383,6 +9383,23 @@ function pfSentHits(d, q) {
     <span class="grow"><b>${(u.items ?? []).map((x) => x.no).join(' + ')}</b>${pfWho(u) ? ` · ${pfWho(u)}` : ''}<br><span class="m${t === 'n' ? ' warn pf-why' : ''}">${t === 'n' ? '⚠ ' : t === 'd' ? '✓ ' : ''}${name}${t === 'n' ? (u.diffPaise != null ? ` · screenshot ${rs(Math.abs(u.diffPaise))} ${u.diffPaise > 0 ? 'more' : 'less'} than ticked` : u.note ? ` · ${u.note}` : '') : ''}</span>${pfBy(u) ? html`<br><span class="m">${pfBy(u)}</span>` : ''}</span>
     <span class="amt">${rs(u.amountPaise ?? u.tickedPaise ?? 0)}</span></button>`)}`;
 }
+/**
+ * Earlier shifts of the last week that already have a screenshot (Bookr, 4 Dec 2026: search groups carry proved[]).
+ * This shift's come from the lists on the phone (pfSentHits), so those uploads are dropped here. A tap shows the screenshot.
+ */
+function pfOlderHits(d, groups) {
+  const known = new Set([...(d.needs ?? []), ...(d.reading ?? []), ...(d.done ?? [])].map((u) => String(u.id)));
+  const seen = new Set();
+  const older = (groups ?? []).flatMap((g) => (Array.isArray(g.proved) ? g.proved : []))
+    .filter((p) => p?.uploadId && !known.has(String(p.uploadId)) && !seen.has(p.uploadId) && seen.add(p.uploadId));
+  if (!older.length) return '';
+  const where = (st) => (st === 'needs' ? '⚠ Needs you' : st === 'reading' ? 'Reading' : st === 'explained' ? 'Reason given' : '✓ Done');
+  return html`<div class="pf-gh"><span>Earlier this week · ${older.length}</span></div>${older.map((p) => { const its = p.items ?? []; const need = p.status === 'needs';
+    return html`<button type="button" class="pf-row pf-found${need ? ' pf-needrow' : ''}" data-act="pfSeeShot" data-id="${p.uploadId}">
+    <span class="grow"><b>${its.map((x) => x.no).join(' + ')}</b>${its[0] && (its[0].place || its[0].guest) ? ` · ${[...new Set(its.map((x) => x.place).filter(Boolean))].join(', ')}${its[0].guest ? ` · ${its[0].guest}` : ''}` : ''}<br>
+    <span class="m${need ? ' warn pf-why' : ''}">${where(p.status)}${need && p.diffPaise != null ? ` · screenshot ${rs(Math.abs(p.diffPaise))} ${p.diffPaise > 0 ? 'more' : 'less'} than ticked` : need && p.note ? ` · ${p.note}` : ''} · ${pfDay(its[0]?.shiftDay)} shift</span>${p.by ? html`<br><span class="m">by ${p.by}${p.at ? ` · ${time(p.at)}` : ''} · tap to see the screenshot</span>` : ''}</span>
+    <span class="amt">${p.amountPaise != null ? rs(p.amountPaise) : rs(its.reduce((t, x) => t + (x.amountPaise ?? 0), 0))}</span></button>`; })}`;
+}
 actions.pfFound = (d) => {
   const sv = ui.sv; const u = (sv.d.needs ?? []).find((x) => String(x.id) === d.id);
   if (d.t === 'n' && u) Object.assign(sv, { tab: 'n', screen: 'why', open: u });
@@ -9395,9 +9412,9 @@ function pfAdvSentHits(hits) {
     <span class="grow"><b>${x.guestName}</b><br><span class="m">${x.bookingNo}</span><br><span class="m${t === 'n' ? ' warn pf-why' : ''}">${t === 'n' ? `⚠ Needs you · ${x.note ?? 'Bookr could not confirm'}` : `✓ Done${x.receiptNo ? ` · ${x.receiptNo}` : ''}`}</span></span>
     <span class="amt">${rs(x.amountPaise)}</span></button>`)}`;
 }
-// Several bookings on one screenshot, several screenshots on one advance (4 Dec 2026): ready on the phone, off until
-// Bookr takes them (today it allows one booking and one screenshot). Turn on with true once Bookr is updated.
-const ADV_MULTI = false;
+// Several bookings on one screenshot, several screenshots on one advance (4 Dec 2026). Bookr takes them from c68c928;
+// set false to go back to one booking and one screenshot.
+const ADV_MULTI = true;
 function proofAdvances(sv, d) {
   if (sv.screen === 'thread') return pfThreadView(sv);
   const advs = d.advances ?? [];
