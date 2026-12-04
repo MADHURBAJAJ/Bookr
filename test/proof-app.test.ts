@@ -433,7 +433,7 @@ describe('one payment proved by several screenshots (2 Dec 2026)', () => {
     mocked.mockReset();
   });
 
-  it('six screenshots at most; refused for a booking advance, another business and a wrong key; Bookr can add one too', async () => {
+  it('six screenshots at most; a booking advance takes more too (4 Dec 2026); refused for another business and a wrong key; Bookr can add one too', async () => {
     await settled('S5', [['upi', 9000]], T - 60_000);
     const id = (await add(['b:pb-S5'], 'camera', png(1))).json.id;
     for (let n = 2; n <= 6; n++) expect((await shot(id, png(n))).status).toBe(201);
@@ -442,7 +442,7 @@ describe('one payment proved by several screenshots (2 Dec 2026)', () => {
     expect((await sa('POST', `/pos/staff-proof/uploads/${id}/shots`, { raw: png(2), k: 'wrong' })).status).toBe(401);
     await advance('adv-shots', 4000);
     const adv = (await add(['a:adv-shots'], 'upload', png(8))).json.id;
-    expect((await shot(adv, png(9))).status).toBe(400);
+    expect((await shot(adv, png(9))).status).toBe(201);
     await settled('S6', [['upi', 500]], T - 50_000);
     const own = (await add(['b:pb-S6'], 'camera', png(10))).json.id;
     const r = await owner.upload(`/businesses/${bid}/proof/uploads/${own}/shots?how=upload`, png(11), 'image/png');
