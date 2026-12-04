@@ -5,7 +5,7 @@
 import PostalMime, { type Address, type Email } from 'postal-mime';
 import type { Env } from './types';
 import { newId, now, one, stmt, type DB } from './db';
-import { isCardReportName, readCardReport } from './cardsettlement';
+import { isCardReportName, readCardFile } from './cardsettlement';
 import { importCardLines } from './cards';
 
 const GMAIL_CONFIRM = 'forwarding-noreply@google.com';
@@ -53,12 +53,12 @@ export async function storeMail(env: Env, businessId: string, raw: Uint8Array, m
   await stmt(db, `INSERT INTO inbound_mails (id, business_id, message_id, from_addr, subject, received_at, r2_key, status, note, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'failed', 'Not read yet.', ?) ON CONFLICT (business_id, message_id) DO NOTHING`,
     id, businessId, messageId, addressOf(mail.from), (mail.subject ?? '').slice(0, 300), receivedAt, key, t).run();
-  await readMail(db, businessId, id, mail);
+  await readMail(db, businessId, id, mail, env);
   return id;
 }
 
 /** Reads a stored mail's card report(s) and notes what happened on the mail. */
-export async function readMail(db: DB, businessId: string, mailId: string, mail: Email) {
+export async function readMail(db: DB, businessId: string, mailId: string, mail: Email, env?: Env) {
   let status: 'read' | 'failed' | 'ignored';
   let note: string;
   if (addressOf(mail.from) === GMAIL_CONFIRM) {
@@ -68,18 +68,18 @@ export async function readMail(db: DB, businessId: string, mailId: string, mail:
     status = 'ignored';
     note = `Gmail asks to confirm forwarding to Bookr.${link ? ` Open ${link}` : ''}${code ? ` (code ${code})` : ''}`;
   } else {
-    const files = mail.attachments.filter((a) => a.filename && /\.xlsx$/i.test(a.filename));
+    const files = mail.attachments.filter((a) => a.filename && /\.(xlsx|zip)$/i.test(a.filename));
     const reports = files.filter((a) => isCardReportName(a.filename!));
     const chosen = reports.length ? reports : files;
     if (!chosen.length) {
       status = 'ignored';
-      note = 'No card settlement report (.xlsx) attached.';
+      note = 'No card settlement report (.xlsx or .zip) attached.';
     } else {
       const parts: string[] = [];
       let read = 0;
       for (const a of chosen) {
         const bytes = typeof a.content === 'string' ? new TextEncoder().encode(a.content) : new Uint8Array(a.content as ArrayBuffer);
-        const r = await readReportFile(db, businessId, mailId, a.filename!, bytes);
+        const r = await readReportFile(db, businessId, mailId, a.filename!, bytes, env);
         if (r.ok) read += 1;
         parts.push(r.note);
       }
@@ -92,8 +92,8 @@ export async function readMail(db: DB, businessId: string, mailId: string, mail:
 }
 
 /** Reads one card report file (from a mail or the Drive folder) into card_settlements. */
-export async function readReportFile(db: DB, businessId: string, mailId: string, name: string, bytes: Uint8Array) {
-  const r = await readCardReport(bytes);
+export async function readReportFile(db: DB, businessId: string, mailId: string, name: string, bytes: Uint8Array, env?: Env) {
+  const r = await readCardFile(bytes, env);
   if (!r.lines.length) return { ok: false, added: 0, note: `${name}: ${r.problems[0] ?? 'nothing read'}` };
   const done = await importCardLines(db, businessId, name, mailId, r.lines);
   return { ok: true, added: done.added,

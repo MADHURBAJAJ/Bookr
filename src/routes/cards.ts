@@ -4,7 +4,7 @@ import type { AppEnv } from '../types';
 import { requireRole } from '../auth';
 import { all, newId, now, one, stmt } from '../db';
 import { body, fail, isUuid, text } from '../http';
-import { readCardReport } from '../cardsettlement';
+import { readCardFile } from '../cardsettlement';
 import { cardAddedRow, cardCandidates, cardMatchStatements, isMachineUpi, cardRules, daysTogether, importCardLines, openSettlementCredits, ruleFor, runCardAuto, settleStatements,
   settlementCredits, settlementCosts, chargesOf, isCardCharge, unsettledDays, unsettleStatements, waitingCard, type CardPayment } from '../cards';
 import { readMail, readReportFile } from '../mail';
@@ -96,12 +96,12 @@ cardRoutes.post('/businesses/:businessId/cards/file', requireRole('bank.link'), 
   const bid = c.get('businessId');
   const data = await body(c);
   const name = text(data, 'name', 'File name', { max: 200 })!;
-  if (!/\.xlsx$/i.test(name)) fail(400, 'Choose the card company\'s Excel (.xlsx) file.');
+  if (!/\.(xlsx|zip|pdf)$/i.test(name)) fail(400, 'Choose the card company\'s report: the Excel (.xlsx), or the .zip or PDF it now sends.');
   if (typeof data.data !== 'string' || !data.data) fail(400, 'The file is empty.');
   if (data.data.length > MAX_FILE) fail(400, 'That file is too large for a card settlement report.');
   let bytes: Uint8Array;
   try { bytes = Uint8Array.from(atob(data.data), (ch) => ch.charCodeAt(0)); } catch { fail(400, 'The file could not be read.'); }
-  const r = await readCardReport(bytes);
+  const r = await readCardFile(bytes, c.env);
   if (!r.lines.length) fail(400, r.problems[0] ?? 'No card payments found in this file.');
   const done = await importCardLines(db, bid, name, null, r.lines);
   await stmt(db, AUDIT, bid, c.get('user').id, 'card.import', 'card_settlements', name, null, JSON.stringify({ name, ...done }), now()).run();
@@ -241,13 +241,13 @@ cardRoutes.post('/businesses/:businessId/inbound-mails/:id/read', requireRole('b
   const obj = await c.env.UPLOADS.get(m.r2_key);
   if (!obj) fail(404, 'The stored mail is missing.');
   // A file from the Drive folder is kept as the file itself; a mail as the whole mail.
-  if (m.r2_key.endsWith('.xlsx')) {
-    const r = await readReportFile(db, bid, id, m.subject, new Uint8Array(await obj.arrayBuffer()));
+  if (/\.(xlsx|zip|pdf)$/.test(m.r2_key)) {
+    const r = await readReportFile(db, bid, id, m.subject, new Uint8Array(await obj.arrayBuffer()), c.env);
     const status = r.ok ? 'read' : 'failed';
     await stmt(db, 'UPDATE inbound_mails SET status = ?, note = ? WHERE id = ?', status, r.note.slice(0, 1000), id).run();
     return c.json({ status, note: r.note });
   }
-  const r = await readMail(db, bid, id, await PostalMime.parse(await obj.arrayBuffer()));
+  const r = await readMail(db, bid, id, await PostalMime.parse(await obj.arrayBuffer()), c.env);
   return c.json(r);
 });
 

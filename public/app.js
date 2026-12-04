@@ -11347,8 +11347,8 @@ const cardMailNote = (m) => {
 function cardSourceHtml(r) {
   const SMALL = 'min-height:34px;padding:0 12px;font-size:14px';
   return html`<label class="drop small" data-drop="cards"><span class="big">💳</span><strong>Drop the card company's report</strong>
-      <span class="tiny">The ICICI POS Excel file (…_ICICI_POS_CD.xlsx), for a report not in the Drive folder.</span>
-      <input type="file" accept=".xlsx" multiple hidden></label>
+      <span class="tiny">The ICICI POS report (…_ICICI_POS_CD .xlsx, or the .zip with a PDF it now sends), for a report not in the Drive folder.</span>
+      <input type="file" accept=".xlsx,.zip,.pdf" multiple hidden></label>
     <form id="cdfolder" class="form-row" style="align-items:flex-end">
       <div class="field" style="flex:2 1 300px"><label for="cdfold">Google Drive folder of the card reports</label>
         <input id="cdfold" name="folder" value="${r.driveFolder ? `https://drive.google.com/drive/folders/${r.driveFolder}` : ''}" placeholder="Paste the folder's link"></div>

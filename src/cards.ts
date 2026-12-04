@@ -11,10 +11,26 @@ import { cashCheck } from './cash';
 import { bankIn, FAR_BACK_MIN, shiftCredits } from './bankEvidence';
 import { addDays, shiftDayOf, shiftWindow } from './time';
 
-/** Adds the payments not already stored (the card company's Transaction ID is unique). */
+/**
+ * Adds the payments not already stored (the card company's Transaction ID is unique). A payment from a PDF report
+ * (txn_id 'pdf:<RRN>', no time) is skipped when its RRN is in already; a payment from the Excel whose RRN came first from
+ * a PDF gives that row its real Transaction ID, time and auth code.
+ */
 export async function importCardLines(db: DB, businessId: string, fileName: string, mailId: string | null, lines: CardLine[]) {
-  const have = new Set((await all<{ txn_id: string }>(db, 'SELECT txn_id FROM card_settlements WHERE business_id = ?', businessId)).map((r) => r.txn_id));
-  const fresh = lines.filter((l) => !have.has(l.txnId));
+  const rows = await all<{ id: string; txn_id: string; rrn: string | null; amount_paise: number }>(db, 'SELECT id, txn_id, rrn, amount_paise FROM card_settlements WHERE business_id = ?', businessId);
+  const have = new Set(rows.map((r) => r.txn_id));
+  const key = (rrn: string | null, amount: number) => `${rrn ?? ''}|${amount}`;
+  const byRrn = new Map(rows.filter((r) => r.rrn).map((r) => [key(r.rrn, r.amount_paise), r]));
+  const upgrade: { id: string; l: CardLine }[] = [];
+  const fresh = lines.filter((l) => {
+    if (have.has(l.txnId)) return false;
+    const old = l.rrn ? byRrn.get(key(l.rrn, l.amountPaise)) : undefined;
+    if (!old) return true;
+    if (old.txn_id.startsWith('pdf:') && !l.txnId.startsWith('pdf:')) upgrade.push({ id: old.id, l });
+    return false;
+  });
+  if (upgrade.length) await db.batch(upgrade.map(({ id, l }) => stmt(db, 'UPDATE card_settlements SET txn_id = ?, paid_at = ?, auth_code = ? WHERE id = ? AND business_id = ?',
+    l.txnId, l.paidAt, l.authCode, id, businessId)));
   const t = now();
   const statements = fresh.map((l) => stmt(db, `INSERT INTO card_settlements (id, business_id, mail_id, file_name, settled_on, merchant_id, terminal_id,
     batch_no, rrn, txn_id, paid_at, txn_type, amount_paise, fee_paise, gst_paise, net_paise, scheme, card_type, card_last4, auth_code, pay_mode, created_at)
@@ -23,7 +39,7 @@ export async function importCardLines(db: DB, businessId: string, fileName: stri
     l.amountPaise, l.feePaise, l.gstPaise, l.netPaise, l.scheme, l.cardType, l.cardLast4, l.authCode, l.payMode ?? (l.scheme?.toUpperCase() === 'UPI' ? 'UPI' : null), t));
   for (let i = 0; i < statements.length; i += 80) await db.batch(statements.slice(i, i + 80));
   const auto = fresh.length ? await runCardAuto(db, businessId) : { matched: 0, settled: 0 };
-  return { added: fresh.length, skipped: lines.length - fresh.length, autoMatched: auto.matched, autoSettled: auto.settled };
+  return { added: fresh.length, skipped: lines.length - fresh.length, timed: upgrade.length, autoMatched: auto.matched, autoSettled: auto.settled };
 }
 
 export interface CardPayment {
@@ -326,7 +342,8 @@ export async function runCardAuto(db: DB, businessId: string) {
   if (open.length) {
     const from = addDays(shiftDayOf(open[0].paid_at), -1);
     const to = addDays(shiftDayOf(open[open.length - 1].paid_at), 1);
-    const pairs = autoPairs(open, await waitingCard(db, businessId, from, to), await upiWaitingSaved(db, businessId, from, to));
+    // A payment from a PDF report has no time: a person matches it.
+    const pairs = autoPairs(open.filter((p) => !p.txn_id.startsWith('pdf:')), await waitingCard(db, businessId, from, to), await upiWaitingSaved(db, businessId, from, to));
     const statements = pairs.flatMap((p, i) => cardMatchStatements(db, businessId, [p.paymentId], p.k.transactionIds, null, t + i, { auto: true, minutes: p.k.minutes }));
     for (let i = 0; i < statements.length; i += 90) await db.batch(statements.slice(i, i + 90));
     matched = pairs.length;

@@ -5,6 +5,7 @@
 // The POS proves which business it is with a key the Owner made here (shown once; only its hash is kept). The key travels
 // server to server as a Worker secret on the POS, never through a browser.
 import { ROOM_KINDS, fileRoomMessage, postRoomCreditNote, postRoomInvoice } from '../roomSales';
+import { fileCardReport, readPosCardFiles } from '../cardPos';
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { requireRole } from '../auth';
@@ -424,6 +425,17 @@ posRoutes.post('/pos/messages', async (c) => {
     if (kind === 'payment_method_changed') {
       const r = await filePayChange(db, bid, id, body, t);
       results.push(r.ok ? { id, result: 'stored' } : { id, result: 'rejected', error: r.error });
+      continue;
+    }
+    // An ICICI card report mail the POS read in xoxohostel (5 Dec 2026): its files kept like a report mail; read after the
+    // answer (a PDF goes to Claude), and at the next sync if not then.
+    if (kind === 'card_report') {
+      const r = await fileCardReport(c.env, bid, body, t);
+      if (r.ok && r.ids.length) {
+        const reading = readPosCardFiles(c.env, bid, r.ids).catch((e) => console.error('card report', e));
+        try { c.executionCtx.waitUntil(reading); } catch { await reading; }
+      }
+      results.push(r.ok ? { id, result: r.duplicate ? 'duplicate' : 'stored' } : { id, result: 'rejected', error: r.error });
       continue;
     }
     // Room invoices, room credit notes, check-outs with no invoice and OTA payouts (4 Dec 2026): kept in pos_room_messages

@@ -32,8 +32,11 @@ const MAX_FILES = 30;
 /** Reads the folder's new card reports. Null when no folder is set. Google problems are thrown as GoogleError. */
 export async function syncCardFolder(env: Env, businessId: string) {
   const db = env.DB;
+  // Reports the POS sent from the xoxohostel mail and not read yet (5 Dec 2026).
+  const { readPosCardFiles } = await import('./cardPos');
+  const pos = await readPosCardFiles(env, businessId);
   const b = await one<{ card_drive_folder: string | null }>(db, 'SELECT card_drive_folder FROM businesses WHERE id = ?', businessId);
-  if (!b?.card_drive_folder) return null;
+  if (!b?.card_drive_folder) return pos.files ? { files: pos.files, more: 0, added: pos.added, problems: pos.problems, script: null } : null;
   const script = await runCardScript(env);
   const files = (await listFolder(env, b.card_drive_folder)).filter((f) => isCardReportName(f.name));
   const fresh: typeof files = [];
@@ -47,18 +50,19 @@ export async function syncCardFolder(env: Env, businessId: string) {
   for (const f of take) {
     const bytes = await downloadFile(env, f.id);
     const id = newId();
-    const key = `mail/${businessId}/${id}.xlsx`;
-    await env.UPLOADS.put(key, bytes, { httpMetadata: { contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } });
+    const ext = /\.(zip|pdf)$/i.exec(f.name)?.[1].toLowerCase() ?? 'xlsx';
+    const key = `mail/${businessId}/${id}.${ext}`;
+    await env.UPLOADS.put(key, bytes, { httpMetadata: { contentType: ext === 'zip' ? 'application/zip' : ext === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } });
     const t = now();
     await stmt(db, `INSERT INTO inbound_mails (id, business_id, message_id, from_addr, subject, received_at, r2_key, status, note, created_at)
       VALUES (?, ?, ?, 'Google Drive', ?, ?, ?, 'failed', 'Not read yet.', ?) ON CONFLICT (business_id, message_id) DO NOTHING`,
       id, businessId, `drive:${f.id}`, f.name.slice(0, 300), Date.parse(f.modifiedTime) || t, key, t).run();
-    const r = await readReportFile(db, businessId, id, f.name, bytes);
+    const r = await readReportFile(db, businessId, id, f.name, bytes, env);
     await stmt(db, 'UPDATE inbound_mails SET status = ?, note = ? WHERE id = ?', r.ok ? 'read' : 'failed', r.note.slice(0, 1000), id).run();
     added += r.added;
     if (!r.ok) problems.push(r.note);
   }
-  return { files: take.length, more: fresh.length - take.length, added, problems, script };
+  return { files: take.length + pos.files, more: fresh.length - take.length, added: added + pos.added, problems: [...pos.problems, ...problems], script };
 }
 
 /** The card reports line on Bank sync and Bring in: the folder, and how far the payments read so far go. */

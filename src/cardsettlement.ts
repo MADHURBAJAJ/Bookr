@@ -4,6 +4,7 @@
 
 import { parsePaise } from './money';
 import { istToMs } from './time';
+import type { Env } from './types';
 
 // ---- Reading an .xlsx: a zip of XML files. Workers have no Excel library, and these files are small and plain.
 
@@ -120,8 +121,10 @@ const HEADINGS = {
 } as const;
 type Field = keyof typeof HEADINGS;
 
-/** A file name from the card company looks like <MID>_<NAME>_<DDMMYYYY>_ICICI_POS_CD.xlsx. */
-export const isCardReportName = (name: string) => /ICICI_POS.*\.xlsx$/i.test(name);
+/** A file name from the card company looks like <MID>_<NAME>_<DDMMYYYY>_ICICI_POS_CD.xlsx; since about 27 Nov 2026 a .zip holding a PDF. */
+export const isCardReportName = (name: string) => /ICICI_POS.*\.(xlsx|zip|pdf)$/i.test(name);
+export const dayOfReport = (v: string) => dayOf(v);
+export const paiseOfReport = (v: string) => paiseOf(v);
 
 /** Payment rows of the report, with problems found (a missing column, a line that cannot be read, totals that differ). */
 export function parseCardReport(rows: string[][]): { lines: CardLine[]; problems: string[] } {
@@ -171,6 +174,25 @@ export function parseCardReport(rows: string[][]): { lines: CardLine[]; problems
   }
   if (!lines.length && !problems.length) problems.push('The report has no card payments.');
   return { lines, problems };
+}
+
+/**
+ * Reads a card report however it comes: the .xlsx, a .zip holding the .xlsx or a PDF, or the PDF itself. A PDF is read by
+ * Claude (cardPdf.ts) and needs env; without it the report waits for a sync.
+ */
+export async function readCardFile(bytes: Uint8Array, env?: Pick<Env, 'ANTHROPIC_API_KEY' | 'CLAUDE_OCR_MODEL'>): Promise<{ lines: CardLine[]; problems: string[] }> {
+  const pdf = async (b: Uint8Array) => {
+    if (!env) return { lines: [] as CardLine[], problems: ['This report is a PDF; it is read when the card reports are synced.'] };
+    const { readCardPdf } = await import('./cardPdf');
+    return readCardPdf(env, b);
+  };
+  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return pdf(bytes); // %PDF
+  let files: Map<string, Uint8Array>;
+  try { files = await unzip(bytes); } catch { return { lines: [], problems: ['This file could not be opened as an Excel, zip or PDF file.'] }; }
+  if ([...files.keys()].some((n) => n.startsWith('xl/') || n === '[Content_Types].xml')) return readCardReport(bytes); // the .xlsx itself
+  const inner = [...files].find(([n]) => /\.xlsx$/i.test(n)) ?? [...files].find(([n]) => /\.pdf$/i.test(n));
+  if (!inner) return { lines: [], problems: ['The zip holds no Excel or PDF report.'] };
+  return /\.xlsx$/i.test(inner[0]) ? readCardReport(inner[1]) : pdf(inner[1]);
 }
 
 /** Reads an ICICI POS .xlsx file. */
