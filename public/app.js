@@ -271,6 +271,7 @@ const NAV = [
   // Full accounts (3 Dec 2026): the double-entry books, in the New menu only (Owner and Accountant).
   { key: 'banktobook', label: 'Bank to book', needs: 'ledger.view', group: 'Books', fresh: true },
   { key: 'cashtobook', label: 'Cash to book', needs: 'ledger.view', group: 'Books', fresh: true },
+  { key: 'prooftobook', label: 'Proof to book', needs: 'ledger.view', group: 'Books', fresh: true },
   { key: 'daybook', label: 'Day book', needs: 'ledger.view', group: 'Books', fresh: true },
   { key: 'ledgers', label: 'Ledgers', needs: 'ledger.view', group: 'Books', fresh: true },
   { key: 'opening', label: 'Opening', needs: 'ledger.view', group: 'Books', fresh: true },
@@ -13698,6 +13699,7 @@ async function routeInner() {
       if (screen === 'ledgers') return biz.actions.includes('ledger.view') ? ledgersView(biz, parts[3], query) : go(home(biz));
       if (screen === 'opening') return biz.actions.includes('ledger.view') ? openingView(biz) : go(home(biz));
       if (screen === 'banktobook') return biz.actions.includes('ledger.view') ? toBookView(biz, 'bank') : go(home(biz));
+      if (screen === 'prooftobook') return biz.actions.includes('ledger.view') ? toBookView(biz, 'proof') : go(home(biz));
       if (screen === 'cashtobook') return biz.actions.includes('ledger.view') ? toBookView(biz, 'cash') : go(home(biz));
       if (screen === 'sections') return biz.actions.includes('ledger.view') ? sectionsView(biz) : go(home(biz));
       if (screen === 'days') return biz.actions.includes('bank.link') && !biz.cashBooks ? daysView(biz, isDay(parts[3]) ? parts[3] : null) : go(home(biz));
@@ -14260,10 +14262,10 @@ const LEDGER_OPT_GROUPS = [['Suppliers', ['sundry_creditors']], ['Purchases (dir
  * booked by itself.
  */
 async function toBookView(biz, kind) {
-  const cash = kind === 'cash';
+  const cash = kind === 'cash', proof = kind === 'proof';
   const base = `/businesses/${biz.id}/ledger/${kind}`;
   const ed = biz.actions.includes('ledger.post');
-  const prefKey = `bookr.${cash ? 'ctb' : 'btb'}.${biz.id}`;
+  const prefKey = `bookr.${proof ? 'ptb' : cash ? 'ctb' : 'btb'}.${biz.id}`;
   let pref = {};
   try { pref = JSON.parse(localStorage.getItem(prefKey) || '{}') || {}; } catch { /* storage unavailable */ }
   let r = await api('GET', base);
@@ -14271,41 +14273,56 @@ async function toBookView(biz, kind) {
   const st = { from: isDay(pref.from) && pref.from >= r.start ? pref.from : r.start, to: today, bank: pref.bank || 'all', pill: 'sure',
     tick: new Map(), led: new Map(), more: new Set(), open: new Set(), split: new Map(), note: new Map(), remember: new Map(), err: new Map(), last: null };
   const savePref = () => { try { localStorage.setItem(prefKey, JSON.stringify({ from: st.from, bank: st.bank })); } catch { /* storage unavailable */ } };
-  const GROUPS = cash
+  const GROUPS = proof
+    ? [['sure', 'Sure', 'a staff reason or round off, booked by your rule'], ['check', 'Check', 'staff gave a reason Bookr cannot see through yet'], ['ask', 'Ask', 'staff have not said why']]
+    : cash
     ? [['sure', 'Sure', 'POS head or note booked this way before'], ['check', 'Check', 'a guess: look, then book'], ['ask', 'Ask', 'no clue: choose a ledger'],
       ['own', 'Directors', 'cash a director took: a withdrawal, not an expense']]
     : [['sure', 'Sure', 'booked this way before, usual amount'], ['check', 'Check', 'a guess: look, then book'], ['ask', 'Ask', 'no clue: choose a ledger'],
       ['transfer', 'Transfer', 'to your own account: a Contra, not an expense'], ['fees', 'UPI charges', "the bank's UPI fees, one line per account and day"]];
-  const TICK = new Set(cash ? ['sure'] : ['sure', 'transfer', 'fees']);
-  const W = cash ? { lines: 'cash lines', head: 'Paid for', amt: 'Cash ₹', filter: 'Entered by', all: 'All staff', where: 'the cash book' }
+  const TICK = new Set(cash || proof ? ['sure'] : ['sure', 'transfer', 'fees']);
+  const W = proof ? { lines: 'differences', head: 'Bill or receipt', amt: 'Difference ₹', filter: 'Staff', all: 'All staff', where: 'Payment proof' }
+    : cash ? { lines: 'cash lines', head: 'Paid for', amt: 'Cash ₹', filter: 'Entered by', all: 'All staff', where: 'the cash book' }
     : { lines: 'bank lines', head: 'Paid to', amt: 'Dr ₹', filter: 'Bank', all: 'All banks', where: 'the banks' };
   const key = (it) => it.rowIds[0];
   const grpOf = (it) => (it.kind === 'upi_fee' ? 'fees' : it.s.state);
   const hm = (ms) => new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
   const shortDay = (d) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
   const bankShort = (n) => (/huf/i.test(n) ? 'HUF' : n.split(/\s+/)[0].toUpperCase());
-  const sum = (xs) => xs.reduce((t, i) => t + i.paise, 0);
-  const rs0 = (p) => (p % 100 ? money(p) : Math.trunc(p / 100).toLocaleString('en-IN'));
+  const sum = (xs) => xs.reduce((t, i) => t + (proof ? i.diff : i.paise), 0);
+  const rs0 = (p) => (p % 100 ? money(p) : `${p < 0 ? '−' : ''}${Math.trunc(Math.abs(p) / 100).toLocaleString('en-IN')}`);
+  const netW = proof ? 'net ' : '';
   let tree = ledgerTree(r.ledgers), byId = new Map(tree.map((l) => [l.id, l]));
   const pathOf = (id) => byId.get(id)?.path ?? '';
-  const banks = () => (cash ? [...new Set([...r.items.map((i) => i.by), ...r.done.map((d) => d.by)])].sort().map((n) => ({ id: n, name: n })) : r.ledgers.filter((l) => l.grp === 'bank'));
-  const whoOf = (x) => (cash ? x.by : x.bankLedgerId);
+  const banks = () => (cash || proof ? [...new Set([...r.items.map((i) => i.by), ...r.done.map((d) => d.by)])].sort().map((n) => ({ id: n, name: n })) : r.ledgers.filter((l) => l.grp === 'bank'));
+  const whoOf = (x) => (cash || proof ? x.by : x.bankLedgerId);
   const inView = (it) => it.day >= st.from && it.day <= st.to && (st.bank === 'all' || whoOf(it) === st.bank);
   const open = (g) => r.items.filter((i) => grpOf(i) === g && inView(i));
   const ledOf = (it) => (st.led.has(key(it)) ? st.led.get(key(it)) : it.s.ledgerId ?? '');
   const ticked = (it) => (st.tick.has(key(it)) ? st.tick.get(key(it)) : TICK.has(grpOf(it)));
   const remOf = (it) => (st.remember.has(key(it)) ? st.remember.get(key(it)) : it.s.state === 'check' || it.s.state === 'ask');
   const canRemember = (it) => !!it.key && it.rowIds.length === 1;
-  const whyCls = (it) => (/usual|new ID|changed|same ₹|ledger yet|choose whose/.test(it.s.why) ? 'w' : '');
-  const subOf = (it) => (cash ? `${hm(it.at)} · ${it.by}` : `${it.kind === 'upi_fee' ? '' : `${hm(it.at)} · `}${bankShort(it.account)}`);
-  const under = (it) => (cash ? (it.head ? html`<div><span class="btb-head">${it.head}</span></div>` : '') : it.vpa ? html`<div class="s">${it.vpa}</div>` : '');
+  const whyCls = (it) => (/usual|new ID|changed|same ₹|ledger yet|choose whose|round sum|none in the POS|but (more|less) came|skip this/.test(it.s.why) ? 'w' : '');
+  const subOf = (it) => (proof ? it.by : cash ? `${hm(it.at)} · ${it.by}` : `${it.kind === 'upi_fee' ? '' : `${hm(it.at)} · `}${bankShort(it.account)}`);
+  const under = (it) => (proof ? html`${it.who ? html`<div class="s">${it.who}</div>` : ''}<div><span class="btb-head">${it.roundOff ? 'round off' : it.reason ? `staff: ${it.reason}` : 'no reason yet'}</span></div>` : cash ? (it.head ? html`<div><span class="btb-head">${it.head}</span></div>` : '') : it.vpa ? html`<div class="s">${it.vpa}</div>` : '');
   const leftText = (it) => { const left = splitLeft(it); return left ? `Left to split: ₹ ${money(left)}` : `Adds up to ₹ ${money(it.paise)}`; };
   const splitLeft = (it) => it.paise - (st.split.get(key(it)) ?? []).reduce((t, p) => t + (parsePaiseText(p.amt || 'x') ?? 0), 0);
 
+  const diffCell = (it) => html`<span class="${it.diff < 0 ? 'btb-down' : 'btb-up'}">${it.diff > 0 ? '+' : ''}${money(it.diff)}</span>`;
+  const jeText = (it) => { const led = pathOf(ledOf(it)) || '…', clear = pathOf(it.clearLedgerId) || 'UPI to clear';
+    return it.diff < 0 ? `Dr ${led} ₹ ${money(-it.diff)} · Cr ${clear}` : `Dr ${clear} ₹ ${money(it.diff)} · Cr ${led}`; };
   const combo = (k, part, val) => html`<input type="text" class="lcombo" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-autocomplete="list"
     aria-label="Ledger" placeholder="Type or choose a ledger" data-combo="${k}" data-part="${part ?? ''}" value="${val ? pathOf(val) : ''}" ${ed ? '' : 'disabled'}>`;
   const moreBox = (it) => {
     const k = key(it), sp = st.split.get(k), left = sp ? splitLeft(it) : 0;
+    if (proof) return html`<div class="btb-more">
+      <div class="s">Books for ${shortDay(it.day)}: ${jeText(it)}</div>
+      ${it.roundOff ? html`<div class="s">Round off is one line a day for every screenshot within ₹50. Payment proof shows each one.</div>`
+        : html`<div class="s">Ticked ${it.paidTo} ₹ ${money(it.tickedPaise)} · screenshot read ₹ ${money(it.camePaise)} · sent by ${it.by}. Payment proof shows the screenshot.</div>`}
+      ${it.s.state === 'check' && /receipt will take it/.test(it.s.why) ? html`<div class="s w">If the POS receipt comes in, it books the ₹ ${rs0(Math.abs(it.diff))} itself. Book here only if no receipt comes.</div>` : ''}
+      ${it.s.state === 'ask' ? html`<div class="s">Staff can still give a reason on Payment proof; the line then moves to Sure or Check.</div>` : ''}
+      <div class="btb-split"><input data-note="${k}" maxlength="200" placeholder="Why skip it (needed): wrong screenshot, already booked…" value="${st.note.get(k) ?? ''}"><button type="button" class="btn plain sm" data-skip="${k}">Skip</button></div>
+    </div>`;
     return html`<div class="btb-more">
       ${canRemember(it) && !sp ? html`<label class="btb-chk"><input type="checkbox" data-remember="${k}" ${remOf(it) ? 'checked' : ''}> ${cash ? `Next time, head ${it.head ?? '(none)'} with "${it.key}" in the note is always this ledger` : `Next time, ${it.vpa ? 'this UPI ID' : 'this shop'} is always this ledger`}</label>` : ''}
       <div><div class="s">Split into parts</div>
@@ -14320,27 +14337,27 @@ async function toBookView(biz, kind) {
 
   const computer = () => {
     const tiles = GROUPS.map(([g, lab]) => { const o = open(g);
-      return html`<button type="button" class="btb-tile ${o.length ? '' : 'done'}" data-jump="${g}"><span class="tiny">${lab}</span><b>${o.length ? `${o.length} · ₹ ${rs0(sum(o))}` : 'all done'}</b></button>`; });
+      return html`<button type="button" class="btb-tile ${o.length ? '' : 'done'}" data-jump="${g}"><span class="tiny">${lab}</span><b>${o.length ? `${o.length} · ${netW}₹ ${rs0(sum(o))}` : 'all done'}</b></button>`; });
     const rows = GROUPS.map(([g, lab, sub]) => {
       const o = open(g);
       if (!o.length) return '';
       const tk = o.filter(ticked);
-      return html`<tr class="grp" id="btb-g-${g}"><td colspan="7"><div class="btb-gh"><span><span class="btb-chip c-${g}">${lab}</span> ${o.length} · ₹ ${money(sum(o))} <span class="s">· ${sub}</span></span>
-          ${ed && TICK.has(g) ? html`<button type="button" class="btn sm" data-bookticked="${g}" ${tk.length ? '' : 'disabled'}>Book ${tk.length} · ₹ ${rs0(sum(tk))}</button>` : ''}</div></td></tr>
+      return html`<tr class="grp" id="btb-g-${g}"><td colspan="${proof ? 9 : 7}"><div class="btb-gh"><span><span class="btb-chip c-${g}">${lab}</span> ${o.length} · ${netW}₹ ${money(sum(o))} <span class="s">· ${sub}</span></span>
+          ${ed && TICK.has(g) ? html`<button type="button" class="btn sm" data-bookticked="${g}" ${tk.length ? '' : 'disabled'}>Book ${tk.length} · ${netW}₹ ${rs0(sum(tk))}</button>` : ''}</div></td></tr>
         ${o.map((it) => html`<tr>
           <td>${ed && TICK.has(g) ? html`<input type="checkbox" aria-label="Tick" data-tick="${key(it)}" ${ticked(it) ? 'checked' : ''}>` : ''}</td>
           <td style="white-space:nowrap">${shortDay(it.day)}<div class="s">${subOf(it)}</div></td>
           <td>${it.paidTo}${under(it)}</td>
-          <td class="r">${money(it.paise)}</td>
+          ${proof ? html`<td class="r">${it.roundOff ? '—' : money(it.tickedPaise)}</td><td class="r">${it.roundOff ? '—' : money(it.camePaise)}</td><td class="r">${diffCell(it)}</td>` : html`<td class="r">${money(it.paise)}</td>`}
           <td>${ledgerCell(it)}${errLine(it)}</td>
           <td class="why ${whyCls(it)}">${it.s.why}</td>
           <td class="acts">${ed ? html`<button type="button" class="btn sm ${TICK.has(g) ? 'plain' : ''}" data-book="${key(it)}">Book</button><button type="button" class="btn plain sm dots" aria-label="More" data-more="${key(it)}">⋯</button>` : ''}</td></tr>
-          ${st.more.has(key(it)) ? html`<tr class="th-row"><td></td><td colspan="6">${moreBox(it)}</td></tr>` : ''}`)}`;
+          ${st.more.has(key(it)) ? html`<tr class="th-row"><td></td><td colspan="${proof ? 8 : 6}">${moreBox(it)}</td></tr>` : ''}`)}`;
     });
     const any = GROUPS.some(([g]) => open(g).length);
     return html`<div class="btb-tiles">${tiles}</div>
-      <section class="card"><div class="dcl-wrap"><table class="dcl btb-tbl"><thead><tr><th></th><th>Day</th><th>${W.head}</th><th class="r">${W.amt}</th><th>Ledger</th><th>Why</th><th></th></tr></thead>
-        <tbody>${any ? rows : html`<tr><td colspan="7" class="s" style="text-align:center;padding:20px">${emptyText()}</td></tr>`}</tbody></table></div></section>`;
+      <section class="card"><div class="dcl-wrap"><table class="dcl btb-tbl"><thead><tr><th></th><th>Day</th><th>${W.head}</th>${proof ? html`<th class="r">Ticked ₹</th><th class="r">Came ₹</th>` : ''}<th class="r">${W.amt}</th><th>Ledger</th><th>Why</th><th></th></tr></thead>
+        <tbody>${any ? rows : html`<tr><td colspan="${proof ? 9 : 7}" class="s" style="text-align:center;padding:20px">${emptyText()}</td></tr>`}</tbody></table></div></section>`;
   };
 
   const phone = () => {
@@ -14350,8 +14367,9 @@ async function toBookView(biz, kind) {
     const card = (it) => {
       const k = key(it), full = !TICK.has(g) || st.open.has(k);
       return html`<div class="btb-card ${full ? '' : 'tap'}" ${full ? '' : `data-opencard=${k}`}>
-        <div class="btb-row"><b class="who">${it.paidTo}</b><b class="r">₹ ${money(it.paise)}</b></div>
-        <div class="s">${shortDay(it.day)} · ${subOf(it)}${cash ? (it.head ? ` · head ${it.head}` : '') : it.vpa ? ` · ${it.vpa}` : ''}</div>
+        <div class="btb-row"><b class="who">${it.paidTo}</b><b class="r">${proof ? diffCell(it) : html`₹ ${money(it.paise)}`}</b></div>
+        ${proof ? html`<div class="s">${shortDay(it.day)} · ${it.by}${it.roundOff ? '' : ` · ticked ₹ ${rs0(it.tickedPaise)}, came ₹ ${rs0(it.camePaise)}`}</div>${under(it)}` : ''}
+        <div class="s" ${proof ? 'hidden' : ''}>${shortDay(it.day)} · ${subOf(it)}${cash ? (it.head ? ` · head ${it.head}` : '') : it.vpa ? ` · ${it.vpa}` : ''}</div>
         ${full ? html`${ledgerCell(it)}${errLine(it)}
             <div class="btb-row" style="margin-top:8px"><span class="btb-chip c-${whyCls(it) ? 'check' : g}">${it.s.why}</span>
               <span>${ed ? html`<button type="button" class="btn" data-book="${k}">Book</button> <button type="button" class="btn plain" aria-label="More" data-more="${k}">⋯</button>` : ''}</span></div>
@@ -14361,7 +14379,7 @@ async function toBookView(biz, kind) {
       </div>`;
     };
     return html`<div class="btb-pills">${pills}</div>
-      ${o.length && ed && TICK.has(g) ? html`<button type="button" class="btn btb-big" data-bookall="${g}">Book all ${o.length} · ₹ ${rs0(sum(o))}</button>` : ''}
+      ${o.length && ed && TICK.has(g) ? html`<button type="button" class="btn btb-big" data-bookall="${g}">Book all ${o.length} · ${netW}₹ ${rs0(sum(o))}</button>` : ''}
       ${o.length ? html`<div class="s" style="margin-bottom:8px">${sub[0].toUpperCase() + sub.slice(1)}.</div>${o.map(card)}`
         : html`<div class="btb-card s" style="text-align:center">Nothing left in ${lab} for these days.</div>`}`;
   };
@@ -14393,6 +14411,7 @@ async function toBookView(biz, kind) {
         <span class="btb-quick"><button type="button" class="btn plain sm" data-days="today">Today</button><button type="button" class="btn plain sm" data-days="yday">Yesterday</button><button type="button" class="btn plain sm" data-days="all">All from ${shortDay(r.start)}</button></span>
       </div>
       <div class="btb-prog"><div class="btb-bar"><i style="width:${all ? Math.round(100 * doneLines / all) : 0}%"></i></div><span class="s">${all ? `${doneLines} of ${all} ${W.lines} booked` : `No ${W.lines} for these days`}</span></div>
+      ${proof && r.notRead?.length ? html`<div class="s" style="margin-bottom:8px">Not here: ${r.notRead.length} screenshot${r.notRead.length > 1 ? 's' : ''} not read yet (${r.notRead.map((n) => `${shortDay(n.shift_day)} ₹ ${rs0(n.ticked_paise)}`).join(', ')}). ${r.notRead.length > 1 ? 'They stay' : 'It stays'} on Payment proof until read.</div>` : ''}
       <div id="btbmsg"></div>
       <div class="btb-comp">${computer()}</div>
       <div class="btb-phone">${phone()}</div>
@@ -14441,7 +14460,7 @@ async function toBookView(biz, kind) {
     } catch (err) { showError(document.getElementById('btbmsg'), err); }
   };
 
-  render(shell(biz, cash ? 'cashtobook' : 'banktobook', cash ? 'Cash to book' : 'Bank to book', cash ? `Cash paid out, from the POS cash book · from ${dayLabel(r.start)} · Cr Cash (counter)` : `Payments out of the bank from ${dayLabel(r.start)}`, html`<div id="btb"></div>`));
+  render(shell(biz, proof ? 'prooftobook' : cash ? 'cashtobook' : 'banktobook', proof ? 'Proof to book' : cash ? 'Cash to book' : 'Bank to book', proof ? `Where a payment screenshot and the POS differ · from ${dayLabel(r.start)} · the other side is UPI to clear` : cash ? `Cash paid out, from the POS cash book · from ${dayLabel(r.start)} · Cr Cash (counter)` : `Payments out of the bank from ${dayLabel(r.start)}`, html`<div id="btb"></div>`));
   wireShell();
   draw();
   const root = document.getElementById('btb');

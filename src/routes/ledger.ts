@@ -5,6 +5,7 @@ import { all, one } from '../db';
 import { body, fail, text } from '../http';
 import { addDays, istDay } from '../time';
 import { CashBookError, bookCash, cashToBook, doneCash, skipCash, undoCash } from '../cashToBook';
+import { ProofBookError, bookProof, doneProof, proofToBook, skipProof, undoProof } from '../proofToBook';
 import { BookError, bookLines, doneLines, skipLine, toBook, undoLine } from '../bankBook';
 import { GROUPS, LEDGER_START, LedgerError, addLedger, books, editLedger, dayBook, deleteLedger, ledgerEntries, ledgerList, moveLines, mapSection, openingSaved, openingSuggest, saveOpening, sections, type Group } from '../ledger';
 
@@ -180,5 +181,39 @@ ledgerRoutes.post(`${P}/cash/undo`, requireRole('ledger.post'), async (c) => {
   const data = await body(c);
   const rowId = text(data, 'rowId', 'Cash line', { max: 100 })!;
   try { await undoCash(c.env.DB, c.get('businessId'), rowId); } catch (e) { if (e instanceof CashBookError) fail(400, e.message); throw e; }
+  return c.json({ ok: true });
+});
+
+/** Proof to book (4 Dec 2026): differences between a payment screenshot and what staff ticked, each with Bookr's suggestion. */
+ledgerRoutes.get(`${P}/proof`, requireRole('ledger.view'), async (c) => {
+  const db = c.env.DB, bid = c.get('businessId');
+  return c.json({ ...(await proofToBook(db, bid)), done: await doneProof(db, bid) });
+});
+
+ledgerRoutes.post(`${P}/proof/book`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const items = Array.isArray(data.items) ? data.items.slice(0, 200) : [];
+  const results: { rowIds: string[]; voucherId?: string; error?: string }[] = [];
+  for (const x of items as { rowIds?: unknown; lines?: unknown }[]) {
+    const rowIds = Array.isArray(x?.rowIds) ? x.rowIds.filter((i): i is string => typeof i === 'string').slice(0, 200) : [];
+    const lines = Array.isArray(x?.lines) ? (x.lines as { ledgerId?: unknown; paise?: unknown }[]).map((l) => ({ ledgerId: String(l?.ledgerId ?? ''), paise: Number(l?.paise) })) : [];
+    try { results.push({ rowIds, voucherId: await bookProof(c.env.DB, c.get('businessId'), c.get('user').id, { rowIds, lines }) }); }
+    catch (e) { if (e instanceof ProofBookError) results.push({ rowIds, error: e.message }); else throw e; }
+  }
+  return c.json({ results });
+});
+
+ledgerRoutes.post(`${P}/proof/skip`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const rowId = text(data, 'rowId', 'Screenshot', { max: 100 })!;
+  const note = text(data, 'note', 'Why', { max: 200 })!;
+  try { await skipProof(c.env.DB, c.get('businessId'), c.get('user').id, rowId, note); } catch (e) { if (e instanceof ProofBookError) fail(400, e.message); throw e; }
+  return c.json({ ok: true });
+});
+
+ledgerRoutes.post(`${P}/proof/undo`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const rowId = text(data, 'rowId', 'Screenshot', { max: 100 })!;
+  try { await undoProof(c.env.DB, c.get('businessId'), rowId); } catch (e) { if (e instanceof ProofBookError) fail(400, e.message); throw e; }
   return c.json({ ok: true });
 });
