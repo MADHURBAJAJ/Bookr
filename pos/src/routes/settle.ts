@@ -571,11 +571,12 @@ settleRoutes.post(`${B}/payments/:id/change`, requireAction('bills.settle'), asy
   const bills = await all<{ id: string; bill_no: string }>(db, 'SELECT b.id, b.bill_no FROM allocations a JOIN bills b ON b.id = a.bill_id WHERE a.payment_id = ? ORDER BY b.bill_no', id);
   const billIds = bills.map((x) => x.id);
   const receiptNo = bills.length ? null : (await one<{ n: string | null }>(db, 'SELECT s.receipt_no AS n FROM payments y JOIN settlements s ON s.id = y.settlement_id WHERE y.id = ?', id))?.n ?? null;
-  // Once the bill or receipt has gone to Bookr (4 Dec 2026): the owner only, while the cash of that time has not been handed
+  // Once the bill or receipt has gone to Bookr (4 Dec 2026): only while the cash of that time has not been handed
   // over or counted, and Bookr is told with payment_method_changed. Before that, the waiting message is changed instead.
   const sentAlready = await one(db, "SELECT 1 FROM outbox WHERE business_id = ? AND kind IN ('bill_settled', 'receipt') AND sent_at IS NOT NULL AND body LIKE ?", bid, `%${id}%`);
   if (sentAlready) {
-    if (c.get('staff').role !== 'owner') fail(403, 'This payment has already gone to Bookr: only the owner can change its method now.');
+    // Who may: the owner, and the people the owner switched on in Settings › Staff and PINs (4 Dec 2026). The approval
+    // above already checked that the person (or whoever typed their PIN) has Change payment mode.
     const at = (await one<{ at: number }>(db, 'SELECT at FROM payments WHERE id = ?', id))!.at;
     const handed = await one<{ closed_at: number }>(db, `SELECT closed_at FROM drawers WHERE business_id = ? AND opened_at <= ? AND closed_at IS NOT NULL AND closed_at > ?
       ORDER BY opened_at DESC LIMIT 1`, bid, at, at);

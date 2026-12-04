@@ -3923,9 +3923,12 @@ async function findScreen(q) {
 }
 const HIST_TONE = (state) => (/void|cancel|credit note/i.test(state) ? 'bad' : /not paid|held/i.test(state) ? 'warn' : 'ok');
 function historyView(h) {
-  const facts = h.kind === 'bill' ? [['Place', `${h.place}${h.guest ? ` · ${h.guest}` : ''}`], ['Items', h.items.join(', ')], ['Total', rs(h.totalPaise)], ['Billed by', h.by]]
-    : h.kind === 'receipt' ? [['For', h.guest], ['Money', h.money], ['Taken by', h.by]]
-    : [['Guest', h.guest], ['Stay', h.stay], ['Total', rs(h.totalPaise)], ['Invoice by', h.by]];
+  // The bill, receipt or invoice page, redone (owner, 4 Dec 2026): number, state and amount on top; details, payments and
+  // the timeline on the left; the Bookr check and what can be done on the right.
+  const shift = h.shiftDay ?? h.checkDay;
+  const facts = h.kind === 'bill' ? [['Place', `${h.place}${h.guest ? ` · ${h.guest}` : ''}`], ['Items', h.items.join(', ')], ['Billed by', h.by]]
+    : h.kind === 'receipt' ? [['For', h.guest], ['Taken by', [h.by, h.at ? dateTime(h.at) : null].filter(Boolean).join(' · ')], ['Shift', shift ? dayName(shift) : null]]
+    : [['Guest', h.guest], ['Stay', h.stay], ['Invoice by', h.by]];
   const linkTo = (l) => html`<a href="#/history/${l.kind}/${l.id}">${l.no}</a>`;
   let lastDay = null;
   const steps = h.steps.map((x) => {
@@ -3934,33 +3937,47 @@ function historyView(h) {
     return html`<li><span class="h-tm">${time(x.at)}${showDay ? html`<br><span class="small quiet">${day}</span>` : ''}</span><span class="h-dot ${x.tone ?? ''}"></span>
       <div class="h-what"><b>${x.what}</b>${x.link ? html` · ${linkTo(x.link)}` : ''}${x.detail || x.by ? html`<div class="small quiet">${[x.detail, x.by].filter(Boolean).join(' · ')}</div>` : ''}</div></li>`;
   });
+  const pays = (h.payments ?? []).filter((p) => ['cash', 'upi', 'card'].includes(p.mode));
+  const mayChange = can('payments.change');
+  const payBox = (p) => html`<div class="h-pay"><div><b><span class="h-mode">${PAY_NAME[p.mode]}</span>${rs(p.amountPaise)}</b>${p.account ? html`<small>${p.account}</small>` : ''}</div>
+    ${!mayChange || ui.pc?.id === p.id ? '' : p.dayClosed ? html`<span class="small quiet">Day closed: change it in Bookr</span>`
+      : p.handedOver ? html`<span class="small quiet">Cash handed over: fix with a cash book entry</span>`
+      : html`<button class="btn sm h-pri" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}" data-amt="${p.amountPaise}">Change payment mode</button>`}</div>`;
   const bk = h.bookr;
-  const bookrBox = h.kind === 'invoice' ? '' : !bk ? html`<div class="h-bookr small quiet">${h.bookrLoading ? 'Asking Bookr…' : 'Bookr check: not asked (voided or cancelled).'}</div>`
-    : !bk.connected ? html`<div class="h-bookr small quiet">Bookr is not linked to this POS.</div>`
-    : bk.error ? html`<div class="h-bookr small quiet">Bookr could not be reached: ${bk.error}</div>`
-    : html`<div class="h-bookr"><b>Bookr check</b> ${(() => { const [tone, label] = PROOF_STATUS[bk.status ?? 'unknown'] ?? PROOF_STATUS.unknown; return tone ? html`<span class="status ${tone}">${label}</span>` : html`<span class="small quiet">${bk.status ? label : 'Not in Bookr’s list'}</span>`; })()}
-      ${(bk.notes ?? []).map((n) => html`<div class="small">${n}</div>`)}
-      ${(bk.roundOff ?? []).map((x) => html`<div class="small quiet">${x.mode.toUpperCase()} ${rs(Math.abs(x.diffPaise))} ${x.diffPaise < 0 ? 'short' : 'over'} · round-off</div>`)}
-      ${(bk.proof ?? []).map((p) => html`<div class="small quiet">Proof: ${p.kind === 'upi' ? 'UPI screenshot' : p.kind === 'card' ? 'card slip' : 'bill photo'}${p.amountPaise ? ` ${rs(p.amountPaise)}` : ''} · posted ${dateTime(p.sentAt)}${p.how ? ` · ${p.how}` : ''}</div>`)}</div>`;
-  return html`<div class="card h-card"><div class="h-head"><h2>${h.no}</h2><span class="status ${HIST_TONE(h.state)}">${h.state}</span></div>
-    <p class="small quiet" style="margin:0">${HIST_KIND[h.kind]}</p>
-    <dl class="h-facts">${facts.filter((f) => f[1]).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
-    <ol class="h-tl">${steps}</ol>
-    ${h.links.length ? html`<div class="h-links small">See also: ${h.links.map((l, i) => html`${i ? ', ' : ''}${HIST_KIND[l.kind]} ${linkTo(l)}`)}</div>` : ''}
-    ${bookrBox}
-    ${(h.kind === 'receipt' || h.kind === 'bill') && me.staff.role === 'owner' ? (h.payments ?? []).filter((p) => ['cash', 'upi', 'card'].includes(p.mode)).map((p) => html`<div class="row between h-pay"><span>${PAY_NAME[p.mode]} ${rs(p.amountPaise)}</span>
-      ${ui.pc?.id === p.id ? '' : html`<button class="btn sm ghost" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}" data-amt="${p.amountPaise}">Change payment mode</button>`}</div>`) : ''}
-    ${ui.pc && (h.payments ?? []).some((p) => p.id === ui.pc.id) ? pcForm(null) : ''}
-    ${h.kind === 'bill' ? html`<div class="row"><a class="btn sm" href="#/done/${h.id}">Open the bill screen</a><span class="small quiet">Print a copy, give money back</span></div>` : ''}
-    ${h.kind === 'receipt' && h.state !== 'Cancelled' && can('receipts.cancel') ? html`<div class="row"><button class="btn sm danger" type="button" data-act="rcAsk" data-id="${h.id}">Cancel receipt</button></div>` : ''}
-    ${(h.kind === 'invoice' || h.kind === 'receipt') && h.stayId ? html`<p class="small" style="margin:0"><button type="button" class="linkbtn" data-act="counterBill" data-id="${h.stayId}">Open the room bill</button></p>` : ''}</div>`;
+  const band = (tone, label) => html`<div class="h-band ${tone || 'mute'}">${label}</div>`;
+  const bookrCard = h.kind === 'invoice' ? '' : html`<section class="card h-side"><h3>Bookr check</h3>${!bk ? html`<p class="small quiet">${h.bookrLoading ? 'Asking Bookr…' : 'Not asked (voided or cancelled).'}</p>`
+    : !bk.connected ? html`<p class="small quiet">Bookr is not linked to this POS.</p>`
+    : bk.error ? html`<p class="small quiet">Bookr could not be reached: ${bk.error}</p>`
+    : html`${(() => { const [tone, label] = PROOF_STATUS[bk.status ?? 'unknown'] ?? PROOF_STATUS.unknown; return band(tone, bk.status ? label : 'Not in Bookr’s list'); })()}
+      ${(bk.notes ?? []).map((n) => html`<p class="small">${n}</p>`)}
+      ${(bk.roundOff ?? []).map((x) => html`<p class="small quiet">${x.mode.toUpperCase()} ${rs(Math.abs(x.diffPaise))} ${x.diffPaise < 0 ? 'short' : 'over'} · round-off</p>`)}
+      ${(bk.proof ?? []).map((p) => html`<p class="small quiet">${p.kind === 'upi' ? 'UPI screenshot' : p.kind === 'card' ? 'Card slip' : 'Bill photo'}${p.amountPaise ? ` ${rs(p.amountPaise)}` : ''} · posted ${dateTime(p.sentAt)}${p.how ? ` · ${p.how}` : ''}</p>`)}`}</section>`;
+  const acts = [
+    h.kind === 'receipt' && can('debtors.receive') ? html`<button class="btn" type="button" data-act="rcPrint" data-id="${h.id}">Print a copy</button>` : '',
+    h.kind === 'bill' ? html`<a class="btn" href="#/done/${h.id}">Open the bill screen</a>` : '',
+    h.kind !== 'bill' && h.stayId ? html`<button class="btn" type="button" data-act="counterBill" data-id="${h.stayId}">Open the room bill${h.room ? ` · ${h.room}` : ''}</button>` : '',
+    h.kind === 'receipt' && h.state !== 'Cancelled' && can('receipts.cancel') ? html`<button class="btn danger" type="button" data-act="rcAsk" data-id="${h.id}">Cancel receipt</button>` : '',
+  ].filter(Boolean);
+  const hint = h.kind === 'bill' ? 'Print a copy or give money back on the bill screen.' : '';
+  const actCard = acts.length || hint ? html`<section class="card h-side"><h3>Actions</h3><div class="h-acts">${acts}</div>${hint ? html`<p class="small quiet">${hint}</p>` : ''}
+    ${pays.length && mayChange ? html`<p class="small quiet">Change payment mode: until that cash is handed over. After the day closes, in Bookr.</p>` : ''}</section>` : '';
+  return html`<div class="h-page"><div class="h-top"><button type="button" class="btn sm" data-act="goBack">‹ Back</button>
+      <div class="h-title"><span class="small quiet">${HIST_KIND[h.kind]}</span><h1>${h.no}</h1></div><span class="status ${HIST_TONE(h.state)}">${h.state}</span>
+      ${h.totalPaise ? html`<span class="h-amt">${rs(h.totalPaise)}</span>` : ''}</div>
+    <div class="h-grid"><section class="card h-main"><h3>Details</h3>
+        <dl class="h-facts">${facts.filter((f) => f[1]).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
+        ${pays.map(payBox)}
+        ${ui.pc && pays.some((p) => p.id === ui.pc.id) ? pcForm(null) : ''}
+        <ol class="h-tl">${steps}</ol>
+        ${h.links.length ? html`<div class="h-links small">See also: ${h.links.map((l, i) => html`${i ? ', ' : ''}${HIST_KIND[l.kind]} ${linkTo(l)}`)}</div>` : ''}</section>
+      <div class="h-col">${bookrCard}${actCard}</div></div></div>`;
 }
 actions.goBack = () => { if (history.length > 1) history.back(); else location.hash = '#/'; };
 async function historyScreen(kind, id) {
   const h = await api('GET', `${B()}/history/${kind}/${id}?bookr=0`);
   // Back as a button (4 Dec 2026): a javascript: link is blocked by the page's security rules, so Back did nothing.
   let last = null;
-  const draw = (x) => { last = x; paint(shell('#/find', html`${pageHead('History', html`<button type="button" class="btn sm" data-act="goBack">‹ Back</button>`)}${historyView(x)}`)); };
+  const draw = (x) => { last = x; paint(shell('#/find', historyView(x))); };
   rerender = () => draw(last);
   draw({ ...h, bookrLoading: kind !== 'invoice' });
   if (kind === 'invoice') return;
@@ -10604,11 +10621,14 @@ function staffPage() {
       <div class="stcell">${boss ? html`${sw(true, 'stCredit', st.id, `${st.name} gives credit`, true)}<span class="quiet small">always</span>`
         : st.role === 'captain' ? html`${sw(false, 'stCredit', st.id, `${st.name} gives credit`, true)}<span class="quiet small">no payments</span>`
         : html`${sw(stGivesCredit(st), 'stCredit', st.id, `${st.name} gives credit`, !st.active)}${stGivesCredit(st) ? html`<label class="stcap">up to ₹<input class="in" inputmode="decimal" data-model="stCap_${st.id}" data-act-change="stCapSave" data-id="${st.id}" value="${ui[`stCap_${st.id}`] ?? (cap ? String(cap / 100) : '')}" placeholder="no limit" aria-label="${st.name}: credit up to"> a bill</label>` : html`<span class="quiet small">Off</span>`}`}</div>
+      ${[['pay_change', 'changes payment mode'], ['receipt_cancel', 'cancels receipts']].map(([k, what]) => html`<div class="stcell">${st.role === 'owner' ? html`${sw(true, 'stTick', st.id, `${st.name} ${what}`, true)}<span class="quiet small">always</span>`
+        : st.role === 'captain' ? html`${sw(false, 'stTick', st.id, `${st.name} ${what}`, true)}<span class="quiet small">no payments</span>`
+        : html`<button type="button" class="sw${stHas(st, k) ? ' on' : ''}" ${st.active ? '' : 'disabled'} data-act="stTick" data-id="${st.id}" data-k="${k}" role="switch" aria-checked="${stHas(st, k)}" aria-label="${st.name} ${what}"></button>`}</div>`)}
       <div class="stcell">${sw(!!st.countApprove, 'stCount', st.id, `${st.name} approves counts`, st.role === 'owner' || !st.active)}${st.role === 'owner' ? html`<span class="quiet small">always</span>` : ''}</div>
       <div class="stcell small">${st.role === 'owner' ? html`<span class="quiet">everything</span>` : html`${apSummary(st)} <button class="linkbtn" type="button" data-act="apEdit" data-id="${st.id}">${ui.apFor === st.id ? 'Editing' : 'Edit'}</button>`}</div>
       <div class="stacts"><button class="btn sm" type="button" data-act="staffEdit" data-id="${st.id}">Edit</button></div></div>`;
   };
-  const head = html`<div class="strow sthead"><span>Person</span><span class="stnew">Give credit</span><span>Approve counts</span><span>May approve</span><span></span></div>`;
+  const head = html`<div class="strow sthead"><span>Person</span><span>Give credit</span><span class="stnew">Change payment mode</span><span class="stnew">Cancel receipts</span><span>Approve counts</span><span>May approve</span><span></span></div>`;
   const group = (title, xs) => (xs.length ? html`<div class="stgrp">${title}</div><div class="stlist">${head}${xs.map(row)}</div>` : '');
   const shown = people.filter((x) => stMatch(x.name, x.role, x.email));
   const by = (roles) => shown.filter((x) => roles.includes(x.role)).sort((a, z) => (z.active - a.active) || a.name.localeCompare(z.name));
@@ -10630,7 +10650,7 @@ function staffPage() {
     <section class="stsec"><div class="stsh"><h3>Counter staff</h3><span class="small quiet">PIN at the billing PC · switches save at once</span></div>
       ${group('Owner and managers', by(['owner', 'manager']))}${group('Cashiers and captains', by(['cashier', 'captain']))}
       ${shown.length ? '' : html`<p class="quiet">Nobody matches.</p>`}
-      <p class="small quiet">Give credit: puts a bill on a credit account, or opens a new one, with their own PIN, up to the amount if set (empty = no limit). Others need a manager's PIN. Owners and managers always may. The account's own credit limit applies to everyone. Approve counts: may approve a stock count, or send rows back. May approve: other steps they may approve with their own PIN; each shows on the Daily check.</p>
+      <p class="small quiet">Give credit: puts a bill on a credit account, or opens a new one, with their own PIN, up to the amount if set (empty = no limit). Others need a manager's PIN. Owners and managers always may. The account's own credit limit applies to everyone. Change payment mode: may change a payment from cash to UPI or card (and back) on its bill or receipt page, also after it has gone to Bookr, until that cash is handed over; after the day closes it is changed in Bookr. Cancel receipts: may cancel a receipt taken by mistake, the same day. Both with their own PIN; others need a manager's PIN at the counter. Approve counts: may approve a stock count, or send rows back. May approve: other steps they may approve with their own PIN; each shows on the Daily check.</p>
       ${ui.apFor ? apEditor() : ''}
       <div class="stcard"><h4>Discount a cashier may give alone</h4><form class="row" style="align-items:end"><label class="f">Discount a cashier may give alone (%)<input class="in" inputmode="numeric" data-model="discLimit" value="${ui.discLimit ?? (me.business.disc_limit_bp ?? 1000) / 100}" style="width:120px"></label>
         <button class="btn" type="submit" data-act="discLimitSave" data-submit>Save</button></form><p class="small quiet">Above this, a manager's PIN is needed (or the cashier's own, if ticked in May approve).</p></div>
@@ -10647,6 +10667,19 @@ async function stSaveCredit(st, on, capText) {
 }
 actions.stCredit = async (d) => { const st = ui.staff.find((x) => x.id === d.id); if (!st || st.role !== 'cashier') return; delete ui[`stCap_${st.id}`]; await stSaveCredit(st, !stGivesCredit(st), null); };
 actions.stCapSave = async (d, el) => { const st = ui.staff.find((x) => x.id === d.id); if (st && stGivesCredit(st)) await stSaveCredit(st, true, el.value); };
+/** One tick on or off from its switch (4 Dec 2026): Change payment mode or Cancel receipts. A manager with nothing set has
+ *  every tick, so switching one off keeps all the others. Limits already set are kept. */
+const stHas = (st, k) => st.role === 'owner' || (st.role === 'manager' && !st.approves?.limited) || !!st.approves?.keys?.[k];
+actions.stTick = async (d) => {
+  const st = ui.staff.find((x) => x.id === d.id);
+  if (!st || !d.k || !['manager', 'cashier'].includes(st.role)) return;
+  const base = st.role === 'manager' && !st.approves?.limited ? ui.apList.map((a) => a.key) : Object.keys(st.approves?.keys ?? {});
+  const on = !stHas(st, d.k);
+  const keys = Object.fromEntries(base.filter((k) => k !== d.k).map((k) => [k, { cap: st.approves?.keys?.[k]?.capPaise ? String(st.approves.keys[k].capPaise / 100) : null }]));
+  if (on) keys[d.k] = { cap: st.approves?.keys?.[d.k]?.capPaise ? String(st.approves.keys[d.k].capPaise / 100) : null };
+  const r = await api('PUT', `${B()}/staff/${st.id}/approves`, { keys, nightOnly: !!st.approves?.nightOnly });
+  st.approves = r.approves; ui.stSaved = st.id; rerender();
+};
 actions.stCount = async (d) => {
   const s = ui.staff.find((x) => x.id === d.id);
   await api('PUT', `${B()}/staff/${s.id}/count-approve`, { on: !s.countApprove }); s.countApprove = s.countApprove ? 0 : 1; ui.stSaved = s.id; rerender();

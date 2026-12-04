@@ -25,6 +25,7 @@ export const PERMISSIONS = {
   'menu.edit': MANAGE,           // menu items and reason lists
   'stock.edit': MANAGE,          // stock items, recipes, receiving, transfers, breakage, counts and the stock report
   'stock.count': TILL,
+  'payments.change': MANAGE,     // change a payment's mode (cash, UPI, card) from its bill or receipt page; ticked people too (4 Dec 2026)
   'receipts.cancel': MANAGE,     // cancel a receipt taken by mistake, the same open day (27 Nov 2026)           // typing a bar or kitchen count (27 Nov 2026); a manager approves it
   'menu.upload': OWNER,          // replace the whole menu from a sheet (CSV), after checking what it changes
   'entities.edit': OWNER,        // billing names, GST, limits, which are offered; UPI accounts
