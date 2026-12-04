@@ -169,7 +169,16 @@ function onSubmit(form, handler) {
   });
 }
 
+/** A key for the page on screen (Alt+C, Ctrl+Enter on the ledger pages); dropped when another page shows, quiet while a panel is open. */
+let pageKey = null;
+function onPageKey(fn) {
+  if (pageKey) document.removeEventListener('keydown', pageKey);
+  pageKey = (e) => { if (!document.querySelector('.lp-wrap')) fn(e); };
+  document.addEventListener('keydown', pageKey);
+}
 function render(view) {
+  if (pageKey) { document.removeEventListener('keydown', pageKey); pageKey = null; }
+  lpCloseOpen?.();
   app.innerHTML = view.__html;
   navShown();
 }
@@ -13669,6 +13678,250 @@ async function dayBookView(biz, day) {
   document.getElementById('dbday')?.addEventListener('change', (e) => { if (isDay(e.target.value)) go(`#/b/${biz.id}/daybook/${e.target.value}`); });
 }
 
+/**
+ * New ledger panel (owner, 4 Dec 2026, the approved mock "3 · Bookr panel"): one panel wherever a ledger is made or
+ * changed (the ledger box in Bank to book, Ledgers, Opening, a ledger's own page). Left: Name, Goes under, quick choices,
+ * a preview and the buttons below. Right: the list of groups and ledgers, as in Tally. Tally keys: Alt+C new (ledger from
+ * the ledger box, group from Goes under), Enter next, ↑ ↓ move, type to jump, Ctrl+A make, Esc quit (asks if typed),
+ * Backspace back a field, Ctrl+Enter change a group. A group is a ledger that holds ledgers (3 levels at most below a
+ * main group, the ledger included), so a group at level 2 holds ledgers only and shows greyed for a new group.
+ * Opens under the box it came from, in the middle of the screen otherwise, and as a bottom sheet on a phone.
+ * Resolves with the ledger's id (made, changed, or an existing one picked with "Use it"), or null.
+ */
+const LP_SECTIONS = [['Expenses', ['indirect_expenses', 'direct_expenses']], ['Owed', ['duties_taxes', 'sundry_creditors', 'current_liabilities', 'loans', 'suspense']],
+  ['Owners', ['capital']], ['Income', ['sales', 'direct_income', 'indirect_income']], ['Owned', ['fixed_assets', 'current_assets', 'deposits', 'sundry_debtors']]];
+const LP_HINT = { indirect_expenses: 'a running cost: lowers profit', direct_expenses: 'cost of what you sell', duties_taxes: 'tax owed: balance sheet, not profit',
+  sundry_creditors: 'a supplier you owe', current_liabilities: 'owed soon', loans: 'money borrowed', suspense: 'not known yet: cleared later', capital: "owners' money",
+  sales: 'what you sell', direct_income: 'income from the main business', indirect_income: 'other income', fixed_assets: 'kept for years', current_assets: 'to come in soon',
+  deposits: 'kept with others', sundry_debtors: 'people who owe you' };
+const LP_CAPS = new Set(['upi', 'cgst', 'sgst', 'igst', 'gst', 'tds', 'huf', 'icici', 'hdfc', 'sbi', 'pnb', 'idfc', 'au', 'neft', 'imps', 'rtgs', 'pos', 'ac', 'ca', 'llp', 'pvt', 'xoxo', 'nc', 'ro', 'tv']);
+const LP_SMALL = new Set(['to', 'of', 'and', 'for', 'the', 'in', 'on', 'by', 'from', 'with', 'at', 'a', 'an', 'or']);
+const LP_PLAIN = new Set(['family', 'capital', 'withdrawals', 'exp', 'expense', 'expenses', 'the', 'and', 'other', 'account', 'charges']);
+const lpTidy = (t) => { let f = true; return String(t ?? '').trim().replace(/\s+/g, ' ').replace(/[A-Za-z][A-Za-z']*/g, (w) => { const l = w.toLowerCase();
+  const o = LP_CAPS.has(l) ? l.toUpperCase() : !f && LP_SMALL.has(l) ? l : l[0].toUpperCase() + l.slice(1); f = false; return o; }); };
+const lpWords = (s) => (String(s).toLowerCase().match(/[a-z]{3,}/g) ?? []).filter((w) => !LP_PLAIN.has(w));
+var lpCloseOpen = null; // var: render() may run before this line on first load
+function ledgerPanel(biz, opts = {}) {
+  lpCloseOpen?.();
+  return new Promise((resolve) => { lpStart(biz, opts, resolve).catch((e) => { alert(e.message); resolve(null); }); });
+}
+async function lpStart(biz, opts, resolve) {
+  let r = await api('GET', `/businesses/${biz.id}/ledger/ledgers`);
+  let tree = ledgerTree(r.ledgers);
+  const back = document.activeElement;
+  const phone = innerWidth <= 760;
+  const wrap = document.createElement('div');
+  wrap.className = `lp-wrap${phone ? ' sheet' : opts.anchor ? ' under' : ' mid'}`;
+  document.body.appendChild(wrap);
+  const me = opts.edit ? tree.find((l) => l.id === opts.edit) : null;
+  const st = { name: me ? me.name : lpTidy(opts.name || ''), q: '', under: me ? (me.parentId ? `l:${me.parentId}` : `g:${me.grp}`) : '', act: 0, dirty: false, quit: false,
+    focus: 'lpn', grp: null, err: '', busy: false };
+  const byId = () => new Map(tree.map((l) => [l.id, l]));
+  const height = (id) => 1 + Math.max(0, ...tree.filter((l) => l.parentId === id).map((l) => height(l.id)));
+  const inside = (l, top) => { for (let x = l, m = byId(); x; x = m.get(x.parentId)) if (x.id === top) return true; return false; };
+  const items = () => {
+    const out = [];
+    for (const [sec, gs] of LP_SECTIONS) for (const g of gs) {
+      if (!r.groups[g]) continue;
+      out.push({ sec, key: `g:${g}`, n: r.groups[g].label, path: r.groups[g].label, h: LP_HINT[g] ?? '', lvl: 0 });
+      for (const l of tree.filter((x) => x.grp === g && x.canHold)) {
+        out.push({ sec, key: `l:${l.id}`, id: l.id, n: l.name, path: `${r.groups[g].label} › ${l.path}`, lvl: l.depth + 1, mine: !l.fixed, hasKids: l.hasKids, entries: l.entries,
+          parentKey: l.parentId ? `l:${l.parentId}` : `g:${g}`, h: l.hasKids ? `${tree.filter((k) => k.parentId === l.id).length} under it` : 'a ledger' });
+      }
+    }
+    return out;
+  };
+  const itemOf = (k) => items().find((x) => x.key === k);
+  // What can't take what is being made: greyed with the reason, so nobody wonders where it went.
+  const fullWhy = (x) => {
+    if (!x.id) return '';
+    if (st.grp) { const h = st.grp.edit ? Math.max(height(st.grp.edit), 2) : 2; return x.lvl + h > 3 ? 'full: 3 levels, holds ledgers only' : ''; }
+    const h = me ? height(me.id) : 1;
+    return x.lvl + h > 3 ? 'full: 3 levels' : '';
+  };
+  const fullMsg = (x) => (st.grp
+    ? `${x.n} is already ${x.lvl} level${x.lvl > 1 ? 's' : ''} down (${x.path}). Bookr allows 3 levels below a main group and the ledger is the last, so a group can't go under it. Put the ledger straight under ${x.n}, or pick a group higher up for this group.`
+    : `${x.n} is already 3 levels down. Bookr allows 3 levels below a main group. Pick ${itemOf(x.parentKey)?.n ?? 'a group higher up'} instead.`);
+  const skip = (x) => { const top = st.grp?.edit ?? me?.id; return top && x.id && inside(byId().get(x.id), top); };
+  const shown = () => {
+    const q = (st.grp ? st.grp.q ?? '' : st.q).toLowerCase().trim();
+    const words = q.split(/\s+/).filter(Boolean);
+    const sel = st.grp ? st.grp.parent : st.under;
+    return items().filter((x) => !skip(x) && (words.length ? words.every((w) => x.path.toLowerCase().includes(w)) : !x.id || x.hasKids || x.key === sel));
+  };
+  const quick = () => {
+    const ws = lpWords(st.name);
+    const q = [];
+    for (const x of items()) if (x.id && (x.hasKids || /withdrawals/i.test(x.n)) && lpWords(x.n).some((w) => ws.includes(w))) q.push(x.key);
+    if (ws.some((w) => /^(excise|gst|cgst|sgst|tds|tax|taxes|licen[cs]e|cess|duty)$/.test(w))) q.push('g:duties_taxes');
+    q.push('g:indirect_expenses', 'g:direct_expenses');
+    return [...new Set(q)].filter((k) => itemOf(k) && !skip(itemOf(k)) && !fullWhy(itemOf(k))).slice(0, 5);
+  };
+  const exact = () => tree.find((l) => l.id !== me?.id && l.name.toLowerCase() === lpTidy(st.name).toLowerCase());
+  const similar = () => { const ws = lpWords(st.name).filter((w) => w.length >= 4); return ws.length ? tree.filter((l) => l.id !== me?.id && !l.system && lpWords(l.name).some((w) => ws.includes(w))).slice(0, 4) : []; };
+  const ready = () => lpTidy(st.name) && st.under && !exact() && !st.busy;
+  const btn = (k) => html`<span class="k">${k}</span>`;
+  const ledgerForm = () => {
+    const u = itemOf(st.under), ex = exact(), sm = ex ? [] : similar();
+    return html`<h2>${me ? 'Change ledger' : 'New ledger'}</h2>
+      <label class="l" for="lpn">Name</label><input type="text" id="lpn" value="${st.name}" maxlength="80" autocomplete="off">
+      ${ex ? html`<div class="lp-err">Already there: ${ex.path}.${opts.canUse ? html` <button type="button" class="lp-link" data-use="${ex.id}">Use it</button>` : ''}</div>`
+        : sm.length ? html`<div class="lp-warn">Already there: ${sm.map((l, i) => html`${i ? ', ' : ''}${opts.canUse ? html`<button type="button" class="lp-link" data-use="${l.id}">${l.path}</button>` : l.path}`)}.${opts.canUse ? ' Use one?' : ' Same thing?'}</div>` : ''}
+      <label class="l" for="lpu">Goes under</label><input type="text" id="lpu" value="${st.q || u?.path || ''}" placeholder="type or pick on the right →" autocomplete="off">
+      <div class="lp-quick">${quick().map((k) => html`<button type="button" tabindex="-1" data-q="${k}" class="${st.under === k ? 'on' : ''}">${itemOf(k).n}</button>`)}<button type="button" tabindex="-1" data-newg="1" class="newq">+ New group</button></div>
+      <div class="lp-prev">${u ? html`<b>${u.path} › ${lpTidy(st.name) || '…'}</b><div class="lp-s">${u.id ? `sits under ${u.n} and adds to its total` : u.h}</div>` : html`<span class="lp-s">Choose where it goes.</span>`}</div>
+      ${me && tree.some((l) => l.parentId === me.id) ? html`<div class="lp-s" style="margin-top:6px">The ledgers under it move with it.</div>` : ''}
+      ${st.err ? html`<div class="lp-err">${st.err}</div>` : ''}
+      <div class="lp-acts"><button type="button" class="btn plain" id="lpc">Cancel ${btn('Esc')}</button><button type="button" class="btn" id="lpm" ${ready() ? '' : 'disabled'}>${st.busy ? 'Saving…' : me ? 'Save' : opts.canUse ? 'Make and use' : 'Make ledger'} ${btn('Ctrl+A')}</button></div>`;
+  };
+  const groupForm = () => {
+    const g = st.grp, p = itemOf(g.parent);
+    const edited = g.edit ? byId().get(g.edit) : null;
+    return html`<h2>${g.edit ? 'Change group' : 'New group'}</h2>${g.edit ? '' : html`<div class="lp-s" style="margin:-4px 0 6px">for the ledger "${lpTidy(st.name) || '…'}"</div>`}
+      <label class="l" for="lpgn">Group name</label><input type="text" id="lpgn" value="${g.name}" maxlength="80" placeholder="Licences and fees, Goa property…" autocomplete="off">
+      <label class="l" for="lpgp">Under</label><input type="text" id="lpgp" value="${g.q || p?.path || ''}" placeholder="type or pick on the right →" autocomplete="off">
+      ${g.err ? html`<div class="${/levels/.test(g.err) ? 'lp-warn' : 'lp-err'}">${g.err}</div>` : ''}
+      <div class="lp-prev"><b>${p?.path ?? '…'} › ${lpTidy(g.name) || '…'}</b><div class="lp-s">${(p && !p.id ? p.h : 'under ' + (p?.n ?? '…'))} · it adds up the ledgers you put under it</div></div>
+      ${edited ? html`<div class="lp-s" style="margin-top:8px">Ledgers under it move with it. ${edited.hasKids ? "It has ledgers, so it can't be deleted; move them first." : edited.entries ? 'It has entries, so it stays.' : html`<button type="button" class="lp-link bad" id="lpgdel">Delete this group</button> (nothing is under it)`}</div>` : ''}
+      <div class="lp-acts"><button type="button" class="btn plain" id="lpgc">Back ${btn('Esc')}</button><button type="button" class="btn" id="lpgm" ${g.name.trim() && !st.busy ? '' : 'disabled'}>${g.edit ? 'Save group' : 'Make group'} ${btn('Ctrl+A')}</button></div>`;
+  };
+  const draw = () => {
+    const list = shown();
+    const act = st.grp ? Math.min(st.grp.act ?? 0, Math.max(list.length - 1, 0)) : Math.min(st.act, list.length);
+    if (!st.grp) st.act = act;
+    const sel = st.grp ? st.grp.parent : st.under;
+    let lh = '', last = '';
+    list.forEach((x, i) => {
+      if (x.sec !== last) { lh += `<div class="lp-g">${esc(x.sec)}</div>`; last = x.sec; }
+      const full = fullWhy(x);
+      const canChange = x.mine && (x.hasKids || !x.entries);
+      lh += `<div class="lp-o${full ? ' no' : ''}${i === act ? ' act' : ''}${x.key === sel ? ' on' : ''}" data-i="${i}" style="padding-left:${10 + x.lvl * 14}px"><span>${esc(x.n)}</span>`
+        + `<span class="lp-h">${esc(full || x.h)}${canChange && !st.grp?.edit ? ` <button type="button" class="lp-link ed" data-alter="${x.id}" title="Change this group (Ctrl+Enter)">✎ change</button>` : ''}</span></div>`;
+    });
+    const q = st.grp ? st.grp.q ?? '' : st.q;
+    wrap.innerHTML = html`${opts.anchor && !phone ? '' : html`<div class="lp-bg" data-bg="1"></div>`}<div class="lp" role="dialog" aria-label="${st.grp ? 'Group' : 'Ledger'}"><div class="lp-cols"><div class="lp-left">${st.grp ? groupForm() : ledgerForm()}</div>
+      <div class="lp-right"><div class="lp-rh">${st.grp ? 'List of groups' : 'List of groups and ledgers'}</div><div class="lp-rl">${{ __html: lh || `<div class="lp-s" style="padding:10px">Nothing has "${esc(q)}"</div>` }}${st.grp ? '' : html`<div class="lp-o newg${act === list.length ? ' act' : ''}" data-newg="1"><span>+ New group${q.trim() ? ` "${lpTidy(q)}"` : ''}…</span>${btn('Alt+C')}</div>`}</div></div></div>
+      <div class="lp-keys">${st.grp ? html`<span>Enter next</span><span>type or ↑ ↓ to pick Under</span><span>at most 3 levels below a main group</span><span>Ctrl+A make group</span><span>Esc back to the ledger</span>`
+        : html`<span>Enter next</span><span>↑ ↓ move</span><span>type to jump</span><span>Alt+C new group</span><span>Ctrl+Enter change group</span><span>Ctrl+A make</span><span>Esc quit</span><span>Backspace back</span>`}</div>
+      ${st.quit ? html`<div class="lp-quit">Quit without saving?<div style="margin-top:8px;display:flex;gap:6px"><button type="button" class="btn plain" id="lpqy">Yes ${btn('Y')}</button><button type="button" class="btn" id="lpqn">No ${btn('N')}</button></div></div>` : ''}</div>`.__html;
+    place();
+    wrap.querySelector('.lp-o.act')?.scrollIntoView({ block: 'nearest' });
+  };
+  const place = () => {
+    const p = wrap.querySelector('.lp');
+    if (!opts.anchor || phone) return;
+    const b = opts.anchor.getBoundingClientRect(), w = Math.min(720, innerWidth - 24);
+    p.style.width = `${w}px`; p.style.left = `${Math.max(12, Math.min(b.left, innerWidth - w - 12)) + scrollX}px`; p.style.top = `${b.bottom + scrollY + 4}px`;
+  };
+  const $ = (id) => wrap.querySelector(`#${id}`);
+  let keeping = false;
+  const keep = (id) => { const el = $(id); const p = el?.selectionStart ?? null; draw(); const x = $(id); if (x) { keeping = true; x.focus(); keeping = false; if (p != null) x.setSelectionRange(p, p); } };
+  const focusTo = (id, sel) => { const x = $(id); if (!x) return; x.focus(); if (x.setSelectionRange) { if (sel) x.select(); else x.setSelectionRange(x.value.length, x.value.length); } };
+  const finish = (id) => { lpCloseOpen = null; wrap.remove(); removeEventListener('resize', onResize); document.removeEventListener('mousedown', onOut, true); if (back?.isConnected && !(id && opts.canUse)) back.focus(); resolve(id); };
+  const cancel = () => { if (st.dirty) { st.quit = true; draw(); $('lpqn')?.focus(); } else finish(null); };
+  const refresh = async () => { r = await api('GET', `/businesses/${biz.id}/ledger/ledgers`); tree = ledgerTree(r.ledgers); };
+  const make = async () => {
+    if (!ready()) { st.err = !lpTidy(st.name) ? 'Type a name.' : exact() ? 'That name is already there.' : !st.under ? 'Choose where it goes.' : ''; draw(); return; }
+    const u = st.under, name = lpTidy(st.name);
+    const body = u.startsWith('l:') ? { name, parentId: u.slice(2) } : { name, parentId: null, group: u.slice(2) };
+    st.busy = true; st.err = ''; draw();
+    try {
+      if (me) { await api('PATCH', `/businesses/${biz.id}/ledger/ledgers/${me.id}`, body); finish(me.id); }
+      else { if (!body.parentId) delete body.parentId; const x = await api('POST', `/businesses/${biz.id}/ledger/ledgers`, body); finish(x.id); }
+    } catch (e) { st.busy = false; st.err = e.message; draw(); }
+  };
+  const openGroup = () => { const u = itemOf(st.under); st.grp = { name: lpTidy(st.q || ''), parent: 'g:indirect_expenses', q: '', act: 0, err: '' };
+    if (u && !fullWhy(u)) st.grp.parent = u.key; st.q = ''; draw(); focusTo('lpgn'); };
+  const alterGroup = (id) => { const x = itemOf(`l:${id}`); if (!x) return; st.grp = { edit: id, name: x.n, parent: x.parentKey, q: '', act: 0, err: '' }; draw(); focusTo('lpgn', true); };
+  const makeGroup = async () => {
+    const g = st.grp, name = lpTidy(g.name);
+    if (!name) { g.err = 'Type a group name.'; draw(); return; }
+    const p = g.parent, body = p.startsWith('l:') ? { name, parentId: p.slice(2) } : { name, parentId: null, group: p.slice(2) };
+    st.busy = true; draw();
+    try {
+      let id = g.edit;
+      if (g.edit) await api('PATCH', `/businesses/${biz.id}/ledger/ledgers/${g.edit}`, body);
+      else { if (!body.parentId) delete body.parentId; id = (await api('POST', `/businesses/${biz.id}/ledger/ledgers`, body)).id; }
+      await refresh();
+      st.busy = false; st.grp = null; st.dirty = true;
+      if (!g.edit) { st.under = `l:${id}`; st.q = ''; }
+      st.act = Math.max(0, shown().findIndex((y) => y.key === st.under));
+      draw(); ready() ? $('lpm').focus() : focusTo(g.edit ? 'lpu' : 'lpn');
+    } catch (e) { st.busy = false; g.err = e.message; draw(); focusTo('lpgn'); }
+  };
+  const delGroup = async () => {
+    const id = st.grp.edit; st.busy = true; draw();
+    try { await api('DELETE', `/businesses/${biz.id}/ledger/ledgers/${id}`); await refresh(); if (st.under === `l:${id}`) st.under = ''; st.busy = false; st.grp = null; draw(); focusTo('lpu'); }
+    catch (e) { st.busy = false; st.grp.err = e.message; draw(); }
+  };
+  const pickUnder = (x) => { st.under = x.key; st.q = ''; st.err = ''; st.dirty = true; st.act = Math.max(0, shown().findIndex((y) => y.key === x.key)); draw(); ready() ? $('lpm').focus() : focusTo('lpu'); };
+  const pickGroupParent = (x) => { if (fullWhy(x)) { st.grp.err = fullMsg(x); draw(); focusTo('lpgp'); return; } st.grp.parent = x.key; st.grp.q = ''; st.grp.err = ''; st.grp.act = Math.max(0, shown().findIndex((y) => y.key === x.key)); draw(); $('lpgm').focus(); };
+  wrap.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.id === 'lpn') { st.name = t.value; st.dirty = true; st.err = ''; keep('lpn'); }
+    else if (t.id === 'lpu') { st.q = t.value; st.under = ''; st.act = 0; st.dirty = true; keep('lpu'); }
+    else if (t.id === 'lpgn') { st.grp.name = t.value; st.grp.err = ''; keep('lpgn'); }
+    else if (t.id === 'lpgp') { st.grp.q = t.value; st.grp.act = 0; st.grp.err = ''; keep('lpgp'); }
+  });
+  wrap.addEventListener('focusin', (e) => { if (e.target.id === 'lpn' || e.target.id === 'lpu') st.focus = e.target.id; if (!keeping && (e.target.id === 'lpgp' || (e.target.id === 'lpu' && st.under && !st.q))) e.target.select(); });
+  wrap.addEventListener('keydown', (e) => {
+    const t = e.target.id, ctrl = e.ctrlKey || e.metaKey;
+    if (st.quit) { if (/^[yY]$/.test(e.key)) finish(null); else if (/^[nN]$/.test(e.key) || e.key === 'Escape') { st.quit = false; draw(); focusTo(st.focus); } e.preventDefault(); return; }
+    if (ctrl && (e.key === 'a' || e.key === 'A')) { e.preventDefault(); st.grp ? makeGroup() : make(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); if (st.grp) { st.grp = null; draw(); focusTo('lpu'); } else cancel(); return; }
+    if (st.grp) {
+      if (t === 'lpgn' && e.key === 'Enter') { e.preventDefault(); focusTo('lpgp', true); return; }
+      if (t === 'lpgp') {
+        const l = shown(), g = st.grp, inp = e.target;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); g.act = Math.max(0, Math.min((g.act ?? 0) + (e.key === 'ArrowDown' ? 1 : -1), l.length - 1)); g.moved = true; keep('lpgp'); return; }
+        if (e.key === 'Enter') { e.preventDefault(); const cand = l[Math.min(g.act ?? 0, l.length - 1)]; if ((g.moved || (g.q ?? '').trim()) && cand) { g.moved = false; pickGroupParent(cand); } else makeGroup(); return; }
+        if (e.key === 'Backspace' && (!inp.value || (inp.selectionStart === 0 && inp.selectionEnd === 0) || (!g.q && inp.selectionStart === 0))) { e.preventDefault(); focusTo('lpgn'); }
+        return;
+      }
+      if (t === 'lpgm' && e.key === 'Backspace') { e.preventDefault(); focusTo('lpgp'); }
+      return;
+    }
+    if (t === 'lpn' && e.key === 'Enter') { e.preventDefault(); focusTo('lpu', true); return; }
+    if (t === 'lpu') {
+      const l = shown(), inp = e.target;
+      if (e.altKey && e.code === 'KeyC') { e.preventDefault(); openGroup(); return; }
+      if (ctrl && e.key === 'Enter') { e.preventDefault(); const x = l[st.act] ?? itemOf(st.under); if (x?.mine && (x.hasKids || !x.entries)) alterGroup(x.id); else { st.err = 'Pick one of your own groups to change it.'; keep('lpu'); } return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); st.act = Math.min(st.act + 1, l.length); keep('lpu'); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); st.act = Math.max(st.act - 1, 0); keep('lpu'); return; }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (st.act === l.length) { openGroup(); return; }
+        if (st.under && !st.q && st.act === l.findIndex((x) => x.key === st.under)) { ready() ? $('lpm').focus() : make(); return; }
+        const x = l[st.act]; if (!x) return;
+        if (fullWhy(x)) { st.err = fullMsg(x); keep('lpu'); return; }
+        pickUnder(x); return;
+      }
+      if (e.key === 'Backspace' && (!inp.value || (st.under && !st.q) || (inp.selectionStart === 0 && inp.selectionEnd === 0))) { e.preventDefault(); focusTo('lpn'); }
+      return;
+    }
+    if (t === 'lpm' && e.key === 'Backspace') { e.preventDefault(); focusTo('lpu'); }
+  });
+  wrap.addEventListener('mousedown', (e) => { if (e.target.closest('.lp-o, [data-q]')) e.preventDefault(); });
+  wrap.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-alter]'); if (a) { e.stopPropagation(); alterGroup(a.dataset.alter); return; }
+    if (e.target.closest('[data-bg]')) { cancel(); return; }
+    if (e.target.closest('[data-newg]')) { openGroup(); return; }
+    const o = e.target.closest('.lp-rl .lp-o'); if (o) { const x = shown()[+o.dataset.i]; if (!x) return; if (st.grp) pickGroupParent(x); else if (fullWhy(x)) { st.err = fullMsg(x); draw(); } else pickUnder(x); return; }
+    const q = e.target.closest('[data-q]'); if (q) { const x = itemOf(q.dataset.q); if (x) pickUnder(x); return; }
+    const u = e.target.closest('[data-use]'); if (u) { finish(u.dataset.use); return; }
+    const id = e.target.closest('button')?.id;
+    if (id === 'lpc') cancel(); else if (id === 'lpm') make(); else if (id === 'lpqy') finish(null); else if (id === 'lpqn') { st.quit = false; draw(); focusTo(st.focus); }
+    else if (id === 'lpgc') { st.grp = null; draw(); focusTo('lpu'); } else if (id === 'lpgm') makeGroup(); else if (id === 'lpgdel') delGroup();
+  });
+  const onResize = () => place();
+  const onOut = (e) => { if (opts.anchor && !phone && !wrap.contains(e.target) && !st.dirty) finish(null); };
+  addEventListener('resize', onResize);
+  document.addEventListener('mousedown', onOut, true);
+  lpCloseOpen = () => finish(null);
+  draw();
+  focusTo('lpn');
+}
+
 /** Ledgers: every ledger by group with its balance; one ledger's entries; a new ledger. */
 /** Ledgers in tree order within each group: each with its depth, its path ("Parent › Child") and, for a parent, the total of
  * itself and every ledger under it. */
@@ -13686,12 +13939,93 @@ function ledgerTree(ledgers) {
   for (const l of ledgers) if (!l.parentId || !byId.has(l.parentId)) walk(l, 0, '');
   return out;
 }
-/** "Under" choices for a new or moved ledger: the top of each group, or a ledger that can hold others (not too deep). */
-function underOptions(groups, tree, sel, skip) {
-  const bad = new Set();
-  if (skip) { const mark = (id) => { bad.add(id); tree.filter((l) => l.parentId === id).forEach((l) => mark(l.id)); }; mark(skip); }
-  return html`<optgroup label="Top of a group">${Object.entries(groups).map(([k, g]) => html`<option value="g:${k}" ${sel === 'g:' + k ? 'selected' : ''}>${g.label}</option>`)}</optgroup>
-    <optgroup label="Under a ledger">${tree.filter((l) => l.canHold && l.depth < 2 && !bad.has(l.id)).map((l) => html`<option value="l:${l.id}" ${sel === 'l:' + l.id ? 'selected' : ''}>${l.path}</option>`)}</optgroup>`;
+/** A ledger with ledgers under it (owner, 4 Dec 2026, "keep both"): a summary for the days chosen, every entry with a Ledger
+ * column (or its own only), and its own entries as "<Name> – Other", a pile cleared by moving each to a ledger under it. */
+let lgFamView = 'all';
+let lgLastMove = null;
+function ledgerFamily(biz, id, r, ed) {
+  const nm = r.ledger.name;
+  const pick = {};
+  for (const p of r.pile ?? []) if (p.suggest) pick[p.lineId] = p.suggest.ledgerId;
+  const left = () => (r.pile ?? []);
+  const pileT = () => left().reduce((t, p) => t + p.drPaise - p.crPaise, 0);
+  const close = (x) => x.bfPaise + x.drPaise - x.crPaise;
+  const sumRow = (label, x, pad, link) => html`<tr><td style="padding-left:${pad}px">${link ? html`<a href="#/b/${biz.id}/ledgers/${link}">${label}</a>` : label}</td>
+    <td class="r">${balWord(x.bfPaise)}</td><td class="r">${x.drPaise ? money(x.drPaise) : ''}</td><td class="r">${x.crPaise ? money(x.crPaise) : ''}</td><td class="r">${balWord(close(x))}</td></tr>`;
+  const all3 = () => [r.own, ...r.under].reduce((t, x) => ({ bfPaise: t.bfPaise + x.bfPaise, drPaise: t.drPaise + x.drPaise, crPaise: t.crPaise + x.crPaise }), { bfPaise: 0, drPaise: 0, crPaise: 0 });
+  const self = {
+    pileBar: () => left().length ? html`<div class="lg-pile">
+      <span><b>${nm} – Other ${money(Math.abs(pileT()))}</b> · ${left().length} entr${left().length > 1 ? 'ies' : 'y'} on ${nm} itself, not on a ledger under it</span>
+      <span>Clear before the month is closed</span></div>` : '',
+    summary: () => html`<section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>${dayLabel(r.from)} to ${dayLabel(r.to)}</th><th class="r">Brought forward</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th><th class="r">Closing</th></tr></thead><tbody>
+      ${sumRow(`${nm} – Other (own entries)`, r.own, 6, null)}
+      ${r.under.map((k) => sumRow(k.name, k, k.depth * 16 + 6, k.id))}
+      <tr class="tot"><td>${nm}, all together</td><td class="r">${balWord(all3().bfPaise)}</td><td class="r">${money(all3().drPaise)}</td><td class="r">${money(all3().crPaise)}</td><td class="r">${balWord(close(all3()))}</td></tr>
+      </tbody></table></div><div class="lg-hint">Every figure is for the days chosen. Click a ledger to open it.</div></section>`,
+    pileCard: () => {
+      if (!left().length) return lgLastMove ? html`<section class="card"><div class="note">Pile cleared. ${nm} – Other is nil.</div>${self.toast()}</section>` : '';
+      const ready = left().filter((p) => p.movable && pick[p.lineId]);
+      const readyT = ready.reduce((t, p) => t + p.drPaise + p.crPaise, 0);
+      return html`<section class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+        <div style="font-weight:600">Sort ${nm} – Other</div>${ed && ready.length ? html`<button class="btn" id="lgmove">Move ${ready.length} · ₹${money(readyT)}</button>` : ''}</div>
+        <div class="dcl-wrap"><table class="dcl"><thead><tr><th>Day</th><th>No</th><th>Details</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th><th>Move to</th></tr></thead><tbody>
+        ${left().map((p) => html`<tr><td>${dayLabel(p.day)}</td><td class="mono"><a href="#/b/${biz.id}/daybook/${p.day}">${p.ref ?? '–'}</a></td>
+          <td>${p.party ?? p.narration ?? ''}${p.note ? html`<span class="s w"> · ${p.note}</span>` : ''}</td>
+          <td class="r">${p.drPaise ? money(p.drPaise) : ''}</td><td class="r">${p.crPaise ? money(p.crPaise) : ''}</td>
+          <td>${!p.movable ? html`<span class="s">Comes ${p.from ?? 'from elsewhere'}: change it there</span>` : !ed ? '' : html`<select data-pk="${p.lineId}"><option value="">Leave in Other</option>
+            ${r.under.map((k) => html`<option value="${k.id}" ${pick[p.lineId] === k.id ? 'selected' : ''}>${'  '.repeat(k.depth - 1)}${k.name}</option>`)}</select>
+            ${p.suggest && pick[p.lineId] === p.suggest.ledgerId ? html`<div class="s" style="color:var(--accent,#3b4fa8)">Suggested: ${p.suggest.why}</div>` : !p.suggest ? html`<div class="s">No match: choose, or leave it</div>` : ''}`}</td></tr>`)}
+        </tbody></table></div><div class="lg-hint">Moving changes only the ledger. The day, amount and the other side stay, and the move is kept in the history.</div>${self.toast()}<span class="form-msg" id="lgmsg"></span></section>`;
+    },
+    toast: () => lgLastMove && lgLastMove.id === id ? html`<div class="note" style="display:flex;justify-content:space-between;gap:10px;align-items:center;margin-top:8px">
+      <span>Moved ${lgLastMove.moves.length} entr${lgLastMove.moves.length > 1 ? 'ies' : 'y'} · ₹${money(lgLastMove.paise)}</span><button class="btn plain" id="lgundo">Undo</button></div>` : '',
+    entries: () => {
+      const own = lgFamView === 'own';
+      const es = own ? r.entries.map((e) => ({ ...e, ledgerId: id })) : r.allEntries;
+      const bf = own ? r.broughtForwardPaise : r.allBroughtForwardPaise;
+      return html`<section class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px"><div style="font-weight:600">Entries</div>
+        <span class="seg"><button type="button" class="${own ? '' : 'on'}" data-fv="all">All, with ledgers under it</button><button type="button" class="${own ? 'on' : ''}" data-fv="own">${nm}'s own only</button></span></div>
+        <div class="dcl-wrap"><table class="dcl"><thead><tr><th>Day</th><th>Ledger</th><th>Type</th><th>No</th><th>Details</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th><th class="r">Balance</th></tr></thead><tbody>
+        <tr><td colspan="7" class="s">Brought forward</td><td class="r">${balWord(bf)}</td></tr>
+        ${es.map((e) => html`<tr><td>${dayLabel(e.day)}</td><td>${e.ledgerId === id ? html`<span class="s">${nm} – Other</span>` : html`<a href="#/b/${biz.id}/ledgers/${e.ledgerId}">${e.ledger}</a>`}</td>
+          <td>${VTYPE[e.type] ?? e.type}</td><td class="mono"><a href="#/b/${biz.id}/daybook/${e.day}">${e.ref ?? '–'}</a></td>
+          <td>${e.party ?? e.narration ?? ''}${e.note ? html`<span class="s w"> · ${e.note}</span>` : ''}</td>
+          <td class="r">${e.drPaise ? money(e.drPaise) : ''}</td><td class="r">${e.crPaise ? money(e.crPaise) : ''}</td><td class="r">${balWord(e.balancePaise)}</td></tr>`)}
+        <tr class="tot"><td colspan="5">Total</td><td class="r">${money(es.reduce((x, e) => x + e.drPaise, 0))}</td><td class="r">${money(es.reduce((x, e) => x + e.crPaise, 0))}</td>
+          <td class="r">${balWord(es.length ? es[es.length - 1].balancePaise : bf)}</td></tr></tbody></table></div>
+        ${es.length >= 2000 ? html`<div class="note">First 2,000 entries. Choose fewer days.</div>` : ''}</section>`;
+    },
+    wire: () => {
+      if (!r.under) return;
+      const main = app.querySelector('.main');
+      if (!main) return;
+      main.addEventListener('click', async (e) => {
+        const fv = e.target.closest('[data-fv]');
+        if (fv) { lgFamView = fv.dataset.fv; route(); return; }
+        const send = async (moves, paise, isUndo) => {
+          const btn = e.target.closest('button'); if (btn) btn.disabled = true;
+          try {
+            await api('POST', `/businesses/${biz.id}/ledger/ledgers/${id}/move`, { moves });
+            lgLastMove = isUndo ? null : { id, moves, paise };
+            route();
+          } catch (err) { if (btn) btn.disabled = false; showError(document.getElementById('lgmsg') ?? btn?.parentElement, err); }
+        };
+        if (e.target.closest('#lgmove')) {
+          const ready = left().filter((p) => p.movable && pick[p.lineId]);
+          await send(ready.map((p) => ({ lineId: p.lineId, toLedgerId: pick[p.lineId] })), ready.reduce((t, p) => t + p.drPaise + p.crPaise, 0), false);
+        }
+        if (e.target.closest('#lgundo') && lgLastMove) await send(lgLastMove.moves.map((m) => ({ lineId: m.lineId, toLedgerId: id })), 0, true);
+      });
+      main.addEventListener('change', (e) => {
+        const k = e.target.dataset?.pk;
+        if (!k) return;
+        pick[k] = e.target.value;
+        const box = document.getElementById('lgpile');
+        if (box) box.innerHTML = self.pileCard().__html;
+      });
+    },
+  };
+  return self;
 }
 async function ledgersView(biz, id, query) {
   const q = new URLSearchParams(query);
@@ -13706,12 +14040,13 @@ async function ledgersView(biz, id, query) {
     const sub = [];
     { const take = (pid) => tree.filter((l) => l.parentId === pid).forEach((l) => { sub.push(l); take(l.id); }); take(id); }
     sub.sort((a, b) => tree.indexOf(a) - tree.indexOf(b));
-    render(shell(biz, 'ledgers', r.ledger.name, `${r.ledger.group} · ${dayLabel(r.from)} to ${dayLabel(r.to)}`, html`
+    const fam = ledgerFamily(biz, id, r, ed);
+    render(shell(biz, 'ledgers', r.ledger.name, `${r.ledger.group}${r.under ? ` · group and ledger, ${r.under.length} under it` : ''} · ${dayLabel(r.from)} to ${dayLabel(r.to)}`, html`
       <form class="form-row" id="lgrange" style="gap:6px;align-items:flex-end">
         <div class="field"><label>From</label><input type="date" name="from" value="${r.from}"></div>
         <div class="field"><label>To</label><input type="date" name="to" value="${r.to}"></div>
         <button class="btn plain" type="submit">Show</button> <a class="btn plain" href="#/b/${biz.id}/ledgers">All ledgers</a></form>
-      <section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>Day</th><th>Type</th><th>No</th><th>Details</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th><th class="r">Balance</th></tr></thead><tbody>
+      ${r.under ? html`${fam.pileBar()}${fam.summary()}<div id="lgpile">${fam.pileCard()}</div>${fam.entries()}` : html`      <section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>Day</th><th>Type</th><th>No</th><th>Details</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th><th class="r">Balance</th></tr></thead><tbody>
         <tr><td colspan="6" class="s">Brought forward</td><td class="r">${balWord(r.broughtForwardPaise)}</td></tr>
         ${r.entries.map((e) => html`<tr><td>${dayLabel(e.day)}</td><td>${VTYPE[e.type] ?? e.type}</td><td class="mono"><a href="#/b/${biz.id}/daybook/${e.day}">${e.ref ?? '–'}</a></td>
           <td>${e.party ?? e.narration ?? ''}${e.note ? html`<span class="s w"> · ${e.note}</span>` : ''}</td>
@@ -13721,27 +14056,18 @@ async function ledgersView(biz, id, query) {
       </tbody></table></div>${r.entries.length >= 2000 ? html`<div class="note">First 2,000 entries. Choose fewer days.</div>` : ''}</section>
       ${sub.length ? html`<section class="card"><div class="dcl-wrap"><table class="dcl"><thead><tr><th>Under ${r.ledger.name}</th><th class="r">Dr ₹</th><th class="r">Cr ₹</th></tr></thead><tbody>
         ${sub.map((l) => html`<tr><td style="padding-left:${(l.depth - me.depth - 1) * 16 + 6}px"><a href="#/b/${biz.id}/ledgers/${l.id}">${l.name}</a></td>${drcr(l.totalPaise)}</tr>`)}
-        <tr class="tot"><td>With ${r.ledger.name}'s own entries</td>${drcr(me.totalPaise)}</tr></tbody></table></div></section>` : ''}
-      ${ed && !r.ledger.fixed ? html`<form id="lgedit" class="inset"><div style="font-weight:600">Rename or move</div>
-        <div class="form-row"><div class="field" style="flex:2 1 180px"><label>Name</label><input name="name" maxlength="80" required value="${r.ledger.name}"></div>
-          <div class="field" style="flex:2 1 220px"><label>Under</label><select name="under">${underOptions(list.groups, tree, r.ledger.parentId ? 'l:' + r.ledger.parentId : 'g:' + r.ledger.grp, id)}</select></div>
-          <button class="btn" type="submit">Save</button><span class="form-msg"></span></div>
-        <div class="s">Moving it moves the ledgers under it too. Under a ledger, it takes that ledger's group.</div></form>` : ''}`));
+        <tr class="tot"><td>With ${r.ledger.name}'s own entries</td>${drcr(me.totalPaise)}</tr></tbody></table></div></section>` : ''}`}
+      ${ed && !r.ledger.fixed ? html`<div class="form-row" style="margin-top:6px"><button class="btn plain" type="button" id="lgedit">Rename or move…</button><span class="s">Ctrl+Enter</span></div>` : ''}`));
     wireShell();
+    fam.wire();
     document.getElementById('lgrange').addEventListener('submit', (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
       go(`#/b/${biz.id}/ledgers/${id}?from=${f.get('from')}&to=${f.get('to')}`);
     });
-    document.getElementById('lgedit')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const f = new FormData(e.target);
-      const u = String(f.get('under'));
-      try {
-        await api('PATCH', `/businesses/${biz.id}/ledger/ledgers/${id}`, u.startsWith('l:') ? { name: f.get('name'), parentId: u.slice(2) } : { name: f.get('name'), parentId: null, group: u.slice(2) });
-        route();
-      } catch (err) { showError(e.target.querySelector('.form-msg'), err); }
-    });
+    const editIt = async () => { if (await ledgerPanel(biz, { edit: id })) route(); };
+    document.getElementById('lgedit')?.addEventListener('click', editIt);
+    if (ed && !r.ledger.fixed) onPageKey((e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); editIt(); } });
     return;
   }
   const r = await api('GET', `/businesses/${biz.id}/ledger/ledgers`);
@@ -13755,21 +14081,15 @@ async function ledgersView(biz, id, query) {
         ${ls.map((l) => html`<tr class="${l.hasKids ? 'par' : ''}"><td style="padding-left:${l.depth * 18 + 6}px"><a href="#/b/${biz.id}/ledgers/${l.id}">${l.name}</a>${l.system && !l.parentId ? html`<span class="s"> · Bookr</span>` : ''}</td>
           <td class="r s">${l.entries || ''}</td>${drcr(l.hasKids ? l.totalPaise : l.balancePaise)}</tr>`)}`)}
       <tr class="tot"><td colspan="2">Difference</td>${drcr(tot)}</tr></tbody></table></div></section>
-    ${ed ? html`<form id="lgnew" class="inset"><div style="font-weight:600">New ledger</div>
-      <div class="form-row"><div class="field" style="flex:2 1 180px"><label>Name</label><input name="name" maxlength="80" required></div>
-        <div class="field" style="flex:2 1 220px"><label>Under</label><select name="under">${underOptions(r.groups, tree, '')}</select></div>
-        <button class="btn" type="submit">Add</button><span class="form-msg"></span></div></form>` : ''}`));
+    ${ed ? html`<div class="form-row"><button class="btn" type="button" id="lgnew">+ New ledger</button><span class="s">Alt+C</span></div>` : ''}`));
   wireShell();
-  document.getElementById('lgnew')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    const u = String(f.get('under'));
-    try { await api('POST', `/businesses/${biz.id}/ledger/ledgers`, u.startsWith('l:') ? { name: f.get('name'), parentId: u.slice(2) } : { name: f.get('name'), group: u.slice(2) }); route(); }
-    catch (err) { showError(e.target.querySelector('.form-msg'), err); }
-  });
+  const newIt = async () => { const nid = await ledgerPanel(biz, {}); if (nid) go(`#/b/${biz.id}/ledgers/${nid}`); };
+  document.getElementById('lgnew')?.addEventListener('click', newIt);
+  if (ed) onPageKey((e) => { if (e.altKey && e.code === 'KeyC') { e.preventDefault(); newIt(); } });
 }
 
 /** Opening as at 30 Nov: every ledger with Dr or Cr, filled from what was saved, else from Bookr's suggestion. */
+let opKeep = null;
 async function openingView(biz) {
   const o = await api('GET', `/businesses/${biz.id}/ledger/opening`);
   const ed = biz.actions.includes('ledger.post');
@@ -13791,8 +14111,16 @@ async function openingView(biz) {
       <tr class="tot"><td colspan="2">Total</td><td class="r" id="optdr"></td><td class="r" id="optcr"></td></tr>
       <tr><td colspan="2">Opening difference</td><td class="r" id="opddr"></td><td class="r" id="opdcr"></td></tr>
     </tbody></table></div>
-    ${ed ? html`<div class="form-row" style="margin-top:10px"><button class="btn" id="opsave" type="button">Save opening</button><span class="form-msg" id="opmsg"></span></div>` : ''}</section>`));
+    ${ed ? html`<div class="form-row" style="margin-top:10px"><button class="btn" id="opsave" type="button">Save opening</button><button class="btn plain" id="opnew" type="button">+ New ledger</button><span class="s">Alt+C</span><span class="form-msg" id="opmsg"></span></div>` : ''}</section>`));
   wireShell();
+  // Typed amounts stay while a ledger is made (the page draws again with the new ledger in it).
+  if (opKeep) { document.querySelectorAll('[data-op]').forEach((i) => { const v = opKeep.get(`${i.dataset.op}:${i.dataset.side}`); if (v !== undefined) i.value = v; }); opKeep = null; }
+  const newIt = async () => {
+    const keepNow = new Map([...document.querySelectorAll('[data-op]')].map((i) => [`${i.dataset.op}:${i.dataset.side}`, i.value]));
+    if (await ledgerPanel(biz, {})) { opKeep = keepNow; route(); }
+  };
+  document.getElementById('opnew')?.addEventListener('click', newIt);
+  if (ed) onPageKey((e) => { if (e.altKey && e.code === 'KeyC') { e.preventDefault(); newIt(); } });
   const read = () => {
     const lines = []; let bad = false;
     const by = new Map();
@@ -14021,7 +14349,7 @@ async function bankToBookView(biz) {
   const dd = document.createElement('div');
   dd.id = 'ldd'; dd.className = 'ldd'; dd.hidden = true; dd.setAttribute('role', 'listbox');
   document.body.appendChild(dd);
-  let ddInput = null, ddList = [], ddAct = 0;
+  let ddInput = null, ddList = [], ddAct = 0, ddQ = '';
   const savedOf = (inp) => { const it = itemOf(inp.dataset.combo); if (!it) return ''; return inp.dataset.part !== '' ? st.split.get(key(it))?.[+inp.dataset.part]?.ledgerId ?? '' : ledOf(it); };
   const markAct = () => { dd.querySelectorAll('.ldd-o').forEach((o) => o.classList.toggle('on', +o.dataset.n === ddAct)); dd.querySelector('.ldd-o.on')?.scrollIntoView({ block: 'nearest' }); };
   const bold = (text, words) => {
@@ -14041,15 +14369,30 @@ async function bankToBookView(biz) {
       h += `<div class="ldd-g">${esc(label)}</div>`;
       for (const l of ls) { h += `<div class="ldd-o" role="option" data-n="${ddList.length}">${bold(l.path, words)}</div>`; ddList.push(l.id); }
     }
-    dd.innerHTML = h || `<div class="ldd-none">No ledger has "${esc(q)}"</div>`;
+    if (!h) h = `<div class="ldd-none">No ledger has "${esc(q)}"</div>`;
+    if (biz.actions.includes('ledger.post')) { h += `<div class="ldd-o ldd-new" role="option" data-n="${ddList.length}">+ New ledger${q.trim() ? ` "${esc(lpTidy(q))}"` : ''}… <span class="k">Alt+C</span></div>`; ddList.push('__new'); }
+    ddQ = q;
+    dd.innerHTML = h;
     ddAct = 0; markAct();
     const b = inp.getBoundingClientRect(), w = Math.min(Math.max(b.width, 280), innerWidth - 24);
     dd.style.width = `${w}px`; dd.style.left = `${Math.max(12, Math.min(b.left, innerWidth - w - 12)) + scrollX}px`; dd.style.top = `${b.bottom + scrollY + 3}px`;
     dd.hidden = false; inp.setAttribute('aria-expanded', 'true');
   };
   const ddClose = () => { dd.hidden = true; ddInput?.setAttribute('aria-expanded', 'false'); ddInput = null; };
+  // + New ledger (4 Dec 2026): the ledger panel opens under the box; what is made (or an existing one picked there) goes on the line.
+  const newFor = async (inp, q) => {
+    const k = inp.dataset.combo, part = inp.dataset.part;
+    ddClose();
+    const id = await ledgerPanel(biz, { name: q, anchor: inp, canUse: true });
+    const it = id && itemOf(k);
+    if (!it) return;
+    if (part !== '') st.split.get(key(it))[+part].ledgerId = id; else st.led.set(key(it), id);
+    st.err.delete(key(it));
+    await reload();
+  };
   const choose = (n) => {
     const inp = ddInput, id = ddList[n], it = inp && itemOf(inp.dataset.combo);
+    if (id === '__new' && inp) { newFor(inp, ddQ); return; }
     if (!it || !id) return;
     if (inp.dataset.part !== '') st.split.get(key(it))[+inp.dataset.part].ledgerId = id; else st.led.set(key(it), id);
     st.err.delete(key(it)); ddClose(); draw();
@@ -14069,6 +14412,7 @@ async function bankToBookView(biz) {
   });
   root.addEventListener('keydown', (e) => {
     const inp = e.target.closest('[data-combo]'); if (!inp) return;
+    if (e.altKey && e.code === 'KeyC' && biz.actions.includes('ledger.post')) { e.preventDefault(); newFor(inp, inp.value === pathOf(savedOf(inp)) ? '' : inp.value); return; }
     if (dd.hidden && (e.key === 'ArrowDown' || e.key === 'Enter')) { ddOpen(inp, ''); e.preventDefault(); return; }
     if (e.key === 'ArrowDown') { ddAct = Math.min(ddAct + 1, ddList.length - 1); markAct(); e.preventDefault(); }
     else if (e.key === 'ArrowUp') { ddAct = Math.max(ddAct - 1, 0); markAct(); e.preventDefault(); }

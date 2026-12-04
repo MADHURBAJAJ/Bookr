@@ -1082,6 +1082,10 @@ details.inst-slim[open] { display: grid; gap: 8px; }
 .btb-tbl .lcombo { width: 100%; min-width: 180px; }
 .btb-tbl td:nth-child(6) { max-width: 130px; }
 .s.w, .btb-tbl td.w { color: #b26a00; }
+/* A ledger with ledgers under it: its own entries ("Other" pile) bar, and small hints under its tables. */
+.lg-pile { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: #fdf3e1; color: #92400E; border-radius: 10px; padding: 9px 12px; margin-bottom: 10px; font-size: 13px; }
+.lg-pile b { color: inherit; }
+.lg-hint { color: var(--muted, #6b7280); font-size: 12px; margin-top: 4px; }
 .btb-chip { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; background: rgba(127,127,127,.15); }
 .btb-chip.c-sure { background: #dff3e6; color: #1d5e37; }
 .btb-chip.c-check { background: #fff0d6; color: #8a5300; }
@@ -1123,3 +1127,48 @@ details.inst-slim[open] { display: grid; gap: 8px; }
   .btb-filters input, .btb-filters select { width: 100%; }
   .btb-toast { left: 16px; right: 16px; transform: none; justify-content: space-between; }
 }
+
+/* New ledger panel (4 Dec 2026, approved mock): under the box it came from, in the middle otherwise, a bottom sheet on a phone. */
+.lp-wrap { position: absolute; left: 0; top: 0; z-index: 1100; }
+.lp-wrap.mid, .lp-wrap.sheet { position: fixed; inset: 0; display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; }
+.lp-wrap.sheet { align-items: flex-end; padding-top: 0; }
+.lp-bg { position: absolute; inset: 0; background: rgba(10, 16, 22, .35); }
+.lp { position: absolute; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.22); overflow: hidden; font-size: 14px; }
+.lp-wrap.mid .lp { position: relative; width: min(720px, calc(100vw - 24px)); }
+.lp-wrap.sheet .lp { position: relative; width: 100%; max-height: 92vh; overflow-y: auto; border-radius: 14px 14px 0 0; }
+.lp-cols { display: grid; grid-template-columns: minmax(0, 1fr) 290px; }
+.lp-wrap.sheet .lp-cols { grid-template-columns: 1fr; }
+.lp-left { padding: 14px; }
+.lp-right { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.lp-wrap.sheet .lp-right { border-left: 0; border-top: 1px solid var(--line); }
+.lp h2 { font-size: 16px; margin: 0 0 8px; }
+.lp label.l { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+.lp input[type=text] { width: 100%; box-sizing: border-box; border: 1px solid var(--field); border-radius: 8px; padding: 7px 10px; font: inherit; background: var(--card); color: inherit; }
+.lp-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.lp-quick button { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 4px 11px; font: inherit; font-size: 13px; cursor: pointer; color: inherit; }
+.lp-quick button.on { background: var(--side); color: #fff; border-color: var(--side); }
+.lp-quick button.newq { color: var(--teal); border-style: dashed; }
+.lp-prev { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--ground); font-size: 13px; }
+.lp-s { font-size: 12px; color: var(--muted); }
+.lp-warn { margin-top: 8px; padding: 7px 10px; border-radius: 8px; background: var(--wait-bg); color: var(--wait); font-size: 12.5px; }
+.lp-err { margin-top: 6px; color: var(--danger); font-size: 12.5px; }
+.lp-link { border: 0; background: none; padding: 0 2px; color: var(--teal); cursor: pointer; font: inherit; }
+.lp-link.bad { color: var(--danger); }
+.lp-link.ed { font-size: 11px; padding-left: 6px; }
+.lp-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.lp-rh { background: var(--side); color: #fff; font-size: 12px; padding: 6px 10px; }
+.lp-rl { max-height: 340px; overflow-y: auto; }
+.lp-g { font-size: 11px; color: var(--muted); padding: 7px 10px 1px; text-transform: uppercase; letter-spacing: .05em; }
+.lp-o { display: flex; justify-content: space-between; gap: 8px; padding: 5px 10px; cursor: pointer; }
+.lp-o:hover { background: var(--ground); }
+.lp-o.act { background: var(--wait-bg); }
+.lp-o.on { box-shadow: inset 3px 0 0 var(--teal); font-weight: 600; }
+.lp-o.no { opacity: .55; }
+.lp-o.no .lp-h { color: var(--wait); }
+.lp-h { font-size: 11px; color: var(--muted); text-align: right; }
+.lp-o.newg { color: var(--teal); border-top: 1px solid var(--line); font-weight: 500; margin-top: 4px; }
+.lp-keys { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11.5px; color: var(--muted); background: var(--ground); padding: 6px 14px; border-top: 1px solid var(--line); }
+.lp-wrap.sheet .lp-keys { display: none; }
+.lp-quit { position: absolute; right: 16px; bottom: 44px; background: var(--card); border: 2px solid var(--side); border-radius: 10px; padding: 10px 14px; box-shadow: 0 8px 24px rgba(0,0,0,.2); }
+.lp .k, .ldd .k { font-size: 10.5px; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; opacity: .7; margin-left: 4px; font-weight: 400; }
+.ldd-new { color: var(--teal); border-top: 1px solid rgba(127,127,127,.25); font-weight: 500; }

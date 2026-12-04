@@ -5,7 +5,7 @@ import { all, one } from '../db';
 import { body, fail, text } from '../http';
 import { addDays, istDay } from '../time';
 import { BookError, bookLines, doneLines, skipLine, toBook, undoLine } from '../bankBook';
-import { GROUPS, LEDGER_START, LedgerError, addLedger, books, editLedger, dayBook, ledgerEntries, ledgerList, mapSection, openingSaved, openingSuggest, saveOpening, sections, type Group } from '../ledger';
+import { GROUPS, LEDGER_START, LedgerError, addLedger, books, editLedger, dayBook, deleteLedger, ledgerEntries, ledgerList, moveLines, mapSection, openingSaved, openingSuggest, saveOpening, sections, type Group } from '../ledger';
 
 /** Full accounts (3 Dec 2026): Day book, Ledgers, Opening and Sales sections. Owner and Accountant only, per business. */
 export const ledgerRoutes = new Hono<AppEnv>();
@@ -39,6 +39,22 @@ ledgerRoutes.post(`${P}/ledgers`, requireRole('ledger.post'), async (c) => {
   const parentId = typeof data.parentId === 'string' && data.parentId ? data.parentId : null;
   try { return c.json({ id: await addLedger(c.env.DB, c.get('businessId'), { name, parentId, group: typeof data.group === 'string' ? data.group : undefined }) }, 201); }
   catch (e) { if (e instanceof LedgerError) fail(e.message.includes('already') ? 409 : 400, e.message); throw e; }
+});
+
+/** Deletes an unused ledger or group (no entries, nothing under it). */
+ledgerRoutes.delete(`${P}/ledgers/:id`, requireRole('ledger.post'), async (c) => {
+  try { await deleteLedger(c.env.DB, c.get('businessId'), c.req.param('id')); }
+  catch (e) { if (e instanceof LedgerError) fail(e.message === 'No such ledger.' ? 404 : 400, e.message); throw e; }
+  return c.json({ ok: true });
+});
+
+/** Clears a ledger's "Other" pile: moves its own entries to ledgers under it, or back (Undo). */
+ledgerRoutes.post(`${P}/ledgers/:id/move`, requireRole('ledger.post'), async (c) => {
+  const data = await body(c);
+  const moves = Array.isArray(data.moves) ? data.moves.filter((m: unknown): m is { lineId: string; toLedgerId: string } => !!m && typeof m === 'object'
+    && typeof (m as { lineId?: unknown }).lineId === 'string' && typeof (m as { toLedgerId?: unknown }).toLedgerId === 'string') : [];
+  try { return c.json({ moved: await moveLines(c.env.DB, c.get('businessId'), c.req.param('id'), moves, c.get('user').id) }); }
+  catch (e) { if (e instanceof LedgerError) fail(e.message === 'No such ledger.' ? 404 : 400, e.message); throw e; }
 });
 
 /** Rename, or move under another ledger (parentId) or to the top of a group (parentId null + group). */

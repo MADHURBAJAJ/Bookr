@@ -379,6 +379,16 @@ export async function editLedger(db: DB, bid: string, id: string, x: { name?: st
     stmt(db, 'UPDATE ledgers SET grp = ? WHERE business_id = ? AND id IN (SELECT value FROM json_each(?))', grp, bid, JSON.stringify(tree))]);
 }
 
+/** Deletes a ledger nobody has used: one of the owner's, with no entries and nothing under it (a group made by mistake). */
+export async function deleteLedger(db: DB, bid: string, id: string) {
+  const l = await one<LRow>(db, 'SELECT id, name, grp, system_key, account_id, parent_id FROM ledgers WHERE id = ? AND business_id = ?', id, bid);
+  if (!l) throw new LedgerError('No such ledger.');
+  if (!canMove(l)) throw new LedgerError('Bookr keeps this ledger as it is.');
+  if (await one(db, 'SELECT 1 FROM ledgers WHERE parent_id = ? AND business_id = ? LIMIT 1', id, bid)) throw new LedgerError('It has ledgers under it. Move them first.');
+  if (await one(db, 'SELECT 1 FROM voucher_lines WHERE ledger_id = ? AND business_id = ? LIMIT 1', id, bid)) throw new LedgerError('It has entries, so it stays.');
+  await stmt(db, 'DELETE FROM ledgers WHERE id = ? AND business_id = ?', id, bid).run();
+}
+
 /** One ledger's entries between two days, with the balance brought forward and running. */
 export async function ledgerEntries(db: DB, bid: string, ledgerId: string, from: string, to: string) {
   const g = await one<{ id: string; name: string; grp: string; system_key: string | null; account_id: string | null; parent_id: string | null }>(db,
@@ -392,7 +402,105 @@ export async function ledgerEntries(db: DB, bid: string, ledgerId: string, from:
   let run = bf?.b ?? 0;
   return { ledger: { id: g.id, name: g.name, grp: g.grp, group: GROUPS[g.grp as Group]?.label ?? g.grp, parentId: g.parent_id, fixed: !canMove(g) }, from, to, broughtForwardPaise: bf?.b ?? 0,
     entries: rows.map((r) => { run += r.dr_paise - r.cr_paise; return { day: r.day, type: r.type, ref: r.ref, narration: r.narration, party: r.party, note: r.note,
-      drPaise: r.dr_paise, crPaise: r.cr_paise, balancePaise: run, voucherId: r.voucher_id }; }) };
+      drPaise: r.dr_paise, crPaise: r.cr_paise, balancePaise: run, voucherId: r.voucher_id }; }),
+    ...(await familyView(db, bid, g, from, to)) };
+}
+
+// ---------- A ledger with ledgers under it (owner, 4 Dec 2026: "keep both"). The parent keeps its own entries; those are its
+// "Other" pile, shown as "<Name> – Other" and cleared by moving each entry to a ledger under it. A move only changes the
+// entry's ledger (day, amount and the other side stay) and is written to the audit log; it can be moved back.
+
+/** The ledgers under a ledger, in tree order, with their depth below it. */
+function under(ls: { id: string; name: string; parent_id: string | null }[], id: string) {
+  const out: { id: string; name: string; depth: number }[] = [];
+  const walk = (pid: string, d: number) => ls.filter((l) => l.parent_id === pid).sort((a, b) => a.name.localeCompare(b.name))
+    .forEach((l) => { out.push({ id: l.id, name: l.name, depth: d }); walk(l.id, d + 1); });
+  walk(id, 1);
+  return out;
+}
+
+/** Vouchers Bookr writes again from their source (POS, Day check, Opening) would undo a move, so only these can be moved. */
+const MOVABLE = new Set(['bank', 'manual']);
+const FROM_WHERE: Record<string, string> = { pos_bill: 'from a POS bill', pos_receipt: 'from a POS receipt', pos_purchase: 'from a POS purchase bill',
+  day_check: 'from Day check', opening: 'set in Opening' };
+const STOP = new Set(['the', 'and', 'for', 'via', 'ref', 'txn', 'chq', 'inr', 'rs', 'dr', 'cr', 'from', 'with', 'paid', 'payment', 'upi', 'imps', 'neft', 'rtgs', 'bank', 'cash', 'other', 'this', 'that', 'month', 'icici', 'hdfc', 'transfer', 'ltd', 'limited']);
+const words = (s: string) => [...new Set((s.toLowerCase().match(/[a-z]{3,}/g) ?? []).filter((w) => !STOP.has(w)))];
+
+async function familyView(db: DB, bid: string, g: { id: string; name: string }, from: string, to: string) {
+  const ls = await all<{ id: string; name: string; parent_id: string | null }>(db, 'SELECT id, name, parent_id FROM ledgers WHERE business_id = ?', bid);
+  const kids = under(ls, g.id);
+  if (!kids.length) return {};
+  const ids = JSON.stringify([g.id, ...kids.map((k) => k.id)]);
+  const sums = await all<{ ledger_id: string; bf: number | null; dr: number | null; cr: number | null }>(db,
+    `SELECT l.ledger_id, sum(CASE WHEN v.day < ? THEN l.dr_paise - l.cr_paise END) AS bf, sum(CASE WHEN v.day >= ? THEN l.dr_paise END) AS dr,
+       sum(CASE WHEN v.day >= ? THEN l.cr_paise END) AS cr FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id
+     WHERE l.business_id = ? AND v.day <= ? AND l.ledger_id IN (SELECT value FROM json_each(?)) GROUP BY l.ledger_id`, from, from, from, bid, to, ids);
+  const sumOf = (id: string) => { const x = sums.find((r) => r.ledger_id === id); return { bfPaise: x?.bf ?? 0, drPaise: x?.dr ?? 0, crPaise: x?.cr ?? 0 }; };
+  const rows = await all<{ ledger_id: string; day: string; type: string; ref: string | null; narration: string | null; dr_paise: number; cr_paise: number; party: string | null; note: string | null }>(db,
+    `SELECT l.ledger_id, v.day, v.type, v.ref, v.narration, l.dr_paise, l.cr_paise, l.party, l.note FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id
+     WHERE l.business_id = ? AND v.day BETWEEN ? AND ? AND l.ledger_id IN (SELECT value FROM json_each(?)) ORDER BY v.day, v.type, v.ref LIMIT 2000`, bid, from, to, ids);
+  const name = new Map([[g.id, g.name], ...kids.map((k) => [k.id, k.name] as [string, string])]);
+  const own = sumOf(g.id);
+  let run = [own, ...kids.map((k) => sumOf(k.id))].reduce((t, x) => t + x.bfPaise, 0);
+  const allBf = run;
+  // The pile: every entry of the parent's own, whatever the days, with a suggested ledger under it.
+  const pile = await all<{ id: string; day: string; type: string; ref: string | null; narration: string | null; dr_paise: number; cr_paise: number; party: string | null; note: string | null; src: string }>(db,
+    `SELECT l.id, v.day, v.type, v.ref, v.narration, l.dr_paise, l.cr_paise, l.party, l.note, v.source_kind AS src FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id
+     WHERE l.business_id = ? AND l.ledger_id = ? ORDER BY v.day, v.ref LIMIT 500`, bid, g.id);
+  const past = pile.length ? await all<{ ledger_id: string; t: string }>(db,
+    `SELECT l.ledger_id, coalesce(v.narration, '') || ' ' || coalesce(l.party, '') || ' ' || coalesce(l.note, '') AS t FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id
+     WHERE l.business_id = ? AND l.ledger_id IN (SELECT value FROM json_each(?)) ORDER BY v.day DESC LIMIT 3000`, bid, JSON.stringify(kids.map((k) => k.id))) : [];
+  const seen = new Map<string, Map<string, number>>();
+  for (const p of past) for (const w of words(p.t)) { const m = seen.get(w) ?? new Map(); m.set(p.ledger_id, (m.get(p.ledger_id) ?? 0) + 1); seen.set(w, m); }
+  const mine = new Set(words(g.name));
+  const suggest = (t: string): { ledgerId: string; why: string } | null => {
+    const ws = words(t);
+    const byName = kids.filter((k) => words(k.name).some((w) => !mine.has(w) && ws.includes(w)));
+    if (byName.length === 1) { const w = words(byName[0].name).find((x) => !mine.has(x) && ws.includes(x))!; return { ledgerId: byName[0].id, why: `"${w}" in the details` }; }
+    let best: { ledgerId: string; why: string; n: number } | null = null;
+    for (const w of ws) {
+      const m = seen.get(w);
+      if (!m) continue;
+      const tot = [...m.values()].reduce((a, b) => a + b, 0);
+      for (const [lid, n] of m) if (n >= 2 && n / tot >= 0.8 && (!best || n > best.n)) best = { ledgerId: lid, why: `"${w}" booked to ${name.get(lid)} ${n} times`, n };
+    }
+    return best ? { ledgerId: best.ledgerId, why: best.why } : null;
+  };
+  return {
+    own,
+    under: kids.map((k) => ({ ...k, ...sumOf(k.id) })),
+    allBroughtForwardPaise: allBf,
+    allEntries: rows.map((r) => { run += r.dr_paise - r.cr_paise; return { ledgerId: r.ledger_id, ledger: name.get(r.ledger_id), day: r.day, type: r.type, ref: r.ref,
+      narration: r.narration, party: r.party, note: r.note, drPaise: r.dr_paise, crPaise: r.cr_paise, balancePaise: run }; }),
+    pile: pile.map((r) => ({ lineId: r.id, day: r.day, type: r.type, ref: r.ref, narration: r.narration, party: r.party, note: r.note, drPaise: r.dr_paise, crPaise: r.cr_paise,
+      movable: MOVABLE.has(r.src), from: FROM_WHERE[r.src] ?? null, suggest: MOVABLE.has(r.src) ? suggest(`${r.narration ?? ''} ${r.party ?? ''} ${r.note ?? ''}`) : null })),
+  };
+}
+
+/** Moves entries between a ledger and the ledgers under it (clearing its pile, or Undo). Each move goes to the audit log. */
+export async function moveLines(db: DB, bid: string, familyOf: string, moves: { lineId: string; toLedgerId: string }[], userId: string) {
+  const ls = await all<{ id: string; name: string; parent_id: string | null }>(db, 'SELECT id, name, parent_id FROM ledgers WHERE business_id = ?', bid);
+  if (!ls.some((l) => l.id === familyOf)) throw new LedgerError('No such ledger.');
+  const fam = new Set([familyOf, ...under(ls, familyOf).map((k) => k.id)]);
+  if (fam.size === 1) throw new LedgerError('This ledger has no ledgers under it.');
+  if (!moves.length || moves.length > 500) throw new LedgerError('Choose 1 to 500 entries to move.');
+  const lines = await all<{ id: string; ledger_id: string; src: string }>(db,
+    `SELECT l.id, l.ledger_id, v.source_kind AS src FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id
+     WHERE l.business_id = ? AND l.id IN (SELECT value FROM json_each(?))`, bid, JSON.stringify(moves.map((m) => m.lineId)));
+  const t = now();
+  const sts = [];
+  for (const m of moves) {
+    const l = lines.find((x) => x.id === m.lineId);
+    if (!l || !fam.has(l.ledger_id)) throw new LedgerError('An entry is not in this ledger or a ledger under it.');
+    if (!fam.has(m.toLedgerId)) throw new LedgerError('Move it to a ledger under this one.');
+    if (!MOVABLE.has(l.src)) throw new LedgerError(`An entry ${FROM_WHERE[l.src] ?? 'from elsewhere'} is changed where it comes from.`);
+    if (l.ledger_id === m.toLedgerId) continue;
+    sts.push(stmt(db, 'UPDATE voucher_lines SET ledger_id = ? WHERE id = ? AND business_id = ? AND ledger_id = ?', m.toLedgerId, l.id, bid, l.ledger_id),
+      stmt(db, `INSERT INTO audit_log (business_id, user_id, action, row_table, row_id, before, after, created_at) VALUES (?, ?, 'voucher_line.move', 'voucher_lines', ?, ?, ?, ?)`,
+        bid, userId, l.id, JSON.stringify({ ledgerId: l.ledger_id }), JSON.stringify({ ledgerId: m.toLedgerId }), t));
+  }
+  if (sts.length) await db.batch(sts);
+  return sts.length / 2;
 }
 
 /**
