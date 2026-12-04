@@ -14,7 +14,7 @@ import { IST_OFFSET_MS, shiftDayOf } from '../time';
 import { addGroup, editGroup, groupsView, InboxError } from '../waInbox';
 import { askLink, LinkError, linkView } from '../waLink';
 import { recheckAdvance } from '../proof';
-import { changePayMethod, changesOf, PayChangeError } from '../payChange';
+import { changePayMethod, changesOf, PayChangeError, posDayClosed } from '../payChange';
 import { loadShiftBills, type PosMode, type ProofBill } from '../posProof';
 import { appProofAnswer } from '../appProof';
 import { postBill, postReceipt } from '../ledger';
@@ -464,6 +464,38 @@ posRoutes.post('/pos/messages', async (c) => {
   return c.json({ results });
 });
 
+// ---------- Bookr's own change of a payment's method, once the POS day is closed (owner approved 4 Dec 2026, mock
+// "Change a payment's method"). The owner or accountant only. The POS is not told: Bookr keeps it from then on.
+posRoutes.post('/businesses/:businessId/pos/payments/:paymentId/method', requireRole('ledger.post'), async (c) => {
+  const db = c.env.DB;
+  const bid = c.get('businessId');
+  const paymentId = c.req.param('paymentId');
+  let body: Obj;
+  try { body = obj(await c.req.json(), 'body'); } catch { fail(400, 'Send JSON.'); }
+  const line = await one<{ mode: string; shift_day: string; payment_total_paise: number }>(db,
+    'SELECT mode, shift_day, payment_total_paise FROM pos_payment_lines WHERE business_id = ? AND payment_id = ? LIMIT 1', bid, paymentId);
+  if (!line) fail(404, 'Payment not found.');
+  if (!(await posDayClosed(db, bid, line.shift_day))) fail(409, `The ${line.shift_day} POS day is still open. Change it in the POS.`);
+  const toMode = typeof body.toMode === 'string' ? body.toMode : '';
+  const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 300) : '';
+  if (!reason) fail(400, 'Say why the method changes.');
+  const accountId = typeof body.accountId === 'string' && body.accountId ? body.accountId : null;
+  const account = accountId ? await one<{ id: string; name: string }>(db, "SELECT id, name FROM accounts WHERE id = ? AND business_id = ? AND kind = 'bank'", accountId, bid) : null;
+  if (accountId && !account) fail(400, 'Choose a bank account of this business.');
+  if ((toMode === 'upi' || toMode === 'bank') && !account) fail(400, 'Choose the account the money went into.');
+  const card = (k: string) => (typeof body[k] === 'string' && body[k] ? String(body[k]).trim().slice(0, 20) : null);
+  const user = c.get('user');
+  try {
+    const r = await changePayMethod(db, bid, { paymentId, fromMode: line.mode, toMode, amountPaise: line.payment_total_paise, bookrAccountId: account?.id ?? null,
+      payAccountName: account?.name ?? null, cardApproval: card('cardApproval'), cardLast4: card('cardLast4'), reason, changedBy: user.name, at: now() },
+      { source: 'bookr', id: newId(), userId: user.id, body: null });
+    return c.json({ result: r, from: line.mode, to: toMode });
+  } catch (e) {
+    if (e instanceof PayChangeError) fail(400, e.message);
+    throw e;
+  }
+});
+
 // ---------- one shift's POS bills, with the evidence Bookr already holds for each payment
 
 posRoutes.get('/businesses/:businessId/pos', requireRole('sales.view'), async (c) => {
@@ -504,7 +536,7 @@ posRoutes.get('/businesses/:businessId/pos', requireRole('sales.view'), async (c
   // A payment's method changes, newest first (4 Dec 2026).
   const changes = await changesOf(db, bid, [...new Set(lines.map((l) => l.payment_id))]);
   const lineOut = (l: (typeof lines)[number]) => ({
-    paymentId: l.payment_id, changes: changes.get(l.payment_id) ?? [],
+    paymentId: l.payment_id, changes: changes.get(l.payment_id) ?? [], accountId: l.account_id,
     kind: l.kind, mode: l.mode, amountPaise: l.amount_paise, paymentTotalPaise: l.payment_total_paise, account: l.account_name ?? l.pay_account,
     cardApproval: l.card_approval, cardLast4: l.card_last4, debtor: l.debtor_name, compGuest: l.comp_guest, compReason: l.comp_reason, paidAt: l.paid_at,
     evidence: evidence[l.payment_id] ?? null,
@@ -523,6 +555,8 @@ posRoutes.get('/businesses/:businessId/pos', requireRole('sales.view'), async (c
     shiftClose: await one(db, `SELECT counted_paise AS countedPaise, expected_paise AS expectedPaise, difference_paise AS differencePaise, difference_reason AS differenceReason,
       closed_at AS closedAt, closed_by AS closedBy, drawer_counted AS drawerCounted, auto FROM pos_shift_closes WHERE business_id = ? AND shift_day = ?`, bid, day),
     rejected,
+    // For Change method (4 Dec 2026): the bank accounts money can go into.
+    payAccounts: await all(db, "SELECT id, name FROM accounts WHERE business_id = ? AND kind = 'bank' AND closed_at IS NULL ORDER BY name", bid),
   });
 });
 
