@@ -229,6 +229,8 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') for (const d of document.querySelectorAll('details.topdd[open]')) d.open = false; });
 /** A page title with an optional line under it and controls on the right. */
+/** A back office page head with where it sits (Stock › Every day) above the title. */
+const crumbHead = (crumb, title, sub, right) => html`<div class="phead"><div><div class="crumb">${crumb}</div><h1>${title}</h1>${sub ? html`<p class="sub">${sub}</p>` : ''}</div>${right ?? ''}</div>`;
 const pageHead = (title, sub, right) => html`<div class="phead"><div><h1>${title}</h1>${sub ? html`<p class="sub">${sub}</p>` : ''}</div>${right ?? ''}</div>`;
 /** Tabs that are links (each tab has its own address). */
 /** Who holds the cash drawer (24 Nov 2026), with the way to hand it over. */
@@ -5530,15 +5532,15 @@ async function reportsScreen(tab = 'sales', range = '') {
   const modeName = { cash: 'Cash', upi: 'UPI', card: 'Card', room: 'Posted to rooms', credit: 'On credit', comp: 'Complimentary', advance: 'Advances used' };
   const today = me.business.shiftDay;
   const ranges = [['This shift', today, today], ['Last shift', addDays(today, -1), addDays(today, -1)], ['Last 7 shifts', addDays(today, -6), today], ['This month', today.slice(0, 8) + '01', today]];
-  const head = html`${pageHead('Reports', tab === 'owed' ? 'Rooms and credit accounts: what is owed right now.' : tab === 'gst' ? `GSTR-1 working for ${ui.gstMonth}` : `Shift ${from === to ? dayName(from) : `${dayName(from)} to ${dayName(to)}`} · a shift runs 8 am to 8 am`)}
-    ${railNav('Reports', [['Sales', [['sales', 'Sales'], ['sections', 'By section'], ['when', 'When and where'], ['mix', 'Menu mix']]], ['Money', [['profit', 'Profit'], ['losses', 'Losses'], ['owed', 'Who owes'], ['gst', 'GSTR-1']]],
-      ['Service', [['serving', 'Serving time'], ['kots', 'KOTs'], ['events', 'Events'], ['rooms', 'Rooms']]]].map(([g, it]) => [g, it.map(([k, t]) => [`#/reports/${k}/${from}_${to}`, t, k])]), tab)}
-    ${tab === 'gst' ? html`<form class="row" style="align-items:end;margin-bottom:16px"><label class="f">Month<input class="in" type="month" data-model="gstMonth" value="${ui.gstMonth}"></label>
-      <button class="btn" type="submit" data-act="gstGo" data-submit>Show</button></form>`
-    : tab !== 'owed' && tab !== 'events' ? html`<div class="row" style="align-items:end;margin-bottom:16px;justify-content:space-between">
-      <div class="ranges" role="group" aria-label="Quick dates">${ranges.map(([t, a, b]) => html`<a class="chip" href="#/reports/${tab}/${a}_${b}" aria-pressed="${from === a && to === b}">${t}</a>`)}</div>
-      <form class="row" style="align-items:end"><label class="f">From<input class="in" type="date" data-model="from" value="${from}"></label><label class="f">To<input class="in" type="date" data-model="to" value="${to}"></label>
-      <button class="btn" type="submit" data-act="repGo" data-submit>Show</button></form></div>` : ''}`;
+  const RGROUPS = [['Sales', [['sales', 'Sales'], ['sections', 'By section'], ['when', 'When and where'], ['mix', 'Menu mix']]], ['Money', [['profit', 'Profit'], ['losses', 'Losses'], ['owed', 'Who owes'], ['gst', 'GSTR-1']]],
+      ['Service', [['serving', 'Serving time'], ['kots', 'KOTs'], ['events', 'Events'], ['rooms', 'Rooms']]]];
+  const [rGroup, rItems] = RGROUPS.find(([, it]) => it.some(([k]) => k === tab)) ?? RGROUPS[0];
+  const dateCtl = tab === 'gst' ? html`<form class="acts"><input class="in" type="month" data-model="gstMonth" value="${ui.gstMonth}" aria-label="Month"><button class="btn" type="submit" data-act="gstGo" data-submit>Show</button></form>`
+    : tab !== 'owed' && tab !== 'events' ? html`<form class="acts"><div class="ranges" role="group" aria-label="Quick dates">${ranges.map(([t, a, b]) => html`<a class="chip" href="#/reports/${tab}/${a}_${b}" aria-pressed="${from === a && to === b}">${t}</a>`)}</div>
+      <input class="in" type="date" data-model="from" value="${from}" aria-label="From"><span class="quiet">to</span><input class="in" type="date" data-model="to" value="${to}" aria-label="To">
+      <button class="btn" type="submit" data-act="repGo" data-submit>Show</button></form>` : '';
+  const head = html`${crumbHead(html`Reports › <b>${rGroup}</b>`, (rItems.find(([k]) => k === tab) ?? rItems[0])[1], tab === 'owed' ? 'Rooms and credit accounts: what is owed right now.' : tab === 'gst' ? `GSTR-1 working for ${ui.gstMonth}` : `Shift ${from === to ? dayName(from) : `${dayName(from)} to ${dayName(to)}`} · a shift runs 8 am to 8 am`, dateCtl)}
+    ${railNav('Reports', RGROUPS.map(([g, it]) => [g, it.map(([k, t]) => [`#/reports/${k}/${from}_${to}`, t, k])]), tab)}`;
   if (tab === 'owed') {
     const { accounts } = await api('GET', `${B()}/reports/debtors`);
     ui.statement = null;
@@ -5809,9 +5811,13 @@ async function stockScreen(tab = 'hand') {
   // The old Make recipes address opens Recipes with Make recipes showing.
   if (tab === 'auto') { tab = 'recipes'; ui.mkOpen = true; }
   const low = st.items.filter((i) => i.active && i.low).length;
-  const head = html`${pageHead('Stock', `Bar and kitchen stores${low ? ` · ${plural(low, 'item')} below reorder level` : ''}`)}${railNav('Stock', [['Every day', ['hand', 'buy', 'count', 'handover']], ['Buying', ['receive', 'purchases', 'transfer', 'waste']], ['Reports', ['use', 'report']], ['Set up', ['items', 'recipes']]]
+  const SGROUPS = [['Every day', ['hand', 'buy', 'count', 'handover']], ['Buying', ['receive', 'purchases', 'transfer', 'waste']], ['Reports', ['use', 'report']], ['Set up', ['items', 'recipes']]];
+  const sGroup = SGROUPS.find(([, k]) => k.includes(tab))?.[0];
+  const sSub = { hand: 'What each store holds now, in packs and loose', buy: 'Items at or below their reorder level, and what to order', count: 'Count a store and see what is short', purchases: "Supplier bills, who approved them, and Bookr's answer" }[tab] ?? 'Bar and kitchen stores';
+  const head = html`${full ? crumbHead(html`Stock › <b>${sGroup}</b>`, tabs.find((x) => x[0] === tab)?.[1] ?? 'Stock', sSub) : pageHead('Stock', 'Bar count')}${railNav('Stock', SGROUPS
     .map(([g, keys]) => [g, keys.map((k) => tabs.find((x) => x[0] === k)).filter(Boolean).map(([k, t]) => [`#/stock/${k}`, t, k])]), tab)}`;
   const items = st.items.filter((i) => i.active);
+  const nearLow = (i) => !i.low && i.reorderLevel > 0 && i.total < i.reorderLevel * 1.5;
   const storeSel = (model, label) => html`<label class="f">${label}<select class="in" data-model="${model}"><option value="">Choose</option>${st.stores.map((x) => html`<option value="${x.id}" ${ui[model] === x.id ? 'selected' : ''}>${x.name}</option>`)}</select></label>`;
   const itemSel = (model) => html`<label class="f">Item<select class="in" data-model="${model}"><option value="">Choose</option>${items.map((i) => html`<option value="${i.id}" ${ui[model] === i.id ? 'selected' : ''}>${i.name} (${i.unit})</option>`)}</select></label>`;
   const qtyText = (q, i) => i.unit !== 'pcs' ? `${q} ${unitsWord(i.unit, q)}${i.packSize > 1 && Math.abs(q) >= i.packSize ? ` (${(q / i.packSize).toFixed(1)} ${i.packName})` : ''}` : `${q} ${i.unit}`;
@@ -5837,14 +5843,20 @@ async function stockScreen(tab = 'hand') {
     else if (tab === 'buy') body = buyTab(qtyText);
     else if (tab === 'purchases') body = purchasesTab();
     else if (tab === 'use') body = useTab(storeSel);
-    else if (tab === 'hand') body = html`<section class="panel"><h2>Stock on hand</h2>${errorBox()}
+    else if (tab === 'hand') body = html`<div class="kpis">${kpi('Stock value', rs(items.reduce((t, i) => t + i.valuePaise, 0)), 'at the last price paid')}
+        ${kpi('Below reorder level', String(low), low ? 'to buy now' : 'nothing to buy', low ? 'bad' : '')}
+        ${kpi('Close to it', String(items.filter(nearLow).length), 'under 1.5 times the level', items.some(nearLow) ? 'warn' : '')}
+        ${kpi('Stock items', String(items.length), plural(st.stores.length, 'store'))}</div>
+      <section class="panel">${errorBox()}
       <div class="toolbar"><input class="in" type="search" data-model="ohQ" data-live value="${ui.ohQ ?? ''}" placeholder="Search stock items" aria-label="Search stock items">
         ${items.some((i) => i.total < 0) ? html`<span class="small" style="color:var(--bad)">${plural(items.filter((i) => i.total < 0).length, 'item')} below zero: count ${items.filter((i) => i.total < 0).length === 1 ? 'it' : 'them'}</span>` : ''}
         ${low ? html`<a class="small" href="#/stock/buy">${plural(low, 'item')} to buy →</a>` : ''}</div>
-      <div class="scroll"><table class="t"><thead><tr><th>Item</th>${st.stores.map((x) => html`<th class="num">${x.name}</th>`)}<th class="num">Total</th><th class="num">Value</th></tr></thead><tbody>
-      ${items.filter((i) => !ui.ohQ || i.name.toLowerCase().includes(ui.ohQ.toLowerCase())).map((i) => html`<tr><td>${i.name}${i.low ? html`<div class="small" style="color:var(--bad)">Below reorder level (${qtyText(i.reorderLevel, i)})</div>` : ''}</td>
-        ${st.stores.map((x) => html`<td class="num" style="${i.byStore[x.id] < 0 ? 'color:var(--bad)' : ''}">${qtyText(i.byStore[x.id], i)}</td>`)}<td class="num"><strong>${qtyText(i.total, i)}</strong></td><td class="num">${rs(i.valuePaise)}</td></tr>`)}
-      <tr><td><strong>Total value</strong></td>${st.stores.map(() => html`<td></td>`)}<td></td><td class="num"><strong>${rs(items.reduce((t, i) => t + i.valuePaise, 0))}</strong></td></tr></tbody></table></div>
+      <div class="scroll"><table class="t"><thead><tr><th>Item</th>${st.stores.map((x) => html`<th class="num">${x.name}</th>`)}<th class="num">Total</th><th>Against reorder level</th><th class="num">Value</th></tr></thead><tbody>
+      ${items.filter((i) => !ui.ohQ || i.name.toLowerCase().includes(ui.ohQ.toLowerCase())).map((i) => html`<tr><td><strong>${i.name}</strong></td>
+        ${st.stores.map((x) => html`<td class="num" style="${i.byStore[x.id] < 0 ? 'color:var(--bad)' : ''}">${qtyText(i.byStore[x.id], i)}</td>`)}<td class="num"><strong>${qtyText(i.total, i)}</strong></td>
+        <td>${i.low || i.reorderLevel > 0 ? html`<div class="lvl" title="Reorder level ${qtyText(i.reorderLevel, i)}"><span class="lbar ${i.low ? 'bad' : nearLow(i) ? 'warn' : ''}"><i style="width:${Math.max(0, Math.min(100, Math.round((i.reorderLevel > 0 ? i.total / i.reorderLevel / 2 : 0) * 100)))}%"></i></span>${i.low ? html`<span class="status bad">Buy now</span>` : nearLow(i) ? html`<span class="status warn">Low</span>` : html`<span class="small quiet">fine</span>`}</div>` : html`<span class="small quiet">no level set</span>`}</td>
+        <td class="num">${rs(i.valuePaise)}</td></tr>`)}
+      <tr><td><strong>Total value</strong></td>${st.stores.map(() => html`<td></td>`)}<td></td><td></td><td class="num"><strong>${rs(items.reduce((t, i) => t + i.valuePaise, 0))}</strong></td></tr></tbody></table></div>
       <p class="small quiet">Value is at the last price paid. Bar sales take stock from the bar store when a bill is settled, by each menu item's recipe.</p></section>`;
     else if (tab === 'receive') {
       ui.rcLines ??= [{ k: 1, desc: '' }];
@@ -7016,12 +7028,13 @@ async function exceptionsScreen(day = me.business.shiftDay) {
   }
   exGroups.sort((a, b) => b.paise - a.paise || b.list.length - a.list.length);
   const hrs = (h) => (h >= 24 ? `${Math.floor(h / 24)} d ${h % 24} h` : `${h} h`);
+  const roomN = (d.lateCheckIns ?? []).length + (d.noInvoice ?? []).length + (d.dupes?.twice ?? []).length + (d.teamNotReceived ?? []).length;
   rerender = () => paint(shell('#/exceptions', html`
-    <div class="dc-head"><div class="grow"><h1>Daily check</h1><p class="quiet">Shift of ${dayName(day)} · ${me.business.shift_start_hour ?? 8} am to ${me.business.shift_start_hour ?? 8} am · the owner's morning page</p></div>
-      <form class="row" style="align-items:end"><button class="btn" type="button" data-act="exStep" data-n="-1" aria-label="Previous shift">‹</button>
-        <label class="f">Shift<input class="in" type="date" data-model="day" value="${ui.day ?? day}" style="width:auto"></label>
-        <button class="btn" type="button" data-act="exStep" data-n="1" aria-label="Next shift">›</button><button class="btn" type="submit" data-act="exDay" data-submit>Show</button>
-        <button class="btn pri" type="button" data-act="exCopy">Copy for WhatsApp</button></form></div>
+    ${pageHead('Daily check', `Shift of ${dayName(day)} · ${me.business.shift_start_hour ?? 8} am to ${me.business.shift_start_hour ?? 8} am · the owner's morning page`, html`<div class="acts">
+      <button class="btn" type="button" data-act="exStep" data-n="-1" aria-label="Previous shift">‹</button>
+      <input class="in" type="date" style="max-width:170px" value="${day}" max="${me.business.shiftDay}" data-act-change="exPick" aria-label="Shift">
+      <button class="btn" type="button" data-act="exStep" data-n="1" aria-label="Next shift" ${day >= me.business.shiftDay ? 'disabled' : ''}>›</button>
+      <button class="btn pri" type="button" data-act="exCopy">Copy for WhatsApp</button></div>`)}
     ${off?.problems?.length ? html`<div class="msg warn" role="alert" style="display:block;margin-bottom:12px"><b>Made offline: check ${plural(off.problems.length, 'bill')}.</b>${off.problems.map((x) => html`<div>${x.problem}</div>`)}</div>` : ''}
     ${off?.bills?.length || off?.receipts?.length ? html`<p class="small quiet" style="margin-bottom:12px">Made with no internet this shift: ${[...off.bills.map((x) => x.billNo), ...off.receipts.map((x) => x.receiptNo)].join(', ')}. They keep the numbers printed on their paper.</p>` : ''}
     ${(d.selfApprovals ?? []).length ? html`<div class="msg warn" style="display:block;margin-bottom:12px"><b>Approved by staff with their own PIN: ${d.selfApprovals.length}</b>
@@ -7039,7 +7052,7 @@ async function exceptionsScreen(day = me.business.shiftDay) {
       ${d.cancelledReceipts.map((x) => html`<div>${x.receiptNo ?? 'Receipt'} · ${x.who ?? ''} · ${rs(x.totalPaise)} · ${x.reason}${x.note ? ` (${x.note})` : ''} · by ${x.byName ?? ''}, ${time(x.at)}</div>`)}</div>` : ''}
     ${look.length ? html`<div class="dc-look"><span class="badge-n">${plural(look.length, 'thing')} to look at</span><span>${look.join(' · ')}</span></div>`
       : html`<div class="dc-look ok"><span class="badge-n">All clear</span><span>Cash matched, nothing unpaid for long, no unusual cancels.</span></div>`}
-    <div class="kpis dc-kpis">${kpi(`Net sales · ${plural(d.sales.bills, 'bill')}`, rs(d.sales.netPaise), change === null ? `${rs(d.sales.totalPaise)} with GST` : `${change >= 0 ? '▲' : '▼'} ${Math.abs(change)}% on last ${new Date(day + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long' })}`)}
+    <div class="kpis dc-kpis">
       ${d.shiftClose?.noCount ? kpi('Cash close', 'Closed', 'No drawer count (turned off)')
         : d.shiftClose && !d.shiftClose.countedAt ? kpi('Cash close', 'Not counted', 'Count it on Day close', 'bad')
         : d.shiftClose ? kpi('Cash close', d.shiftClose.differencePaise === 0 ? 'Matched' : `${d.shiftClose.differencePaise > 0 ? 'Over' : 'Short'} ${rs(Math.abs(d.shiftClose.differencePaise))}`, d.shiftClose.reason ?? 'Shift closed', d.shiftClose.differencePaise === 0 ? 'good' : 'bad')
@@ -7047,6 +7060,30 @@ async function exceptionsScreen(day = me.business.shiftDay) {
       ${kpi('Bill numbers', broken.length ? 'Gaps found' : 'Unbroken', broken.length ? 'See below' : `${plural(d.series.length, 'series', 'series')} · FY ${d.fy}`, broken.length ? 'bad' : 'good')}
       ${kpi('Not paid for', rs(npTotal), npItems ? `${plural(npItems, 'item')} sent, no money` : 'Everything sent was paid', npTotal ? 'warn' : 'good')}
       ${kpi('Bar count', d.bar.counts ? (d.bar.missingPaise ? `${rs(d.bar.missingPaise)} missing` : 'Nothing missing') : 'Not counted', d.bar.counts ? plural(d.bar.counts, 'count') : 'Count the bar on Stock', d.bar.counts ? (d.bar.missingPaise ? 'bad' : 'good') : 'warn')}</div>
+    <div class="kpis">${kpi(`Net sales · ${plural(d.sales.bills, 'bill')}`, rs(d.sales.netPaise), change === null ? `${rs(d.sales.totalPaise)} with GST` : `${change >= 0 ? '▲' : '▼'} ${Math.abs(change)}% on last ${new Date(day + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long' })}`)}
+      ${kpi('Money in', rs(modes.reduce((t, m) => t + m.paise, 0)), modes.map((m) => `${modeName[m.mode] ?? m.mode} ${rs(m.paise)}`).join(' · ') || 'No payments')}
+      ${kpi('Exceptions', String(events.length), events.length ? rs(events.reduce((t, e) => t + (e.amountPaise ?? 0), 0)) : 'none', events.length ? 'warn' : '')}
+      ${kpi('Rooms to check', String(roomN), roomN ? 'see Rooms' : 'nothing', roomN ? 'warn' : '')}</div>
+    <div class="dcmain">
+    <section class="panel" style="padding:0;min-width:0" id="exlist"><div class="line" style="flex-wrap:wrap;gap:10px;padding:14px 16px 0"><h2 class="grow" style="margin:0">Exceptions</h2>
+      <span class="quiet small">${plural(events.length, 'exception')}</span></div>
+    <p class="quiet small" style="padding:0 16px">Every void, reprint, cancelled KOT line, discount and complimentary bill, with who and why. Tap a kind to see each one. Nothing here can be changed.</p>
+    ${exGroups.length ? html`<div class="exgs">${exGroups.map((g) => html`<details class="exg" ${exF === g.k || (exF === 'other' && !evKind[g.k]) ? 'open' : ''}><summary><span><span class="status ${tone[g.k] ?? 'mute'}">${kind[g.k] ?? g.k}</span> <span class="quiet small">${g.people.join(', ')}</span></span>
+        <span class="quiet">${plural(g.list.length, 'time')}</span><strong class="num">${g.paise ? rs(g.paise) : ''}</strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+      ${g.list.map((e) => html`<div class="exr"><span>${time(e.at)}</span><span>${e.byName ?? ''}</span><span><strong>${String(e.ref ?? '').split(/,\s*/).map((x, i) => html`${i ? ', ' : ''}${/^[A-Z0-9]+\d{6,}$/.test(x.trim()) ? html`<a href="#/billno/${x.trim()}">${x.trim()}</a>` : x}`)}</strong>${e.reason ? html` · ${e.reason}` : ''}${e.detail ? html`<div class="small quiet">${e.detail}</div>` : ''}</span><span class="num">${e.amountPaise === null ? '' : rs(e.amountPaise)}</span></div>`)}</details>`)}</div>`
+      : html`<p class="quiet" style="padding:0 16px 14px">Nothing in this shift.</p>`}</section>
+      <div class="dcside">
+        <section class="panel"><h2>By person</h2>
+          ${byPerson.length ? html`<div class="scroll"><table class="t"><thead><tr><th>Who</th><th class="num">Cancels</th><th class="num">Voids</th><th class="num">NC</th><th class="num">Total</th></tr></thead><tbody>
+            ${byPerson.map((p) => html`<tr class="${p.cancels + p.orders.size >= 3 ? 'dc-flag' : ''}"><td><strong>${p.name}</strong>${p.cancels + p.orders.size >= 3 ? html` <span class="small" style="color:var(--warn);font-weight:650">· ${p.cancels + p.orders.size} cancels this shift</span>` : ''}</td>
+              <td class="num">${p.cancels + p.orders.size || '—'}</td><td class="num">${p.voids || '—'}</td><td class="num">${p.nc || '—'}</td><td class="num"><strong>${rs(p.paise)}</strong></td></tr>`)}</tbody></table></div>
+            <p class="small quiet" style="margin:6px 0 0">Cancels count against who asked; each one names the manager who approved it in the list below.</p>` : html`<p class="quiet">Nobody cancelled, voided or gave anything free.</p>`}</section>
+        <section class="panel"><h2>Rooms</h2><div class="sums">
+          <div><span>Checked in late</span><strong style="${(d.lateCheckIns ?? []).length ? 'color:var(--warn)' : ''}">${(d.lateCheckIns ?? []).length}</strong></div>
+          <div><span>Checked out without a POS invoice</span><strong style="${(d.noInvoice ?? []).length ? 'color:var(--warn)' : ''}">${(d.noInvoice ?? []).length}</strong></div>
+          <div><span>Booked twice in Djubo</span><strong style="${(d.dupes?.twice ?? []).length ? 'color:var(--bad)' : ''}">${(d.dupes?.twice ?? []).length}</strong></div>
+          <div><span>Booking team advance never received</span><strong style="${(d.teamNotReceived ?? []).length ? 'color:var(--bad)' : ''}">${(d.teamNotReceived ?? []).length}</strong></div></div>
+          ${roomN ? html`<p class="small quiet" style="margin:8px 0 0">Each is listed further down.</p>` : ''}</section></div></div>
     ${ui.npOpen ? html`<section class="panel dc-np"><div class="line"><div class="grow"><h2 style="margin:0">Sent to kitchen or bar, not paid</h2>
         <p class="quiet small" style="margin:4px 0 0">Everything that went out on a KOT this shift and brought in no money, at menu price.</p>
         ${unpaidOld.length || heavy.length ? html`<p class="small" style="margin:6px 0 0;color:var(--warn);font-weight:650">Opened by itself: ${[unpaidOld.length ? `${plural(unpaidOld.length, 'table')} unpaid past 6 hours` : '', heavy.length ? `${heavy.map((p) => p.name).join(', ')} with 3 or more cancels` : ''].filter(Boolean).join(', ')}.</p>` : ''}</div>
@@ -7058,17 +7095,11 @@ async function exceptionsScreen(day = me.business.shiftDay) {
           <td>${x.n ? plural(x.n, x.unit) : html`<span class="quiet">none</span>`}</td><td class="num"><strong style="${x.k === 'unpaid' && x.n ? 'color:var(--bad)' : ''}">${x.n ? rs(x.paise) : '—'}</strong></td>
           <td>${x.n ? (x.stock === 'back' ? html`<span class="status warn">put back · check at count</span>` : html`<span class="status mute">used</span>`) : ''}</td>
           <td class="act">${x.n && x.filter ? html`<button class="btn ghost sm" type="button" data-act="exSee" data-f="${x.filter}">See each</button>` : x.n && x.k === 'unpaid' ? html`<a class="btn ghost sm" href="#/order/${unpaidOld[0].id}">Open ${unpaidOld[0].place}</a>` : ''}</td></tr>`)}</tbody></table></div>
-      <div class="grid2" style="align-items:start">
-        <div class="dc-box"><h3>By person</h3>
-          ${byPerson.length ? html`<div class="scroll"><table class="t"><thead><tr><th>Who</th><th class="num">Cancels</th><th class="num">Voids</th><th class="num">NC</th><th class="num">Total</th></tr></thead><tbody>
-            ${byPerson.map((p) => html`<tr class="${p.cancels + p.orders.size >= 3 ? 'dc-flag' : ''}"><td><strong>${p.name}</strong>${p.cancels + p.orders.size >= 3 ? html` <span class="small" style="color:var(--warn);font-weight:650">· ${p.cancels + p.orders.size} cancels this shift</span>` : ''}</td>
-              <td class="num">${p.cancels + p.orders.size || '—'}</td><td class="num">${p.voids || '—'}</td><td class="num">${p.nc || '—'}</td><td class="num"><strong>${rs(p.paise)}</strong></td></tr>`)}</tbody></table></div>
-            <p class="small quiet" style="margin:6px 0 0">Cancels count against who asked; each one names the manager who approved it in the list below.</p>` : html`<p class="quiet">Nobody cancelled, voided or gave anything free.</p>`}</div>
         <div class="dc-box"><h3>Check these at the stock count</h3>
           <p class="small quiet" style="margin:0 0 6px">Their KOT was cancelled, so the stock went back on the book. If the count finds them short, they were made and thrown away, or taken.</p>
           ${(d.cancelReturns ?? []).length ? html`<ul class="dc-list">${d.cancelReturns.map((x) => html`<li><span>${x.name}</span><strong>${x.qty} ${x.unit} · ${x.store}</strong></li>`)}</ul>
             <a href="#/stock">Open the stock count</a>` : html`<p class="quiet">Nothing put back this shift.</p>`}</div>
-      </div></section>`
+      </section>`
     : html`<section class="panel dc-np dc-np-fold"><div class="grow"><div class="line" style="gap:12px"><h2 style="margin:0">Sent to kitchen or bar, not paid</h2><span class="quiet">${rs(npTotal)} · ${plural(npItems, 'item')}</span></div>
         ${npBar(np, npTotal)}<div class="dc-legend">${np.filter((x) => x.n).map((x) => html`<span style="${x.k === 'unpaid' ? 'color:var(--bad);font-weight:650' : ''}">${x.label} ${rs(x.paise)}</span>`)}</div></div>
         <button class="btn" type="button" data-act="npTog" aria-expanded="false">Open ▼</button></section>`}
@@ -7077,14 +7108,6 @@ async function exceptionsScreen(day = me.business.shiftDay) {
         ${modes.length ? html`<div class="dc-bars">${modes.map((m) => html`<div class="dc-barrow"><span>${modeName[m.mode] ?? m.mode} <span class="quiet">(${m.n})</span></span><span class="dc-track"><span style="width:${Math.max(2, Math.round((m.paise / maxMode) * 100))}%"></span></span><strong class="num">${rs(m.paise)}</strong></div>`)}</div>` : html`<p class="quiet">No payments this shift.</p>`}
         <div class="sums" style="margin-top:10px"><div class="big"><span>Net sales · ${plural(d.sales.bills, 'bill')}</span><span>${rs(d.sales.netPaise)}</span></div><div><span class="quiet">With GST</span><span>${rs(d.sales.totalPaise)}</span></div>
           ${d.sales.ncBills ? html`<div><span class="quiet">NC and complimentary (not in sales)</span><span>${plural(d.sales.ncBills, 'bill')} · ${rs(d.sales.ncMenuPaise)} at menu price</span></div>` : ''}</div></section>
-      <section class="panel"><h2>Exceptions</h2>
-        <div class="dc-tiles">${tile(ev('void').n, 'Void bills', ev('void').paise, 'warn')}${tile(ev('discount').n + df('discount').n, 'Discounts', ev('discount').paise + df('discount').paise, 'warn')}
-          ${tile(ev('kot_cancel').n, 'Cancelled after KOT', ev('kot_cancel').paise, 'warn')}${tile(ev('comp').n, 'Complimentary', ev('comp').paise, 'warn')}
-          ${tile(ev('reprint').n, 'Reprints', undefined, 'warn')}${tile(ev('credit_note').n, 'Credit notes', ev('credit_note').paise, 'warn')}
-          ${tile(ev('pay_change').n, 'Payment type changed', ev('pay_change').paise, 'warn')}${tile(df('tip').n, 'Tips', df('tip').paise, 'good')}
-          ${tile(ev('stock_waste').n, 'Breakage', ev('stock_waste').paise, 'warn')}${tile(ev('stock_count').n, 'Stock count differences', undefined, 'warn')}
-          ${ev('limit_warning').n ? tile(ev('limit_warning').n, 'Billing name limit warnings', undefined, 'warn') : ''}</div>
-        <p class="small quiet" style="margin:8px 0 0">Coloured: happened this shift, see the list below. Grey: none.</p></section>
       <section class="panel"><h2>Cash drawers</h2>
         ${d.drawers?.length ? html`<div class="dc-drawers">${d.drawers.map((x) => html`<div class="dc-drawer"><div class="grow"><strong>${x.holder}${x.acceptedBy ? ` → ${x.acceptedBy}` : ''}</strong>
             <div class="small quiet">${time(x.from)} – ${x.to ? time(x.to) : 'open'} · cash in ${rs(x.cashInPaise)} · out ${rs(x.cashOutPaise)}${x.closeKind === 'takeover' ? ` · ${x.holder} not present, confirmed by ${x.approvedBy ?? 'a manager'}` : ''}${x.reason ? ` · "${x.reason}"` : ''}</div></div>
@@ -7125,21 +7148,16 @@ async function exceptionsScreen(day = me.business.shiftDay) {
       <div class="scroll"><table class="t"><thead><tr><th>Where</th><th>State</th><th class="num">Sent</th><th class="num">Open for</th></tr></thead><tbody>
         ${d.unpaid.map((o) => html`<tr style="${o.old ? 'color:var(--bad)' : ''}"><td><a href="#/order/${o.id}">${o.place}</a>${o.guestName ? html`<div class="small quiet">${o.guestName}</div>` : ''}</td>
           <td>${statusName[o.status]}${o.billNo ? ' · ' + o.billNo : ''}${o.voided ? html`<div class="small">A bill was voided</div>` : ''}</td><td class="num">${rs(o.sentPaise)}</td><td class="num">${hrs(o.hours)}</td></tr>`)}</tbody></table></div></section>` : ''}
-    <section class="panel" style="margin-top:16px;padding:0" id="exlist"><div class="line" style="flex-wrap:wrap;gap:10px;padding:14px 16px 0"><h2 class="grow" style="margin:0">Every exception, by kind</h2>
-      <span class="quiet small">${plural(events.length, 'exception')}</span></div>
-    <p class="quiet small" style="padding:0 16px">Every void, reprint, cancelled KOT line, discount and complimentary bill, with who and why. Tap a kind to see each one. Nothing here can be changed.</p>
-    ${exGroups.length ? html`<div class="exgs">${exGroups.map((g) => html`<details class="exg" ${exF === g.k || (exF === 'other' && !evKind[g.k]) ? 'open' : ''}><summary><span><span class="status ${tone[g.k] ?? 'mute'}">${kind[g.k] ?? g.k}</span> <span class="quiet small">${g.people.join(', ')}</span></span>
-        <span class="quiet">${plural(g.list.length, 'time')}</span><strong class="num">${g.paise ? rs(g.paise) : ''}</strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
-      ${g.list.map((e) => html`<div class="exr"><span>${time(e.at)}</span><span>${e.byName ?? ''}</span><span><strong>${String(e.ref ?? '').split(/,\s*/).map((x, i) => html`${i ? ', ' : ''}${/^[A-Z0-9]+\d{6,}$/.test(x.trim()) ? html`<a href="#/billno/${x.trim()}">${x.trim()}</a>` : x}`)}</strong>${e.reason ? html` · ${e.reason}` : ''}${e.detail ? html`<div class="small quiet">${e.detail}</div>` : ''}</span><span class="num">${e.amountPaise === null ? '' : rs(e.amountPaise)}</span></div>`)}</details>`)}</div>`
-      : html`<p class="quiet" style="padding:0 16px 14px">Nothing in this shift.</p>`}</section>`));
+    `));
   rerender();
 }
 /** The share of each way food left without money, as one bar. */
 const npBar = (np, total) => html`<div class="dc-bar" role="img" aria-label="${np.filter((x) => x.n).map((x) => `${x.label} ${total ? Math.round((x.paise / total) * 100) : 0}%`).join(', ') || 'Nothing'}">${total ? np.filter((x) => x.paise).map((x) => html`<span style="width:${(x.paise / total) * 100}%;background:${x.color}"></span>`) : ''}</div>`;
 actions.npTog = () => { ui.npOpen = !ui.npOpen; rerender(); };
 actions.exSee = (d) => { ui.exF = d.f; rerender(); document.getElementById('exlist')?.scrollIntoView({ behavior: 'smooth' }); };
-actions.exStep = (d) => { const cur = ui.day ?? location.hash.split('/')[2] ?? me.business.shiftDay; go(`#/exceptions/${addDays(cur, Number(d.n))}`); };
+actions.exStep = (d) => { const cur = location.hash.split('/')[2] ?? me.business.shiftDay; go(`#/exceptions/${addDays(cur, Number(d.n))}`); };
 actions.exDay = () => go(`#/exceptions/${ui.day}`);
+actions.exPick = (d, el) => { const v = el?.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) go(`#/exceptions/${v}`); };
 actions.exCopy = async () => {
   try { await navigator.clipboard.writeText(ui.exSummary); flash = { kind: 'ok', text: 'Day summary copied. Paste it into WhatsApp.' }; }
   catch { flash = { kind: 'warn', text: `Copy this summary: ${ui.exSummary.replace(/\n/g, ' · ')}` }; }
@@ -7279,6 +7297,7 @@ actions.tablesSave = async () => {
 };
 actions.tablesClear = async () => { if (!confirm('Clear all rooms and tables? The counter then shows the tables used lately.')) return; await api('PUT', B() + '/tables', { sections: [] }); flash = { kind: 'ok', text: 'Cleared.' }; route(); };
 // Settings home (4 Dec 2026, from the Back office mock): the settings in 4 groups, each with a line on what it holds.
+const SET_ICON = { 'Menu': html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3v8a3 3 0 0 0 6 0V3M7 3v18M17 3c-2 0-3 3-3 7h3v11"/></svg>`, 'Rooms and tables': html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6M3 18h18M3 14h18M7 10V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v3"/></svg>`, 'Money': html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/></svg>`, 'People and devices': html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-3.5 3-6 7-6s7 2.5 7 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M22 20c0-3-2-5.2-5-5.8"/></svg>` };
 const SETTINGS_GROUPS = [['Menu', [['menu', 'The items, prices and tax'], ['categories', 'Groups of items, serve-in times'], ['addons', 'Extras on an item'], ['stations', 'Kitchen and bar printers and screens']]],
   ['Rooms and tables', [['tables', 'Sections, tables, rooms and dorms'], ['bookings', 'Rates, Djubo, booking mail']]],
   ['Money', [['entities', 'GST names and bill limits'], ['accounts', 'Where UPI payments go'], ['cash', 'Float and the day close'], ['reasons', 'Void, discount and other reasons']]],
@@ -7287,10 +7306,17 @@ async function settingsScreen(tab = '') {
   const tabs = [['menu', 'Menu', 'menu.edit'], ['categories', 'Categories', 'menu.edit'], ['addons', 'Add-ons', 'menu.edit'], ['stations', 'Stations', 'menu.edit'], ['tables', 'Rooms and tables', 'menu.edit'], ['reasons', 'Reasons', 'menu.edit'], ['entities', 'Billing names', 'entities.edit'], ['accounts', 'UPI accounts', 'entities.edit'],
     ['bookings', 'Rooms and bookings', 'menu.edit'], ['whatsapp', 'WhatsApp', 'whatsapp.edit'], ['staff', 'Staff and PINs', 'staff.manage'], ['cash', 'Cash and day close', 'drawer.float'], ['device', 'This device', 'staff.manage']].filter((t) => can(t[2]));
   if (!tab && tabs.length > 1) {
-    paint(shell('#/settings', html`${pageHead('Settings', 'Changes here reach every counter device at once.')}
-      <div class="sgrid">${SETTINGS_GROUPS.map(([g, it]) => [g, it.filter(([k]) => tabs.some((t) => t[0] === k))]).filter(([, it]) => it.length).map(([g, it]) => html`<section class="sgc"><h2>${g}</h2>
-        ${it.map(([k, sub]) => html`<a href="#/settings/${k}"><span><b>${tabs.find((t) => t[0] === k)[1]}</b><small>${sub}</small></span><span aria-hidden="true">›</span></a>`)}</section>`)}</div>
-      <p class="small quiet" style="margin-top:12px">You see only what your role can change.</p>`));
+    rerender = () => {
+      const q = (ui.setQ ?? '').trim().toLowerCase();
+      const hit = (k, sub) => !q || `${tabs.find((t) => t[0] === k)[1]} ${sub}`.toLowerCase().includes(q);
+      const groups = SETTINGS_GROUPS.map(([g, it]) => [g, it.filter(([k, sub]) => tabs.some((t) => t[0] === k) && hit(k, sub))]).filter(([, it]) => it.length);
+      paint(shell('#/settings', html`${pageHead('Settings', 'Changes here reach every counter device at once.', html`<div class="acts"><input class="in" type="search" data-model="setQ" data-live value="${ui.setQ ?? ''}" placeholder="Search settings" aria-label="Search settings" style="width:260px"></div>`)}
+        <div class="sgrid">${groups.map(([g, it]) => html`<section class="sgc"><h2><span class="sgi" aria-hidden="true">${SET_ICON[g] ?? ''}</span>${g}</h2>
+          ${it.map(([k, sub]) => html`<a href="#/settings/${k}"><span><b>${tabs.find((t) => t[0] === k)[1]}</b><small>${sub}</small></span><span aria-hidden="true">›</span></a>`)}</section>`)}</div>
+        ${groups.length ? '' : html`<p class="quiet">No setting matches “${ui.setQ}”.</p>`}
+        <p class="small quiet" style="margin-top:12px">You see only what your role can change.</p>`));
+    };
+    rerender();
     return;
   }
   if (!tabs.some((t) => t[0] === tab)) tab = tabs[0][0];
