@@ -75,7 +75,8 @@ describe('room invoices to Bookr', () => {
     await ok(counter.post(`${B}/stays/${st2}/check-out`));
     const ota = (await msgs(businessId, 'room_invoice')).find((m: any) => m.stayId === st2);
     expect(ota.account.lines.map((l: any) => [l.kind, l.amountPaise, l.ota ?? null])).toEqual([['rent', 180_000, null], ['paid_to_ota', -180_000, 'MakeMyTrip']]);
-    expect(ota).toMatchObject({ source: 'djubo', channel: 'MakeMyTrip' });
+    expect(ota).toMatchObject({ source: 'djubo', channel: 'MakeMyTrip', bookings: [{ bookingNo: 'DJ-2', ota: 'MakeMyTrip', otaBookingId: null }] });
+    expect(inv[0].bookings[0]).toMatchObject({ bookingNo: 'DJ-1', ota: null, otaBookingId: null });
 
     // 3. A room credit note.
     const invId = (await q('SELECT id FROM room_invoices WHERE stay_id = ?', st1))[0].id;
@@ -144,6 +145,19 @@ describe('room invoices to Bookr', () => {
     await q("UPDATE outbox SET body = json_remove(json_remove(body, '$.v'), '$.account') WHERE business_id = ? AND kind = 'room_invoice'", businessId);
     expect(await queueRoomMessages(env.DB, businessId)).toBe(1);
     expect(await queueRoomMessages(env.DB, businessId)).toBe(0);
-    expect((await msgs(businessId, 'room_invoice'))[0]).toMatchObject({ v: 2, account: { lines: [{ kind: 'rent', byHand: true, enteredBy: 'Ravi' }, { kind: 'receipt' }] } });
+    expect((await msgs(businessId, 'room_invoice'))[0]).toMatchObject({ v: 3, account: { lines: [{ kind: 'rent', byHand: true, enteredBy: 'Ravi' }, { kind: 'receipt' }] } });
+  });
+});
+
+describe('otaOf', () => {
+  it('names the OTA from the channel, else from the OTA booking id', async () => {
+    const { otaOf } = await import('../src/room-messages');
+    expect(otaOf('MAKE MY TRIP', null)).toBe('MakeMyTrip');
+    expect(otaOf('MyBiz', 'NH1')).toBe('MakeMyTrip');
+    expect(otaOf('GOIBIBO', null)).toBe('Goibibo');
+    expect(otaOf('CLEARTRIP', null)).toBe('Cleartrip');
+    expect(otaOf('Direct', null)).toBe(null);
+    expect(otaOf('HOSTEL WORLD/BOOKER', null)).toBe(null);
+    expect(otaOf(null, 'GH123')).toBe('Goibibo');
   });
 });

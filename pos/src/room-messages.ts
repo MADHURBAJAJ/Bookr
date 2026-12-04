@@ -30,7 +30,7 @@ import type { Env } from './types';
 
 export const ROOM_KINDS = ['room_invoice', 'room_credit_note', 'room_no_invoice'] as const;
 /** The room messages' version: 2 added who entered rent by hand (4 Dec 2026). */
-export const ROOM_V = 2;
+export const ROOM_V = 3;
 export const roomsOn = (env: Env) => env.BOOKR_ROOMS === '1';
 
 const PENDING_NOTE = 'Advance (booking team), pending confirmation';
@@ -40,13 +40,32 @@ type Entry = { id: string; kind: string; amount_paise: number; at: number; note:
   payment_id: string | null; mode: string | null; via: string | null; receipt_no: string | null; advance_id: string | null; booking_id: string | null;
   booking_no: string | null; room: string; cancelled: number; other_id: string | null; other_name: string | null; other_kind: string | null; by_name: string | null };
 
-/** The stay's bookings (and its group's), as Bookr knows them: number, source, channel. */
+/** Which OTA sold a booking, from Djubo's channel or the MakeMyTrip / Goibibo copy's id (NH… is MakeMyTrip, GH… Goibibo). */
+export function otaOf(channel: string | null, otaId: string | null): 'MakeMyTrip' | 'Goibibo' | 'Cleartrip' | null {
+  const c = (channel ?? '').toUpperCase().replace(/\s+/g, '');
+  if (c.includes('GOIBIBO')) return 'Goibibo';
+  if (c.includes('MAKEMYTRIP') || c.includes('MYBIZ')) return 'MakeMyTrip';
+  if (c.includes('CLEARTRIP')) return 'Cleartrip';
+  if (otaId?.startsWith('GH')) return 'Goibibo';
+  if (otaId?.startsWith('NH')) return 'MakeMyTrip';
+  return null;
+}
+
+/** The stay's bookings (and its group's), as Bookr knows them: number, source, channel, the OTA and its booking id. */
 export async function stayBookingsOf(db: DB, stayId: string) {
-  const rows = await all<{ ext_ref: string; source: string; channel: string | null; status: string; check_in: string | null; check_out: string | null }>(db,
-    `SELECT DISTINCT k.ext_ref, k.source, k.channel, k.status, k.check_in, k.check_out FROM bookings k
+  const rows = await all<{ ext_ref: string; source: string; channel: string | null; status: string; check_in: string | null; check_out: string | null;
+    ota_id: string | null; ota_channel: string | null }>(db,
+    `SELECT DISTINCT k.ext_ref, k.source, k.channel, k.status, k.check_in, k.check_out,
+       CASE WHEN k.source = 'mmt' THEN coalesce(k.ota_ref, k.ext_ref) ELSE coalesce(k.ota_ref,
+         (SELECT coalesce(m.ota_ref, m.ext_ref) FROM bookings m WHERE m.source = 'mmt' AND (m.id = k.match_id OR m.match_id = k.id) LIMIT 1)) END AS ota_id,
+       (SELECT m.channel FROM bookings m WHERE m.source = 'mmt' AND (m.id = k.match_id OR m.match_id = k.id) LIMIT 1) AS ota_channel
+     FROM bookings k
      WHERE k.stay_id IN (SELECT id FROM stays WHERE id = ?1 OR group_stay_id = ?1) ORDER BY k.check_in, k.source, k.ext_ref`, stayId);
-  const bookings = rows.map((r) => ({ bookingNo: r.ext_ref, source: r.source === 'mmt' ? 'makemytrip' : r.source, channel: r.channel, status: r.status,
-    checkIn: r.check_in, checkOut: r.check_out }));
+  const bookings = rows.map((r) => {
+    const ota = otaOf(r.channel, r.ota_id) ?? otaOf(r.ota_channel, null);
+    return { bookingNo: r.ext_ref, source: r.source === 'mmt' ? 'makemytrip' : r.source, channel: r.channel, status: r.status,
+      checkIn: r.check_in, checkOut: r.check_out, ota, otaBookingId: ota ? r.ota_id : null };
+  });
   const live = bookings.filter((b) => b.status !== 'cancelled');
   const pick = live.length ? live : bookings;
   // Djubo's booking first (it has the advance and the GST); a stay with neither is the desk's (a walk-in or a reservation here).
