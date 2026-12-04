@@ -142,7 +142,9 @@ async function billHistory(db: DB, bid: string, id: string) {
   const state = b.status === 'void' ? 'Voided' : cnPaise >= b.total_paise ? 'Credit note · nothing left' : b.status === 'settled' ? 'Paid' : 'Not paid yet';
   return { kind: 'bill' as const, id: b.id, no: b.bill_no, state, place: b.place, guest: b.guest_name, totalPaise: b.total_paise, paidPaise, creditNotePaise: cnPaise,
     items: lines.map((l) => `${l.qty} × ${l.name}`), by: b.printed_by, steps, links,
-    checkDay: b.status === 'void' ? null : pays[0]?.shift_day ?? b.shift_day };
+    checkDay: b.status === 'void' ? null : pays[0]?.shift_day ?? b.shift_day,
+    // The payments, so the owner can change a payment mode from here (4 Dec 2026).
+    payments: b.status === 'void' ? [] : pays.map((p) => ({ id: p.id, mode: p.mode, amountPaise: p.total })) };
 }
 
 async function receiptHistory(db: DB, bid: string, id: string) {

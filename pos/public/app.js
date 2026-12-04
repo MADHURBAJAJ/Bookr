@@ -3278,9 +3278,9 @@ actions.rcGo = async () => {
   flash = { kind: 'ok', text: `${x.receiptNo ?? 'Receipt'} cancelled: ${rs(x.totalPaise)} is off the bill and off today's money.` };
   route();
 };
-/** A receipt's number, struck through and marked when it was cancelled; a Cancel button for managers otherwise. */
+/** A receipt's number, struck through and marked when it was cancelled; Print, and Open: its page, where it is changed or cancelled (4 Dec 2026). */
 const rcTag = (cancelled) => (cancelled ? html` <span class="status bad">CANCELLED</span>` : '');
-const rcBtn = (sid, cancelled) => html`${sid && can('debtors.receive') ? html` <button class="btn sm ghost" type="button" data-act="rcPrint" data-id="${sid}" title="Print this receipt again (marked COPY)">Print</button>` : ''}${sid && !cancelled && can('receipts.cancel') ? html` <button class="btn sm ghost" type="button" data-act="rcAsk" data-id="${sid}">Cancel</button>` : ''}`;
+const rcBtn = (sid, cancelled) => html`${sid && can('debtors.receive') ? html` <button class="btn sm ghost" type="button" data-act="rcPrint" data-id="${sid}" title="Print this receipt again (marked COPY)">Print</button>` : ''}${sid ? html` <a class="btn sm ghost" href="#/history/receipt/${sid}" title="Change payment mode or cancel it there">Open</a>` : ''}`;
 /** Print a receipt again (28 Nov 2026): marked COPY, and CANCELLED if it was; logged as a reprint. */
 actions.rcPrint = async (d) => {
   const r = await api('GET', `${B()}/receipts/${d.id}/slip`);
@@ -3948,9 +3948,11 @@ function historyView(h) {
     <ol class="h-tl">${steps}</ol>
     ${h.links.length ? html`<div class="h-links small">See also: ${h.links.map((l, i) => html`${i ? ', ' : ''}${HIST_KIND[l.kind]} ${linkTo(l)}`)}</div>` : ''}
     ${bookrBox}
-    ${h.kind === 'receipt' && me.staff.role === 'owner' ? (h.payments ?? []).filter((p) => ['cash', 'upi', 'card'].includes(p.mode)).map((p) => html`<div class="row between h-pay"><span>${PAY_NAME[p.mode]} ${rs(p.amountPaise)}</span>
+    ${(h.kind === 'receipt' || h.kind === 'bill') && me.staff.role === 'owner' ? (h.payments ?? []).filter((p) => ['cash', 'upi', 'card'].includes(p.mode)).map((p) => html`<div class="row between h-pay"><span>${PAY_NAME[p.mode]} ${rs(p.amountPaise)}</span>
       ${ui.pc?.id === p.id ? '' : html`<button class="btn sm ghost" type="button" data-act="pcAsk" data-id="${p.id}" data-m="${p.mode}" data-amt="${p.amountPaise}">Change payment mode</button>`}</div>`) : ''}
-    ${h.kind === 'receipt' && ui.pc && (h.payments ?? []).some((p) => p.id === ui.pc.id) ? pcForm(null) : ''}
+    ${ui.pc && (h.payments ?? []).some((p) => p.id === ui.pc.id) ? pcForm(null) : ''}
+    ${h.kind === 'bill' ? html`<div class="row"><a class="btn sm" href="#/done/${h.id}">Open the bill screen</a><span class="small quiet">Print a copy, give money back</span></div>` : ''}
+    ${h.kind === 'receipt' && h.state !== 'Cancelled' && can('receipts.cancel') ? html`<div class="row"><button class="btn sm danger" type="button" data-act="rcAsk" data-id="${h.id}">Cancel receipt</button></div>` : ''}
     ${(h.kind === 'invoice' || h.kind === 'receipt') && h.stayId ? html`<p class="small" style="margin:0"><button type="button" class="linkbtn" data-act="counterBill" data-id="${h.stayId}">Open the room bill</button></p>` : ''}</div>`;
 }
 actions.goBack = () => { if (history.length > 1) history.back(); else location.hash = '#/'; };
@@ -4310,10 +4312,8 @@ async function paymentsScreen(tab = '') {
             : sel.modes.every((m) => m.mode === 'cash') && sel.modes.length ? html`<p class="small quiet">Cash: counted in the Cash book, no proof needed.</p>`
             : html`<div class="sp-proof empty">No screenshot or slip yet. Desk staff upload it in the Staff app, Payment proof.</div>`}
           ${[...sel.differences, ...sel.missing].length ? html`<div class="msg bad" style="display:block;margin:0">${[...sel.differences, ...sel.missing].map((x) => html`<div>${x}</div>`)}</div>` : ''}
-          ${me.staff.role === 'owner' ? (sel.pays ?? []).filter((m) => m.paymentId && ['cash', 'upi', 'card'].includes(m.mode)).map((m) => html`<div class="sp-row"><span>${PROOF_MODE[m.mode] ?? m.mode} ${rs(m.totalPaise ?? m.amountPaise)}</span>
-            ${ui.pc?.id === m.paymentId ? '' : html`<button class="btn sm ghost" type="button" data-act="pcAsk" data-id="${m.paymentId}" data-m="${m.mode}" data-amt="${m.totalPaise ?? m.amountPaise}">Change payment mode</button>`}</div>`) : ''}
-          ${ui.pc && (sel.pays ?? []).some((m) => m.paymentId === ui.pc.id) ? pcForm(null) : ''}
-          <div class="row">${sel.billNo && sel.kind !== 'receipt' ? html`<a class="btn" href="#/done/${sel.key}">Open the bill</a>` : sel.kind === 'receipt' ? html`<a class="btn" href="#/history/receipt/${sel.key}">Open the receipt</a>` : ''}</div></div></aside>`;
+          <div class="row">${sel.billNo && sel.kind !== 'receipt' ? html`<a class="btn" href="#/done/${sel.key}">Open the bill</a>` : sel.kind === 'receipt' ? html`<a class="btn" href="#/history/receipt/${sel.key}">Open the receipt</a>` : ''}</div>
+          <p class="small quiet" style="margin:0">To change a payment mode or cancel a receipt, open it.</p></div></aside>`;
     })() : '';
     const body0 = p.mode === 'one' ? html`<section class="panel">${tableOf(shifts[0])}</section>${earlierOf(shifts[0])}`
       : shifts.map((x) => html`<section class="panel"><div class="row between" style="margin-bottom:6px"><h2>${shiftName(x.d.day)} shift</h2>
