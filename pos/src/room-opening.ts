@@ -204,3 +204,17 @@ export async function queueOpening(db: DB, bid: string, asOf = OPENING_AS_OF) {
   else await stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'room_opening', ?, ?)", newId(), bid, body, now()).run();
   return { lines, totals: openingTotals(lines), replaced: !!waiting };
 }
+
+/** On the timer: queues the opening once for a business that had stays by then and has none queued. */
+export async function openingAll(db: DB) {
+  const bs = await all<{ id: string }>(db, `SELECT b.id FROM businesses b WHERE b.status = 'active'
+    AND EXISTS (SELECT 1 FROM stays s WHERE s.business_id = b.id AND s.check_in <= ?)
+    AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.business_id = b.id AND o.kind = 'room_opening')`, OPENING_AS_OF);
+  for (const b of bs) await queueOpening(db, b.id).catch((e) => console.error('room opening', b.id, e));
+}
+
+/** A payout by the as-of day changes the opening's ota_due: the one still waiting is rebuilt (one already sent is not). */
+export async function openingAfterPayout(db: DB, bid: string, payoutDay: string) {
+  if (payoutDay > OPENING_AS_OF) return;
+  if (await one(db, "SELECT 1 FROM outbox WHERE business_id = ? AND kind = 'room_opening' AND sent_at IS NULL", bid)) await queueOpening(db, bid);
+}

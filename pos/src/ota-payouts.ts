@@ -9,6 +9,7 @@ import PostalMime, { type Email } from 'postal-mime';
 import { all, newId, now, stmt, type DB } from '../../src/db';
 import { mailRows, paiseOf } from './booking-readers';
 import type { Env } from './types';
+import { openingAfterPayout } from './room-opening';
 
 export const PAYOUT_SUBJECT = /Payment\s*\(Wire\)\s*Confirmation/i;
 export const isPayoutMail = (mail: Pick<Email, 'subject'>) => PAYOUT_SUBJECT.test(mail.subject ?? '');
@@ -115,6 +116,7 @@ export async function queuePayout(env: Env, bid: string, mailId: string, mail: E
       newId(), bid, JSON.stringify(body), now()).run();
     queued += r.meta.changes ?? 0;
   }
+  if (queued) await openingAfterPayout(env.DB, bid, p.payoutDay);
   const total = p.rows.reduce((s, r) => s + r.netPaise, 0);
   return { status: 'read' as const, note: `Payout ${p.utr} of ${p.payoutDay}: ${p.rows.length} lines${brands.length > 1 ? ` (${brands.join(', ')})` : ''}`
     + `${missing ? `, ${missing} with no voucher here` : ''}${total !== p.amountPaise ? `; lines add to ${total / 100}, the bank ${p.amountPaise / 100}` : ''}; ${queued} to Bookr.` };
