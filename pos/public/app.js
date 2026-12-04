@@ -3979,7 +3979,7 @@ function historyView(h) {
   ].filter(Boolean);
   const hint = h.kind === 'bill' ? 'Print a copy or give money back on the bill screen.' : '';
   const actCard = acts.length || hint ? html`<section class="card h-side"><h3>Actions</h3><div class="h-acts">${acts}</div>${hint ? html`<p class="small quiet">${hint}</p>` : ''}
-    ${pays.length && mayChange ? html`<p class="small quiet">Change payment mode: until that cash is handed over. After the day closes, in Bookr.</p>` : ''}</section>` : '';
+    ${pays.length && mayChange ? html`<p class="small quiet">Change payment mode: cash until that cash is handed over; UPI and card until the day closes. After the day closes, in Bookr.</p>` : ''}</section>` : '';
   return html`<div class="h-page"><div class="h-top"><button type="button" class="btn sm" data-act="goBack">‹ Back</button>
       <div class="h-title"><span class="small quiet">${HIST_KIND[h.kind]}</span><h1>${h.no}</h1></div><span class="status ${HIST_TONE(h.state)}">${h.state}</span>
       ${h.totalPaise ? html`<span class="h-amt">${rs(h.totalPaise)}</span>` : ''}</div>

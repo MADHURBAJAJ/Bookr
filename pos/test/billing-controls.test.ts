@@ -99,5 +99,8 @@ describe('billing controls', () => {
     const r = await owner.post(`${B}/payments/${pay.id}/change`, { mode: 'cash', reason: 'Back to cash' });
     expect(r.status).toBe(409);
     expect(r.json.error).toMatch(/handed over/);
+    // UPI to card does not touch the drawer: still allowed after the hand-over, until the day closes.
+    await ok(owner.post(`${B}/payments/${pay.id}/change`, { mode: 'card', cardLast4: '4242', cardApproval: '123456', reason: 'Was a card' }));
+    expect((await ok(owner.get(`${B}/bills/${bill.id}`))).bill.payments[0]).toMatchObject({ mode: 'card' });
   });
 });

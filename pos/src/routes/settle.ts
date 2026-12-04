@@ -574,7 +574,8 @@ settleRoutes.post(`${B}/payments/:id/change`, requireAction('bills.settle'), asy
   // Once the bill or receipt has gone to Bookr (4 Dec 2026): only while the cash of that time has not been handed
   // over or counted, and Bookr is told with payment_method_changed. Before that, the waiting message is changed instead.
   const sentAlready = await one(db, "SELECT 1 FROM outbox WHERE business_id = ? AND kind IN ('bill_settled', 'receipt') AND sent_at IS NOT NULL AND body LIKE ?", bid, `%${id}%`);
-  if (sentAlready) {
+  // Only a change to or from cash touches the drawer, so only that is stopped by the hand-over (UPI ↔ card is not; 4 Dec 2026).
+  if (sentAlready && (p.mode === 'cash' || next.mode === 'cash')) {
     // Who may: the owner, and the people the owner switched on in Settings › Staff and PINs (4 Dec 2026). The approval
     // above already checked that the person (or whoever typed their PIN) has Change payment mode.
     const at = (await one<{ at: number }>(db, 'SELECT at FROM payments WHERE id = ?', id))!.at;

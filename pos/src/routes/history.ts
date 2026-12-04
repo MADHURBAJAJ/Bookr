@@ -59,7 +59,8 @@ async function bookrCheck(env: Env, bid: string, day: string, startHour: number,
 async function payOut(db: DB, bid: string, p: { id: string; mode: string; amount: number; acc: string | null; last4: string | null }) {
   const x = await one<{ at: number; shift_day: string }>(db, 'SELECT at, shift_day FROM payments WHERE id = ?', p.id);
   const dayClosed = !!x && !!(await one(db, 'SELECT 1 FROM shift_closes WHERE business_id = ? AND shift_day = ?', bid, x.shift_day));
-  const handed = !!x && !!(await one(db, 'SELECT 1 FROM drawers WHERE business_id = ? AND opened_at <= ? AND closed_at IS NOT NULL AND closed_at > ?', bid, x.at, x.at));
+  // Only cash is in the drawer: a UPI or card payment can still change between UPI and card after the hand-over (4 Dec 2026).
+  const handed = !!x && p.mode === 'cash' && !!(await one(db, 'SELECT 1 FROM drawers WHERE business_id = ? AND opened_at <= ? AND closed_at IS NOT NULL AND closed_at > ?', bid, x.at, x.at));
   return { id: p.id, mode: p.mode, amountPaise: p.amount, account: p.mode === 'upi' ? p.acc : p.mode === 'card' && p.last4 ? `card …${p.last4}` : null, dayClosed, handedOver: handed };
 }
 
