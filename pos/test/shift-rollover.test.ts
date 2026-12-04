@@ -70,7 +70,11 @@ describe('shift rollover', () => {
     // Marked counted for Bookr (2 Dec 2026): drawerCounted with the counted amount.
     expect((await q("SELECT json_extract(body, '$.drawerCounted') AS d, json_extract(body, '$.countedPaise') AS c FROM outbox WHERE business_id = ? AND kind = 'shift_closed' AND json_extract(body, '$.countedWithDrawer') IS NOT NULL", s.businessId))[0])
       .toMatchObject({ d: 1, c: expect.any(Number) });
-    daily = await ok(owner.get(`${B}/reports/daily-check?day=${day}`));
+    // As a correction of the close Bookr already has (4 Dec 2026), keeping that close's bill totals.
+    const fixed = JSON.parse((await q("SELECT body FROM outbox WHERE business_id = ? AND kind = 'shift_closed' AND json_extract(body, '$.countedWithDrawer') IS NOT NULL", s.businessId))[0].body);
+    expect(fixed).toMatchObject({ shiftDay: day, correction: true, correctionReason: 'Drawer counted after the day closed by itself.', drawerCounted: true,
+      billsSettled: 1, openBills: [expect.objectContaining({ billNo: open.billNo })] });
+    daily =await ok(owner.get(`${B}/reports/daily-check?day=${day}`));
     expect(daily.shiftClose.countedAt).toBeGreaterThan(0);
     expect(daily.drawers.length).toBeGreaterThan(0);
 

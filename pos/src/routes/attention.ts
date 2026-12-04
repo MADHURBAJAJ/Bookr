@@ -61,7 +61,11 @@ attentionRoutes.get(`${B}/attention`, async (c) => {
   }
   if (may('shift.close')) {
     const [rej, fail_] = await Promise.all([
-      all<{ kind: string; err: string }>(db, `SELECT kind, last_error AS err FROM outbox WHERE business_id = ? AND sent_at > ? AND last_error LIKE 'Rejected%' ORDER BY sent_at DESC LIMIT 5`, bid, t - 3 * 86_400_000),
+      // A rejected day close that a later one for the same day put right (stored by Bookr) is no longer a problem.
+      all<{ kind: string; err: string }>(db, `SELECT r.kind, r.last_error AS err FROM outbox r WHERE r.business_id = ? AND r.sent_at > ? AND r.last_error LIKE 'Rejected%'
+        AND NOT (r.kind = 'shift_closed' AND EXISTS (SELECT 1 FROM outbox o WHERE o.business_id = r.business_id AND o.kind = 'shift_closed' AND o.created_at > r.created_at
+          AND o.sent_at IS NOT NULL AND o.last_error IS NULL AND json_extract(o.body, '$.shiftDay') = json_extract(r.body, '$.shiftDay')))
+        ORDER BY r.sent_at DESC LIMIT 5`, bid, t - 3 * 86_400_000),
       one<{ n: number }>(db, 'SELECT count(*) AS n FROM outbox WHERE business_id = ? AND sent_at IS NULL AND attempts > 2', bid)]);
     const items: Item[] = [
       ...rej.map((r) => ({ tone: 'bad' as const, title: 'A message was rejected by Bookr', sub: r.err.replace(/^Rejected by Bookr:\s*/, ''), href: '#/shift', go: 'See why' })),

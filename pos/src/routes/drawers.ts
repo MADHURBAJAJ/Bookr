@@ -128,6 +128,7 @@ export function countResult(data: Record<string, unknown>, countedPaise: number,
 }
 
 /** Only the latest day closed by itself while the drawer was open is counted with it (2 Dec 2026); older ones stay not counted. */
+export const COUNTED_LATER = 'Drawer counted after the day closed by itself.';
 const LATEST = 'SELECT max(closed_at) FROM shift_closes WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at > ?';
 
 /** Statements that close a drawer with its count, and mark the day closed by itself meanwhile as counted with it. */
@@ -138,13 +139,17 @@ export function closeDrawerStmts(db: DB, bid: string, dr: DrawerRow, close: { ki
       closed_by = ?, accepted_by = ?, approved_by = ?, shift_day = ? WHERE id = ? AND closed_at IS NULL`,
       close.t, close.kind, JSON.stringify(close.counted), close.countedPaise, close.expected, close.diff, close.reason, close.by, close.acceptedBy ?? null,
       close.approvedBy ?? null, close.shiftDay ?? null, dr.id),
-    // A day that closed by itself while this drawer was open is counted now, with this drawer (24 Nov 2026).
+    // A day that closed by itself while this drawer was open is counted now, with this drawer (24 Nov 2026). Bookr already
+    // has that day's close (sent uncounted at the shift's hour) and keeps only one per day, so (4 Dec 2026) the count goes
+    // as a correction of it: the first close's message with the count laid over it, so its bill totals are kept.
     stmt(db, `INSERT INTO outbox (id, business_id, kind, body, created_at)
       SELECT lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-8' || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))),
-        ?, 'shift_closed', json_object('shiftDay', shift_day, 'closedAt', closed_at, 'closedBy', ?, 'auto', json('true'), 'drawerCounted', json('true'), 'countedPaise', ?,
-        'expectedPaise', ?, 'differencePaise', ?, 'differenceReason', ?, 'countedWithDrawer', ?), ?
-      FROM shift_closes WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at = (${LATEST})`,
-      bid, close.byName, close.countedPaise, close.expected, close.diff, close.reason, dr.id, close.t, bid, bid, dr.opened_at),
+        ?, 'shift_closed', json_patch(coalesce((SELECT o.body FROM outbox o WHERE o.business_id = x.business_id AND o.kind = 'shift_closed'
+            AND json_extract(o.body, '$.shiftDay') = x.shift_day AND json_extract(o.body, '$.drawerCounted') = 0 ORDER BY o.created_at LIMIT 1), '{}'),
+          json_object('shiftDay', x.shift_day, 'closedAt', x.closed_at, 'closedBy', ?, 'auto', json('true'), 'drawerCounted', json('true'), 'countedPaise', ?,
+          'expectedPaise', ?, 'differencePaise', ?, 'differenceReason', ?, 'countedWithDrawer', ?, 'correction', json('true'), 'correctionReason', ?)), ?
+      FROM shift_closes x WHERE x.business_id = ? AND x.auto = 1 AND x.counted_at IS NULL AND x.closed_at = (${LATEST})`,
+      bid, close.byName, close.countedPaise, close.expected, close.diff, close.reason, dr.id, COUNTED_LATER, close.t, bid, bid, dr.opened_at),
     stmt(db, `UPDATE shift_closes SET counted_at = ?, counted = ?, counted_paise = ?, expected_paise = ?, difference_paise = ?, difference_reason = ?, closed_by = ?,
       opening_float_paise = ? WHERE business_id = ? AND auto = 1 AND counted_at IS NULL AND closed_at = (${LATEST})`,
       close.t, JSON.stringify(close.counted), close.countedPaise, close.expected, close.diff, close.reason, close.by, dr.opening_paise, bid, bid, dr.opened_at),
