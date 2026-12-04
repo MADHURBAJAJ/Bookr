@@ -103,8 +103,8 @@ export async function fileRoomMessage(db: DB, bid: string, id: string, kind: str
       return { ok: true, post: null };
     }
     if (kind === 'ota_payout') {
-      const ref = s(body, 'ref')!, day = s(body, 'payoutDate')!;
-      if (!isDay(day)) throw new RoomMsgError('payoutDate must be a date.');
+      const ref = s(body, 'ref')!, day = s(body, body.payoutDay !== undefined ? 'payoutDay' : 'payoutDate')!;
+      if (!isDay(day)) throw new RoomMsgError('payoutDay must be a date.');
       const amount = n(body, 'amountPaise')!;
       if (amount <= 0) throw new RoomMsgError('amountPaise must be above zero.');
       const ota = s(body, 'ota')!;
@@ -358,45 +358,79 @@ export async function roomCounts(db: DB, bid: string, day: string) {
 type PayoutLine = Obj & { otaBookingId?: string | null; grossPaise?: number; commissionPaise?: number; gstOnCommissionPaise?: number; tcsPaise?: number; tdsPaise?: number;
   otherPaise?: number; otherLabel?: string; netPaise?: number };
 
-/** An OTA payout's voucher lines besides the bank (Dr deductions, Cr the OTA's debtor per booking), checked against the bank amount. */
-export async function otaPayoutLines(db: DB, bid: string, ref: string, bankPaise: number, bk: Books): Promise<{ lines: Line[]; ota: string; n: number }> {
-  const p = await one<{ ota: string; amount_paise: number; body: string; voucher_id: string | null }>(db,
-    'SELECT ota, amount_paise, body, voucher_id FROM pos_ota_payouts WHERE business_id = ? AND ref = ?', bid, ref);
+type PayoutRow = { ref: string; ota: string; utr: string | null; amount_paise: number; payout_day: string; body: string; voucher_id: string | null };
+const vi = (x: unknown) => (typeof x === 'number' && Number.isSafeInteger(x) ? x : 0);
+/** What reached the bank for this payout: the whole credit when the mail says it (a mail can carry two brands), else its own amount. */
+const bankOf = (ps: PayoutRow[]) => {
+  const b = ps.map((p) => (JSON.parse(p.body) as Obj).bankAmountPaise).find((x) => typeof x === 'number' && Number.isSafeInteger(x)) as number | undefined;
+  return b ?? ps.reduce((a, p) => a + p.amount_paise, 0);
+};
+/** The payout and the others of its mail (same UTR, other brand), not booked yet. */
+async function payoutGroup(db: DB, bid: string, ref: string): Promise<PayoutRow[]> {
+  const p = await one<PayoutRow>(db, 'SELECT ref, ota, utr, amount_paise, payout_day, body, voucher_id FROM pos_ota_payouts WHERE business_id = ? AND ref = ?', bid, ref);
   if (!p) throw new RoomMsgError('No such OTA payout from the POS.');
   if (p.voucher_id) throw new RoomMsgError('This payout is booked already.');
-  if (p.amount_paise !== bankPaise) throw new RoomMsgError('The payout amount differs from the bank line.');
+  if (!p.utr) return [p];
+  return all<PayoutRow>(db, 'SELECT ref, ota, utr, amount_paise, payout_day, body, voucher_id FROM pos_ota_payouts WHERE business_id = ? AND utr = ? AND voucher_id IS NULL ORDER BY ref', bid, p.utr);
+}
+/** A payout needs a closer look: no breakdown in the mail, or a line that is not for a booking. */
+const payoutOdd = (ps: PayoutRow[]) => ps.some((p) => {
+  const b = JSON.parse(p.body) as Obj;
+  return b.breakdown === 'missing' || arr(b, 'lines').some((l) => !(typeof l.otaBookingId === 'string' && l.otaBookingId));
+});
+
+/**
+ * An OTA payout's voucher lines besides the bank (Dr deductions, Cr the OTA's debtor per booking), with the other brand on
+ * the same mail (same UTR) in the same voucher. A mail with no breakdown: Cr the OTA's debtor its amount, one line. A line
+ * not for a booking (otaBookingId null): its gross to Suspense with its label. Rupee rounding to Round off; more to Suspense.
+ */
+export async function otaPayoutLines(db: DB, bid: string, ref: string, bankPaise: number, bk: Books): Promise<{ lines: Line[]; ota: string; n: number; refs: string[] }> {
+  const ps = await payoutGroup(db, bid, ref);
   const sys = bk.sys;
-  const key = otaKey(p.ota)!;
-  const ls = arr(JSON.parse(p.body) as Obj, 'lines') as PayoutLine[];
-  const v = (x: unknown) => (typeof x === 'number' && Number.isSafeInteger(x) ? x : 0);
   const L: Line[] = [];
-  let net = 0, n = 0;
-  for (const l of ls) {
-    const gross = v(l.grossPaise);
-    if (gross) { L.push(cr(sys[key], gross, { party: typeof l.otaBookingId === 'string' ? l.otaBookingId : null })); n++; }
-    L.push(dr(sys.ota_commission, v(l.commissionPaise)), dr(sys.ota_commission_gst, v(l.gstOnCommissionPaise)), dr(sys.tcs_receivable, v(l.tcsPaise)), dr(sys.tds_receivable, v(l.tdsPaise)));
-    if (v(l.otherPaise)) L.push(dr(sys.suspense, v(l.otherPaise), { note: String(l.otherLabel ?? 'OTA deduction').slice(0, 120) }));
-    net += v(l.netPaise);
+  let n = 0;
+  for (const p of ps) {
+    const key = otaKey(p.ota)!;
+    const b = JSON.parse(p.body) as Obj;
+    const ls = arr(b, 'lines') as PayoutLine[];
+    if (b.breakdown === 'missing' || !ls.some((l) => vi(l.grossPaise))) {
+      L.push(cr(sys[key], p.amount_paise, { note: 'no breakdown in the payout mail' }));
+      n += ls.length;
+      continue;
+    }
+    for (const l of ls) {
+      const gross = vi(l.grossPaise);
+      const id = typeof l.otaBookingId === 'string' && l.otaBookingId ? l.otaBookingId : null;
+      if (gross) {
+        if (id) { L.push(cr(sys[key], gross, { party: id })); n++; }
+        else L.push(cr(sys.suspense, gross, { note: String(l.label ?? 'OTA line, not a booking').slice(0, 120) }));
+      }
+      L.push(dr(sys.ota_commission, vi(l.commissionPaise)), dr(sys.ota_commission_gst, vi(l.gstOnCommissionPaise)), dr(sys.tcs_receivable, vi(l.tcsPaise)), dr(sys.tds_receivable, vi(l.tdsPaise)));
+      if (vi(l.otherPaise)) L.push(dr(sys.suspense, vi(l.otherPaise), { note: String(l.otherLabel ?? 'OTA deduction').slice(0, 120) }));
+    }
   }
-  const join = (lines: Line[]) => settleLines(lines, sys.suspense, 'OTA payout does not add up');
+  const lines = ps.reduce((a, p) => a + arr(JSON.parse(p.body) as Obj, 'lines').length, 0);
+  const want = bankOf(ps);
+  if (Math.abs(want - bankPaise) > Math.max(100, lines * 100)) throw new RoomMsgError('The payout amount differs from the bank line.');
+  const join = (x: Line[]) => settleLines(x, sys.suspense, 'OTA payout does not add up');
   // What the bank got against gross less deductions: the rupee rounding of each booking, else Suspense.
   const diff = bankPaise + L.reduce((a, l) => a + l.dr - l.cr, 0);
-  if (diff && Math.abs(diff) <= Math.max(100, ls.length * 100)) L.push(diff > 0 ? cr(sys.round_off, diff) : dr(sys.round_off, -diff));
-  void net;
-  return { lines: join([dr('__bank__', bankPaise), ...L]).filter((l) => l.ledger !== '__bank__'), ota: OTA_NAME[key], n };
+  if (diff && Math.abs(diff) <= Math.max(100, lines * 100)) L.push(diff > 0 ? cr(sys.round_off, diff) : dr(sys.round_off, -diff));
+  return { lines: join([dr('__bank__', bankPaise), ...L]).filter((l) => l.ledger !== '__bank__'), ota: ps.map((p) => OTA_NAME[otaKey(p.ota)!]).join(' + '), n, refs: ps.map((p) => p.ref) };
 }
 
-/** An OTA payout from the POS that fits a bank line: its UTR in the line, else the same amount within 3 days. */
+/** An OTA payout from the POS that fits a bank line: its UTR in the line, else the same amount within 3 days. Brands of one mail together. */
 export async function payoutFor(db: DB, bid: string, row: { description: string; amount_paise: number; day: string }) {
-  const ps = await all<{ ref: string; ota: string; utr: string | null; amount_paise: number; payout_day: string; body: string }>(db,
-    'SELECT ref, ota, utr, amount_paise, payout_day, body FROM pos_ota_payouts WHERE business_id = ? AND voucher_id IS NULL', bid);
+  const ps = await all<PayoutRow>(db, 'SELECT ref, ota, utr, amount_paise, payout_day, body, voucher_id FROM pos_ota_payouts WHERE business_id = ? AND voucher_id IS NULL ORDER BY ref', bid);
   const d = row.description.toUpperCase();
   const days = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
-  const hit = ps.find((p) => p.utr && p.utr.length >= 8 && d.includes(p.utr.toUpperCase()))
-    ?? ps.find((p) => p.amount_paise === row.amount_paise && days(p.payout_day, row.day) <= 3);
+  const group = (p: PayoutRow) => (p.utr ? ps.filter((x) => x.utr === p.utr) : [p]);
+  const utrHit = ps.find((p) => p.utr && p.utr.length >= 8 && d.includes(p.utr.toUpperCase()));
+  const hit = utrHit ?? ps.find((p) => bankOf(group(p)) === row.amount_paise && days(p.payout_day, row.day) <= 3);
   if (!hit) return null;
-  return { ref: hit.ref, ota: hit.ota, utrMatch: !!(hit.utr && d.includes(hit.utr.toUpperCase())), sameAmount: hit.amount_paise === row.amount_paise,
-    bookings: arr(JSON.parse(hit.body) as Obj, 'lines').filter((l) => typeof l.grossPaise === 'number' && l.grossPaise > 0).length };
+  const g = group(hit);
+  return { ref: hit.ref, ota: g.map((p) => OTA_NAME[otaKey(p.ota)!]).join(' + '), utrMatch: !!utrHit, sameAmount: bankOf(g) === row.amount_paise, odd: payoutOdd(g),
+    bookings: g.reduce((a, p) => a + arr(JSON.parse(p.body) as Obj, 'lines').filter((l) => typeof l.otaBookingId === 'string' && l.otaBookingId).length, 0) };
 }
 
 /** One opening line per booking from the POS's last room_opening message: signed + Dr / − Cr. */

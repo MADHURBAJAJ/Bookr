@@ -201,4 +201,38 @@ describe('OTA payouts', () => {
     expect((await owner.post(`${P()}/bank/undo`, { rowId })).status).toBe(200);
     expect((await sql`SELECT voucher_id FROM pos_ota_payouts WHERE business_id = ${bid}`)[0].voucher_id).toBeNull();
   });
+
+  it('a mail with two brands on one bank credit books as one voucher; a line not for a booking to Suspense; no breakdown: one line to the debtor', async () => {
+    const utr = 'HDFCH0009876543';
+    const ln = (id: string | null, gross: number, net: number, label?: string) => ({ otaBookingId: id, ...(label ? { label } : {}), grossPaise: gross,
+      commissionPaise: id ? Math.round(gross * 0.17) : 0, gstOnCommissionPaise: id ? Math.round(gross * 0.17 * 0.18) : 0, tcsPaise: id ? Math.round(gross * 0.005) : 0,
+      tdsPaise: id ? Math.round(gross * 0.001) : 0, netPaise: net });
+    const both = { v: 1, utr, payoutDay: '2026-12-04', bankAmountPaise: 1059693, bankAccount: 'ICICI', mailId: 'm1' };
+    expect((await send('ota_payout', { ...both, ref: `payout:${utr}:MakeMyTrip`, ota: 'MakeMyTrip', amountPaise: 793300, lines: [ln('NH7', 1000000, 793300)] })).result).toBe('stored');
+    expect((await send('ota_payout', { ...both, ref: `payout:${utr}:Goibibo`, ota: 'Goibibo', amountPaise: 266500,
+      lines: [ln('GH7', 329700, 261500), ln(null, 5000, 5000, 'Penalty reversal')] })).result).toBe('stored');
+    await sql`INSERT INTO bank_rows (id, business_id, account_id, tran_id, value_date, posted_at, day, description, direction, amount_paise, kind, status, created_at)
+      VALUES ('br-2', ${bid}, ${icici}, 't2', '2026-12-04', ${istToMs(2026, 12, 4, 17, 0)}, '2026-12-04', ${'NEFT-' + utr + '-MAKEMYTRIP INDIA'}, 'CR', 1059693, 'other', 'unmatched', 1)`;
+    const it2 = (await owner.get(`${P()}/bank-in`)).json.items.find((x: { rowIds: string[] }) => x.rowIds[0] === 'br-2');
+    expect(it2.s.state).toBe('check');
+    expect(it2.s.why).toMatch(/Goibibo \+ MakeMyTrip payout · 2 bookings.*not a booking/);
+    const r2 = (await owner.post(`${P()}/bank-in/book`, { items: [{ rowIds: ['br-2'], lines: [{ ledgerId: it2.s.ledgerId, paise: 1059693 }], payoutRef: it2.s.payoutRef }] })).json.results[0];
+    expect(r2.error).toBeUndefined();
+    const ls = await sql`SELECT lower(g.name) AS name, l.dr_paise AS dr, l.cr_paise AS cr, l.party, l.note FROM voucher_lines l JOIN ledgers g ON g.id = l.ledger_id WHERE l.voucher_id = ${r2.voucherId}`;
+    const cr = ls.filter((r) => r.cr).map((r) => [r.name, r.party, r.cr]).sort();
+    expect(cr).toEqual([['goibibo', 'GH7', 329700], ['make my trip', 'NH7', 1000000], ['suspense', null, 5000]]);
+    expect(ls.find((r) => r.name === 'round off')?.dr).toBe(290);
+    expect((await sql`SELECT count(*) AS n FROM pos_ota_payouts WHERE business_id = ${bid} AND voucher_id = ${r2.voucherId}`)[0].n).toBe(2);
+
+    // No breakdown in the mail: the OTA's debtor, one line, Check.
+    expect((await send('ota_payout', { v: 1, ref: 'payout:UTR55555555:MakeMyTrip', ota: 'MakeMyTrip', payoutDay: '2026-12-04', utr: 'UTR55555555', amountPaise: 50000,
+      breakdown: 'missing', lines: [{ otaBookingId: 'NH9', grossPaise: null, netPaise: null }] })).result).toBe('stored');
+    await sql`INSERT INTO bank_rows (id, business_id, account_id, tran_id, value_date, posted_at, day, description, direction, amount_paise, kind, status, created_at)
+      VALUES ('br-3', ${bid}, ${icici}, 't3', '2026-12-04', ${istToMs(2026, 12, 4, 18, 0)}, '2026-12-04', 'NEFT-UTR55555555-MAKEMYTRIP', 'CR', 50000, 'other', 'unmatched', 1)`;
+    const it3 = (await owner.get(`${P()}/bank-in`)).json.items.find((x: { rowIds: string[] }) => x.rowIds[0] === 'br-3');
+    expect(it3.s.state).toBe('check');
+    const r3 = (await owner.post(`${P()}/bank-in/book`, { items: [{ rowIds: ['br-3'], lines: [{ ledgerId: it3.s.ledgerId, paise: 50000 }], payoutRef: it3.s.payoutRef }] })).json.results[0];
+    const l3 = await sql`SELECT lower(g.name) AS name, l.cr_paise AS cr, l.note FROM voucher_lines l JOIN ledgers g ON g.id = l.ledger_id WHERE l.voucher_id = ${r3.voucherId} AND l.cr_paise > 0`;
+    expect(l3.map((r) => [r.name, r.cr, r.note])).toEqual([['make my trip', 50000, 'no breakdown in the payout mail']]);
+  });
 });

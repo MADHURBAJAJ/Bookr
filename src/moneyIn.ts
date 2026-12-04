@@ -104,8 +104,8 @@ export async function moneyIn(db: DB, bid: string) {
     else if (/collection settlement/i.test(r.description)) s = { state: 'sure', ledgerId: bk.sys.upi_clear, why: 'UPI QR settlement' };
     else if (payouts.get(r.id)) {
       const p = payouts.get(r.id)!;
-      s = { state: p.utrMatch ? 'sure' : 'check', ledgerId: bk.sys[otaKey(p.ota) ?? 'suspense'] ?? null, payoutRef: p.ref,
-        why: `${p.ota} payout · ${p.bookings} booking${p.bookings === 1 ? '' : 's'} from the POS${p.utrMatch ? '' : ' · same ₹, check the date'}` };
+      s = { state: p.utrMatch && !p.odd ? 'sure' : 'check', ledgerId: bk.sys[otaKey(p.ota) ?? 'suspense'] ?? null, payoutRef: p.ref,
+        why: `${p.ota} payout · ${p.bookings} booking${p.bookings === 1 ? '' : 's'} from the POS${p.utrMatch ? '' : ' · same ₹, check the date'}${p.odd ? ' · a line with no breakdown or not a booking' : ''}` };
     } else if (own) s = { state: 'transfer', ledgerId: bk.byAccount.get(own.accountId) ?? null, why: own.pair ? 'own account · both lines booked' : 'own account', pairRowId: own.pair };
     else if (key && rules.has(key)) s = { state: 'sure', ledgerId: rules.get(key)!, why: 'your rule' };
     else if (otaKey(r.description)) s = { state: 'check', ledgerId: bk.sys[otaKey(r.description)!] ?? null, why: 'OTA payout · none in the POS yet: books net to the debtor' };
@@ -205,7 +205,7 @@ async function bookPayout(db: DB, bid: string, userId: string, r: Row, count: nu
     ...built.lines.map((l) => stmt(db, 'INSERT INTO voucher_lines (id, voucher_id, business_id, ledger_id, dr_paise, cr_paise, party, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       newId(), id, bid, l.ledger, l.dr, l.cr, l.party ?? null, l.note ?? null)),
     stmt(db, 'INSERT INTO bank_row_books (bank_row_id, business_id, voucher_id, done_by, done_at) VALUES (?, ?, ?, ?, ?)', r.id, bid, id, userId, t),
-    stmt(db, 'UPDATE pos_ota_payouts SET voucher_id = ? WHERE business_id = ? AND ref = ? AND voucher_id IS NULL', id, bid, ref),
+    ...built.refs.map((x) => stmt(db, 'UPDATE pos_ota_payouts SET voucher_id = ? WHERE business_id = ? AND ref = ? AND voucher_id IS NULL', id, bid, x)),
   ];
   try { await db.batch(batch); }
   catch (e) { if (String((e as Error)?.message).includes('UNIQUE')) throw new MoneyInError('A bank line is already booked.'); throw e; }
