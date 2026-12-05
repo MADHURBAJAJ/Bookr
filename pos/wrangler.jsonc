@@ -38,7 +38,10 @@
     "MAIL_ROUTES": "{\"bookings@mail.thebajajgroup.co\": \"d165d1c4-909d-42ff-bedc-d9c2eccd3cab\"}",
     "BOOKING_MAIL_FROM": "{\"mmt\": \"no-reply@go-mmt.com, no-reply@goibibo.com\", \"djubo\": \"notifications@djubo.com\", \"payout\": \"hotelpayments1@makemytrip.com\", \"card\": \"merchantsolutions@icici.bank.in\"}",
     // Old booking mails forwarded once from the hotel's mailbox (25 Nov 2026); read only while the MAIL_IMPORT_KEY secret is set.
-    "MAIL_IMPORT_FROM": "xoxohostel@gmail.com" },
+    "MAIL_IMPORT_FROM": "xoxohostel@gmail.com",
+    // Bookr stores the room messages (room_invoice, room_credit_note, room_no_invoice, ota_payout, room_opening) and the
+    // card statements (card_report) from its version 54871305 (5 Dec 2026); until then they waited in the outbox.
+    "BOOKR_ROOMS": "1", "BOOKR_CARDS": "1" },
   // Sends Bookr whatever is still waiting, every 5 minutes.
   "triggers": { "crons": ["*/5 * * * *"] },
   // POS_SETUP_TOKEN is a Worker secret (wrangler secret put POS_SETUP_TOKEN -c pos/wrangler.jsonc), never here.
