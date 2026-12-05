@@ -3334,7 +3334,9 @@ function rcModal() {
         <div class="row" style="margin-top:10px"><button class="btn" type="button" data-act="rcClose">Close</button></div>`
       : html`<div class="f" style="margin-top:8px">Why is it cancelled?<div class="chips">${x.reasons.map((w) => html`<button type="button" class="chip" aria-pressed="${ui.rcWhy === w}" data-act="pick" data-k="rcWhy" data-id="${w}">${w}</button>`)}</div></div>
         <label class="f">Note (optional)<input class="in" data-model="rcNote" value="${ui.rcNote ?? ''}" maxlength="200" placeholder="e.g. guest paid by UPI, the cash receipt was printed by mistake"></label>
-        <p class="small quiet" style="margin:0">The receipt number stays, marked CANCELLED. ${rs(r.totalPaise)} comes off the guest's bill and off today's money; a slip prints and the Daily check lists it.</p>
+        <p class="small quiet" style="margin:0">The receipt number stays, marked CANCELLED. ${rs(r.totalPaise)} comes off the guest's bill${r.teamAdvance ? '' : " and off today's money"}; a slip prints and the Daily check lists it.</p>
+        ${r.teamAdvance ? html`<p class="small" style="margin:6px 0 0">This is a booking team advance. It goes back to waiting in Booking advances, marked “receipt cancelled”. A new receipt is made only when the booking team confirms the money again${ui.rcWhy === 'No money was taken' ? '; with “No money was taken” its screenshot is set aside and a new one is needed' : ''}.</p>`
+          : r.proof ? html`<p class="small" style="margin:6px 0 0">If a UPI screenshot or card slip was matched to it in Payment proof, it is freed: tick it for the right receipt there, without posting it again.</p>` : ''}
         <div class="row" style="margin-top:10px"><button class="btn danger" type="button" data-act="rcGo" ${ui.rcWhy ? '' : 'disabled'}>Cancel the receipt</button><button class="btn" type="button" data-act="rcClose">Keep it</button></div>`}
     </div></div>`;
 }

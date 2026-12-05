@@ -1,7 +1,7 @@
 // Cancelling a receipt taken by mistake (27 Nov 2026): managers and owners only, the same open day, with a reason. The
 // receipt and its payments are never changed (they are locked): the cancel is its own row, the room or credit bill gets
 // entries that undo the receipt's, an advance held for an arrival is marked cancelled, a Djubo payment it was linked to
-// goes back to "pick how it was paid", and Bookr is told. Anything that must be undone first is said before the form opens.
+// goes back to "pick how it was paid", a booking team advance goes back to waiting, and Bookr is told. Anything that must be undone first is said before the form opens.
 import { Hono, type Context } from 'hono';
 import { all, newId, now, one, stmt, type DB } from '../../../src/db';
 import { body, fail, isUuid, text } from '../../../src/http';
@@ -23,10 +23,10 @@ export const counterMoney = (s: string) => `${notCancelled(s)} AND NOT EXISTS (S
 const rs = (p: number) => `₹${(p / 100).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 const MODE: Record<string, string> = { cash: 'Cash', upi: 'UPI', card: 'Card' };
 
-type Receipt = { id: string; receipt_no: string | null; shift_day: string; at: number; kind: string };
+type Receipt = { id: string; receipt_no: string | null; shift_day: string; at: number; kind: string; advance_id: string | null; source: string | null };
 async function receiptOf(db: DB, bid: string, id: string) {
   if (!isUuid(id)) fail(404, 'Receipt not found.');
-  const s = await one<Receipt>(db, 'SELECT id, receipt_no, shift_day, at, kind FROM settlements WHERE id = ? AND business_id = ?', id, bid);
+  const s = await one<Receipt>(db, 'SELECT id, receipt_no, shift_day, at, kind, advance_id, source FROM settlements WHERE id = ? AND business_id = ?', id, bid);
   if (!s || s.kind !== 'receipt') fail(404, 'Receipt not found.');
   const pays = await all<{ id: string; mode: string; amount_paise: number }>(db, 'SELECT id, mode, amount_paise FROM payments WHERE settlement_id = ? ORDER BY rowid', s.id);
   const entries = await all<{ id: string; account_id: string; kind: string; amount_paise: number; payment_id: string; acc_kind: string; acc_name: string; stay_id: string | null;
@@ -78,7 +78,8 @@ async function blockers(c: Context<AppEnv>, r: Awaited<ReturnType<typeof receipt
 receiptCancelRoutes.get(`${B}/receipts/:id/cancel`, requireActionOr('receipts.cancel', 'receipt_cancel'), async (c) => {
   const r = await receiptOf(c.env.DB, c.get('businessId'), c.req.param('id'));
   return c.json({ receipt: { id: r.s.id, receiptNo: r.s.receipt_no, at: r.s.at, shiftDay: r.s.shift_day, who: r.who, totalPaise: r.total,
-      modes: r.pays.map((p) => `${MODE[p.mode] ?? p.mode} ${rs(p.amount_paise)}`).join(' + ') },
+      modes: r.pays.map((p) => `${MODE[p.mode] ?? p.mode} ${rs(p.amount_paise)}`).join(' + '),
+      teamAdvance: !!r.s.advance_id, proof: r.pays.some((p) => p.mode === 'upi' || p.mode === 'card') },
     blockers: await blockers(c, r), reasons: CANCEL_REASONS });
 });
 
@@ -107,8 +108,12 @@ receiptCancelRoutes.post(`${B}/receipts/:id/cancel`, requireActionOr('receipts.c
       stmt(db, "UPDATE desk_advances SET status = 'cancelled' WHERE settlement_id = ? AND status IN ('held', 'applied')", r.s.id),
       // A Djubo payment this receipt was for, or linked to, is asked about again ("pick how it was paid").
       stmt(db, 'UPDATE booking_paid_log SET settlement_id = NULL WHERE settlement_id = ?', r.s.id),
+      // A booking team advance's receipt (5 Dec 2026, owner): the advance goes back to waiting. Bookr holds it for the booking
+      // team to confirm again (or to say no money came); a new receipt is issued only when Bookr confirms it again.
+      stmt(db, 'UPDATE booking_advances SET settlement_id = NULL, confirmed_at = NULL WHERE settlement_id = ? AND business_id = ?', r.s.id, bid),
       stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'receipt', ?, ?)", newId(), bid, JSON.stringify({
-        kind: 'cancel', settlementId: r.s.id, receiptNo: r.s.receipt_no, paymentIds: r.pays.map((p) => p.id), totalPaise: r.total, reason, note, at: t, by: staff.name }), t),
+        kind: 'cancel', settlementId: r.s.id, receiptNo: r.s.receipt_no, paymentIds: r.pays.map((p) => p.id), advanceId: r.s.advance_id ?? null,
+        totalPaise: r.total, reason, note, at: t, by: staff.name }), t),
       audit(db, bid, staff.id, 'receipt.cancel', 'settlements', r.s.id, { receiptNo: r.s.receipt_no, totalPaise: r.total }, { reason, note }),
     ]);
   } catch (e) {

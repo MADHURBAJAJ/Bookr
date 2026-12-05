@@ -90,6 +90,37 @@ describe('booking team advances', () => {
     expect(JSON.stringify(sum.receipts ?? [])).not.toContain('400000');
   });
 
+  it('a cancelled advance receipt puts the advance back to waiting; a new receipt only when Bookr confirms it again', async () => {
+    const s = await setupBusiness();
+    const { B, owner, ok, businessId } = s;
+    await q("UPDATE businesses SET no_receipt_users = '[\"Sample Booker\"]' WHERE id = ?", businessId);
+    await djubo(businessId, 'DJ-CAN', 'Sample Cancel Guest', 250000, 'Sample Booker', ADVANCES_FROM + 3_600_000);
+    await syncAdvances(db, businessId);
+    const advanceId = (await msgs(businessId, 'booking_advance'))[0].advanceId;
+    const env = { DB: db, BOOKR_URL: 'https://bookr.example', BOOKR_KEYS: JSON.stringify({ [businessId]: 'k' }), BOOKR_PROOF: '1' } as any;
+    const confirmed = (async () => new Response(JSON.stringify({ confirmed: [{ advanceId, amountPaise: 250000, mode: 'upi', payee: 'Company QR' }] }))) as unknown as typeof fetch;
+    expect(await pullConfirmed(env, businessId, confirmed)).toBe(1);
+    const first = (await q('SELECT id, receipt_no FROM settlements WHERE advance_id = ?', advanceId))[0];
+
+    // The cancel form says what happens; cancelling frees the advance and tells Bookr which advance it was.
+    const ck = await ok(owner.get(`${B}/receipts/${first.id}/cancel`));
+    expect(ck.receipt).toMatchObject({ teamAdvance: true, proof: true });
+    expect(ck.blockers).toEqual([]);
+    await ok(owner.post(`${B}/receipts/${first.id}/cancel`, { reason: 'Wrong guest or room' }));
+    expect((await q('SELECT settlement_id, confirmed_at FROM booking_advances WHERE id = ?', advanceId))[0]).toEqual({ settlement_id: null, confirmed_at: null });
+    const cancel = (await msgs(businessId, 'receipt')).at(-1);
+    expect(cancel).toMatchObject({ kind: 'cancel', settlementId: first.id, receiptNo: first.receipt_no, advanceId, reason: 'Wrong guest or room' });
+
+    // Bookr no longer lists it: nothing. Bookr confirms it again: a new receipt with a new number.
+    const none = (async () => new Response(JSON.stringify({ confirmed: [] }))) as unknown as typeof fetch;
+    expect(await pullConfirmed(env, businessId, none)).toBe(0);
+    expect(await pullConfirmed(env, businessId, confirmed)).toBe(1);
+    const all = await q('SELECT receipt_no FROM settlements WHERE advance_id = ? ORDER BY at, rowid', advanceId);
+    expect(all.length).toBe(2);
+    expect(all[1].receipt_no).not.toBe(first.receipt_no);
+    expect(await pullConfirmed(env, businessId, confirmed)).toBe(0);   // once only, again
+  });
+
   it('after check-out: a late confirmation is linked to the closed stay; one never received goes on Daily check', async () => {
     const s = await setupBusiness();
     const { B, counter, owner, ok, businessId } = s;
