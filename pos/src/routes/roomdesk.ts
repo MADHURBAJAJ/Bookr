@@ -6,7 +6,7 @@ import { all, isUniqueViolation, newId, now, one, stmt, type DB } from '../../..
 import { body, fail, isUuid, paise, text } from '../../../src/http';
 import { approval, isManager, requireAction, requireStaff } from '../auth';
 import { audit, bizOf, clock, isTrigger, tableLayout } from '../util';
-import { phoneKey, openStay, isWaiting, LEFT_ROOM, PAST_STAY, stayBill } from './settings';
+import { phoneKey, openStay, isWaiting, LEFT_ROOM, PAST_STAY, stayBill, EXTRA_PLACE, realRoom } from './settings';
 import { notInDjubo, addDays } from './frontdesk';
 import { sendSoon } from '../sync';
 import { queueRoomMessages } from '../room-messages';
@@ -300,10 +300,32 @@ roomDeskRoutes.get(`${B}/frontdesk/housekeeping`, requireAction('pos.view'), asy
       'SELECT r.room, r.status, r.note, r.at, s.name AS by_name FROM room_status r LEFT JOIN staff s ON s.id = r.by_staff WHERE r.business_id = ?', b.id),
     all<{ room: string; guest_name: string }>(c.env.DB, 'SELECT room, guest_name FROM stays WHERE business_id = ? AND checked_out_at IS NULL', b.id),
   ]);
+  // Extra beds (5 Dec 2026): set one up where tonight has an extra bed or an extra mattress guest; take it away where its
+  // guest left in the last day (the room checked out, or the extra person left).
+  const today = clock(b).shiftDay;
+  const [setUp, mattress, gone] = await Promise.all([
+    all<{ room: string; n: number; who: string | null }>(c.env.DB, `SELECT s.room, count(*) AS n, group_concat(p.name, ', ') AS who FROM extra_bed_nights e JOIN stays s ON s.id = e.stay_id
+        LEFT JOIN stay_people p ON p.id = e.person_id WHERE e.business_id = ? AND e.night = ? AND e.removed_at IS NULL AND s.checked_out_at IS NULL GROUP BY s.room`, b.id, today),
+    all<{ room: string; guest_name: string }>(c.env.DB, `SELECT room, guest_name FROM stays WHERE business_id = ? AND checked_out_at IS NULL AND room LIKE ?`, b.id, `%${EXTRA_PLACE}%`),
+    all<{ room: string; who: string; at: number }>(c.env.DB, `SELECT s.room, p.name AS who, coalesce(p.left_at, s.checked_out_at) AS at FROM stay_people p JOIN stays s ON s.id = p.stay_id
+        WHERE p.business_id = ? AND p.extra_bed = 1 AND coalesce(p.left_at, s.checked_out_at) > ?
+          AND NOT EXISTS (SELECT 1 FROM extra_bed_nights e WHERE e.stay_id = s.id AND e.night = ? AND e.removed_at IS NULL AND s.checked_out_at IS NULL)`, b.id, now() - 86_400_000, today),
+  ]);
+  const goneOpen = gone.filter((g) => !setUp.some((x) => x.room === g.room) && (status.find((x) => x.room === realRoom(g.room))?.status ?? 'inspected') !== 'inspected');
+  const extra = (room: string) => {
+    const up = setUp.find((x) => x.room === room);
+    if (up) return { kind: 'set', n: up.n, who: up.who };
+    const g = goneOpen.find((x) => realRoom(x.room) === room);
+    return g ? { kind: 'remove', n: 1, who: g.who } : null;
+  };
   return c.json({ sections: secs.map((s) => ({ name: s.name, rooms: s.tables.filter((t) => !/· whole$/.test(t)).map((room) => {
     const st = status.find((x) => x.room === room);
-    return { room, status: st?.status ?? 'inspected', note: st?.note ?? null, at: st?.at ?? null, by: st?.by_name ?? null, guest: occupied.find((o) => o.room === room)?.guest_name ?? null };
-  }) })) });
+    return { room, status: st?.status ?? 'inspected', note: st?.note ?? null, at: st?.at ?? null, by: st?.by_name ?? null, guest: occupied.find((o) => o.room === room)?.guest_name ?? null,
+      extra: extra(room) };
+  }) })),
+  extras: [...setUp.map((x) => ({ room: x.room, kind: 'set', text: `Set up ${x.n > 1 ? `${x.n} extra beds` : 'an extra bed'}${x.who ? ` (${x.who})` : ''}` })),
+    ...mattress.map((x) => ({ room: x.room, kind: 'set', text: `Extra mattress for ${x.guest_name}` })),
+    ...goneOpen.map((x) => ({ room: realRoom(x.room), kind: 'remove', text: `Take the extra bed away (${x.who} left ${new Date(x.at + 19_800_000).toISOString().slice(11, 16)})` }))] });
 });
 
 roomDeskRoutes.post(`${B}/frontdesk/housekeeping`, requireAction('pos.view'), async (c) => {
