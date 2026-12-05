@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What happened mock</title>
+<style>
+/* Mock only. Colours are the POS's own tokens (pos/public/app.css). All guests, bookings, rooms, staff and amounts are invented. */
+:root {
+  --bg:#f3f4f2; --panel:#fff; --ink:#17201f; --quiet:#4d5b59; --line:#dde2e0; --rule:#e8ecea; --field:#fff; --field-line:#a3afac;
+  --pri:#0f6e6e; --pri-tint:#e3f1f0; --on-pri:#fff;
+  --go:#2f6b1f; --go-tint:#e8f2e2; --go-line:#a6cf96;
+  --warn:#8a4b00; --warn-tint:#fbefdd; --warn-line:#e8c48f;
+  --bad:#a52a1f; --bad-tint:#fbe9e6; --bad-line:#e6aaa3;
+  --top:#0f4f4f; --top-ink:#eef6f5; --top-quiet:#b6d3d0; --soft:#f6f7f5; --mock:#fff7d6; --mock-line:#e3cf7a;
+  --font:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; color-scheme:light;
+}
+:root[data-theme="night"] {
+  --bg:#0e1516; --panel:#141d1e; --ink:#e4ecec; --quiet:#a9b8b8; --line:#2b3c3d; --rule:#223031; --field:#0f1819; --field-line:#557070;
+  --pri:#5cc6c0; --pri-tint:#173a39; --on-pri:#081010;
+  --go:#7cc46a; --go-tint:#1a3018; --go-line:#3d6634;
+  --warn:#f0b264; --warn-tint:#33260f; --warn-line:#6b4b1c;
+  --bad:#f08a80; --bad-tint:#3a1714; --bad-line:#7a3a33;
+  --top:#081010; --top-ink:#e6f0ef; --top-quiet:#8fa6a4; --soft:#1a2526; --mock:#2c2810; --mock-line:#6b5d22; color-scheme:dark;
+}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 var(--font)}
+button,input,select{font:inherit;color:inherit}
+.mockbar{background:var(--mock);border-bottom:1px solid var(--mock-line);padding:8px 16px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:14px}
+.seg{display:inline-flex;border:1px solid var(--mock-line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:transparent;padding:4px 10px;cursor:pointer}.seg button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+.top{background:var(--top);color:var(--top-ink);padding:10px 16px;display:flex;gap:18px;align-items:center;flex-wrap:wrap;font-size:15px}
+.top b{font-size:17px}.top span{color:var(--top-quiet)}.top .on{color:var(--top-ink);text-decoration:underline;text-underline-offset:5px}
+main{max-width:1180px;margin:0 auto;padding:18px 16px 60px}
+h1{font-size:24px;margin:0} h2{font-size:17px;margin:0} p{margin:0}
+.quiet{color:var(--quiet)} .small{font-size:14px} .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap} .mono{font-family:ui-monospace,Consolas,monospace}
+.datebar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0 16px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:8px 12px;font-weight:600;min-height:40px;cursor:pointer}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:var(--on-pri)}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+.in{border:1px solid var(--field-line);background:var(--field);border-radius:10px;padding:7px 10px;min-height:40px}
+.chips{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.chips button{border:0;background:var(--panel);padding:8px 12px;cursor:pointer;font-weight:600}.chips button[aria-pressed="true"]{background:var(--pri);color:var(--on-pri)}
+.grow{flex:1}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:14px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.kpi .k{font-size:14px;color:var(--quiet);font-weight:650}.kpi .v{font-size:24px;font-weight:800}.kpi .n{font-size:13px;color:var(--quiet)}
+.kpi.good{background:var(--go-tint);border-color:var(--go-line)} .kpi.bad{background:var(--bad-tint);border-color:var(--bad-line)} .kpi.warn{background:var(--warn-tint);border-color:var(--warn-line)}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:12px}
+.tabs a{padding:8px 12px;color:var(--quiet);text-decoration:none;font-weight:600;border-bottom:2px solid transparent}.tabs a.cur{color:var(--ink);border-bottom-color:var(--pri)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:14px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px} th{text-align:left;color:var(--quiet);font-weight:650;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap} td{padding:8px;border-bottom:1px solid var(--rule);vertical-align:top}
+.when{white-space:nowrap}.when .d{font-weight:600}
+.status{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.ok{color:var(--go);background:var(--go-tint)} .warn{color:var(--warn);background:var(--warn-tint)} .bad{color:var(--bad);background:var(--bad-tint)} .info{color:var(--pri);background:var(--pri-tint)}
+.dayhead{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.note{font-size:13px;color:var(--quiet)}
+.ask{border:1px dashed var(--mock-line);background:var(--mock);border-radius:8px;padding:6px 10px;font-size:13px;margin:6px 0 12px}
+@media (max-width:560px){.top span{display:none}.top span.on{display:inline}}
+.seg2{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;flex-wrap:wrap}
+.seg2 button{border:0;background:var(--panel);padding:8px 12px;cursor:pointer;font-weight:600}.seg2 button[aria-pressed="true"]{background:var(--pri);color:var(--on-pri)}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.sechead td{background:var(--soft);font-weight:700;font-size:13px;color:var(--quiet)}
+.ing div{white-space:nowrap}
+.copybox{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:8px}
+.flash{background:var(--go-tint);border:1px solid var(--go-line);border-radius:10px;padding:8px 12px;margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.linkbtn{border:0;background:none;color:var(--pri);font-weight:600;cursor:pointer;padding:0;text-decoration:underline}
+label.hide{display:inline-flex;gap:6px;align-items:center;font-size:13px;white-space:nowrap;cursor:pointer}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.wrap{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:860px){.wrap{grid-template-columns:minmax(0,1fr)}}
+.att{background:var(--panel);border:1px solid var(--bad-line);border-radius:12px;overflow:hidden}
+.att h2{background:var(--bad-tint);padding:12px 14px;display:flex;justify-content:space-between}
+.ai{display:flex;gap:10px;padding:12px 14px;border-top:1px solid var(--rule);cursor:pointer;align-items:flex-start}
+.ai:hover{background:var(--soft)} .ai[aria-current="true"]{background:var(--pri-tint);box-shadow:inset 3px 0 0 var(--pri)}
+.ico{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-weight:800;font-size:13px;flex:none;background:var(--bad-tint);color:var(--bad)}
+.ico.warn{background:var(--warn-tint);color:var(--warn)}
+.ai b{display:block}.ai .s{font-size:14px;color:var(--quiet)}
+.wh{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.wh h1{font-size:21px}.sub{color:var(--quiet);font-size:14px;margin-top:2px}
+.sec{margin-top:16px}.sec h3{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--quiet);margin:0 0 6px}
+.plain{font-size:16px;line-height:1.5}
+.why{background:var(--warn-tint);border:1px solid var(--warn-line);border-radius:10px;padding:10px 12px;font-size:15px;line-height:1.5}
+.do{margin:0;padding-left:20px;line-height:1.6}.do li{margin:2px 0}
+.who{font-size:13px;color:var(--quiet)}
+.bk{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.card{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:14px;line-height:1.45}
+.card .t{font-weight:700;font-size:15px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:none}
+.tl{list-style:none;margin:0;padding:0;border-left:2px solid var(--line);margin-left:6px}
+.tl li{position:relative;padding:0 0 12px 16px;font-size:14px;line-height:1.45}
+.tl li::before{content:"";position:absolute;left:-7px;top:4px;width:12px;height:12px;border-radius:50%;background:var(--panel);border:2px solid var(--c,var(--quiet))}
+.tl li.key::before{background:var(--c,var(--bad))}
+.tl .when{color:var(--quiet);font-size:13px;white-space:nowrap}
+.tl .src{font-size:12px;font-weight:700;padding:1px 7px;border-radius:999px;background:var(--soft);border:1px solid var(--line);margin-left:4px}
+.tl .key b{color:var(--bad)}
+.clears{font-size:14px;color:var(--go);background:var(--go-tint);border:1px solid var(--go-line);border-radius:10px;padding:8px 12px;margin-top:14px}
+</style>
+</head>
+<body>
+<div class="mockbar" role="region" aria-label="Mock controls"><b>MOCK</b>
+  <span>Screen <span class="seg" id="theme"><button aria-pressed="true" data-v="day">Day</button><button aria-pressed="false" data-v="night">Night</button></span></span>
+  <span class="small">Tap each item on the left. The panel opens from “Open” on Rooms › Today (and from a “Booked twice” tag).</span>
+</div>
+<div class="top"><b>Sample Hostel</b><span>Counter</span><span>Tables</span><span class="on">Rooms</span><span>Money</span><span>Back office</span></div>
+<main><div class="wrap"><section class="att" aria-label="Needs attention"><h2><span>Needs attention</span><span class="status bad">4</span></h2><div id="list"></div></section>
+<section class="wh" id="panel" aria-live="polite"></section></div>
+<div class="ask" style="margin-top:14px">To decide: (1) open as a side panel on the PC and a full page on the phone, as here? (2) keep the timeline to what matters (as here), with “Show every mail” for the rest? (3) should the same panel open from Daily check?</div></main>
+<script>
+// Invented cases. Colours: A = first booking, B = second.
+const A = 'var(--pri)', Bc = '#a05a00';
+const CASES = [
+  { id: 'twice', icon: '2×', title: 'Room IX B, IX D booked twice for 5 Dec', sub: 'XOX0031663 and XOX0031664 · Mr. Sample Rao / Ms. Demo Iyer',
+    head: 'Two bookings have the same beds on 5 Dec',
+    plain: 'Beds IX B and IX D are given to two guests for the night of 5 Dec. Only one of them can sleep there. Djubo still shows both bookings, so it thinks the beds are sold twice.',
+    why: 'Mr. Sample Rao booked IX B, IX D, IX C on MakeMyTrip on 3 Dec. On 4 Dec, Ms. Demo Iyer was booked at the desk (Direct) and <b>Varun picked IX B and IX D in Djubo</b>, which were already Mr. Rao’s. Djubo allows this when a room is picked by hand, so nothing stopped it.',
+    cards: [
+      { c: A, ref: 'XOX0031663', name: 'Mr. Sample Rao', lines: ['MakeMyTrip · prepaid ₹4,500', 'Hexa IX B, IX D, IX C · 5–6 Dec', 'Made 3 Dec, 10:14 pm (by MakeMyTrip)'] },
+      { c: Bc, ref: 'XOX0031664', name: 'Ms. Demo Iyer', lines: ['Direct · paid in Djubo ₹2,250', 'IX B, IX D · 5–6 Dec', 'Made 4 Dec, 6:40 pm by Varun'] }],
+    todo: ['Call Ms. Demo Iyer (the later booking) and move her to free beds: <b>XII A, XII B</b> are free on 5 Dec.', 'In Djubo, change XOX0031664 to the new beds (or cancel it if she cancels).', 'Nothing to do in the POS: this clears by itself when Djubo’s mail comes in.'],
+    tl: [
+      { at: '3 Dec, 10:14 pm', c: A, src: 'Djubo mail', t: 'XOX0031663 made: Mr. Sample Rao, IX B, IX D, IX C, 5–6 Dec (MakeMyTrip)' },
+      { at: '4 Dec, 6:40 pm', c: Bc, src: 'Djubo mail', t: 'XOX0031664 made by Varun: Ms. Demo Iyer, IX B, IX D, 5–6 Dec', key: true, b: 'Same beds as XOX0031663' },
+      { at: '4 Dec, 6:41 pm', c: 'var(--bad)', src: 'POS', t: 'POS flagged “Booked twice” and put it on Needs attention' },
+      { at: '4 Dec, 7:02 pm', c: Bc, src: 'Djubo mail', t: 'XOX0031664: ₹2,250 marked paid by Varun' },
+      { at: 'now', c: 'var(--quiet)', src: 'POS', t: 'Still both active in Djubo' }],
+    clears: 'Clears by itself when one booking is moved or cancelled in Djubo.' },
+  { id: 'unplaced', icon: '!', title: 'Djubo could not place 1 booking', sub: 'Create it in Djubo by hand',
+    head: 'A MakeMyTrip booking is not on Djubo’s room chart',
+    plain: 'MakeMyTrip sold a Quad Sharing bed for 6–8 Dec, but Djubo could not put it on any bed, so it is <b>not on the room chart</b>. If nobody adds it, the bed can be sold again and the guest may arrive to no bed.',
+    why: 'Djubo needs <b>one bed free for every night</b> of the stay. On 6 Dec a Quad bed is free, but on 7 Dec all Quad beds are taken (a long stay in VI was extended on 5 Dec). MakeMyTrip still showed a bed because its count is per night, so it sold it. Djubo then sent its “Continuous room(s) unavailable” mail.',
+    cards: [{ c: A, ref: 'MakeMyTrip PNR 0812345678', name: 'Mr. Example Shah', lines: ['Quad Sharing · 1 bed · 6–8 Dec (2 nights)', 'Prepaid to MakeMyTrip ₹1,840', 'Djubo alert 5 Dec, 11:52 am'] }],
+    todo: ['In Djubo, create the booking by hand. Split it if needed: <b>6 Dec in V C</b>, <b>7 Dec in IX A</b> (Hexa, same price or better).', 'Or call the guest to move dates, or ask MakeMyTrip to cancel without charge (no bed).', 'Close the bed on MakeMyTrip for 7 Dec so it does not happen again.'],
+    tl: [
+      { at: '5 Dec, 9:30 am', c: 'var(--quiet)', src: 'Djubo mail', t: 'XOX0031598 (Ms. Other Guest, VI B) extended to 8 Dec: the last free Quad bed on 7 Dec is taken' },
+      { at: '5 Dec, 11:51 am', c: A, src: 'MakeMyTrip', t: 'Mr. Example Shah books Quad Sharing, 6–8 Dec' },
+      { at: '5 Dec, 11:52 am', c: 'var(--bad)', src: 'Djubo mail', t: 'Djubo: “Continuous room(s) unavailable” for PNR 0812345678', key: true, b: 'Not placed' },
+      { at: '5 Dec, 11:53 am', c: 'var(--bad)', src: 'POS', t: 'POS put it on Needs attention' }],
+    clears: 'Clears by itself when Djubo’s mail for this PNR comes in (booking created by hand).' },
+  { id: 'paid', icon: '₹', warn: true, title: '3 payments taken in Djubo · ₹5,807', sub: 'Pick Cash, UPI or Card for each',
+    head: 'Money marked paid in Djubo, with no POS receipt yet',
+    plain: 'Three times today someone at the desk marked money as paid in Djubo. The POS has not been told <b>how</b> it was paid (cash, UPI or card), so it is not in the drawer or the day’s money yet.',
+    why: 'Money taken at the desk should be taken in the POS (it prints a receipt). These were marked only in Djubo, by <b>Suri</b> (2) and <b>Varun</b> (1). The booking team’s advances are not asked about; these are not theirs.',
+    cards: [
+      { c: A, ref: 'XOX0031664', name: 'Ms. Demo Iyer', lines: ['₹2,250 · marked by Varun', '4 Dec, 7:02 pm'] },
+      { c: Bc, ref: 'XOX0031670', name: 'Mr. Test Kumar', lines: ['₹2,557 · marked by Suri', '5 Dec, 10:15 am'] },
+      { c: 'var(--go)', ref: 'XOX0031671', name: 'Ms. Trial Das', lines: ['₹1,000 · marked by Suri', '5 Dec, 12:40 pm'] }],
+    todo: ['Ask Suri and Varun how each was paid.', 'Tap <b>Open</b> and pick Cash, UPI or Card for each. A receipt is made.', 'Next time: take the money in the POS first; Djubo is updated from the receipt.'],
+    tl: [
+      { at: '4 Dec, 7:02 pm', c: A, src: 'Djubo mail', t: 'Varun marked ₹2,250 paid on XOX0031664', key: true, b: 'No POS receipt' },
+      { at: '5 Dec, 10:15 am', c: Bc, src: 'Djubo mail', t: 'Suri marked ₹2,557 paid on XOX0031670', key: true, b: 'No POS receipt' },
+      { at: '5 Dec, 12:40 pm', c: 'var(--go)', src: 'Djubo mail', t: 'Suri marked ₹1,000 paid on XOX0031671', key: true, b: 'No POS receipt' }],
+    clears: 'Each clears as soon as its mode is picked. The day can’t close until all three are done.' },
+  { id: 'past', icon: '⏱', title: 'PAST CHECK-OUT · VIII B (left room)', sub: 'Mr. Sample Thakur · was due out 4 Dec',
+    head: 'Guest left on 4 Dec, but the room bill is still open',
+    plain: 'Mr. Sample Thakur left on 4 Dec. His bill was not paid in full, so the POS could not check him out. The beds show as taken, and <b>₹462 is still owed</b>.',
+    why: 'He paid the room at check-in. On 3 Dec a bar bill of ₹462 was put on the room. When he left, <b>Suri marked “Left room”</b> instead of taking the ₹462, because he said he would pay by UPI later. No payment has come.',
+    cards: [{ c: A, ref: 'XOX0031540', name: 'Mr. Sample Thakur', lines: ['VIII B, VIII C · 2–4 Dec', 'Owes ₹462 (bar bill C261203044)', 'Phone ••••4321'] }],
+    todo: ['Call or WhatsApp him for the ₹462 (UPI).', 'When paid: Check out, take the payment. Or move it to Credit if he will pay later.', 'If he won’t pay: Check out and write it off with a reason (needs a manager).'],
+    tl: [
+      { at: '2 Dec, 1:10 pm', c: A, src: 'POS', t: 'Checked in by Suri to VIII B, VIII C · room paid ₹3,200' },
+      { at: '3 Dec, 11:40 pm', c: A, src: 'POS', t: 'Bar bill C261203044 · ₹462 put on the room' },
+      { at: '4 Dec, 11:05 am', c: 'var(--bad)', src: 'POS', t: 'Suri marked “Left room”: bill open, ₹462 owed', key: true, b: 'Not paid' },
+      { at: '4 Dec, 11:30 am', c: 'var(--quiet)', src: 'POS', t: 'Due-out time passed; on Needs attention since' }],
+    clears: 'Clears when the guest is checked out.' },
+];
+let cur = 'twice';
+function render() {
+  document.getElementById('list').innerHTML = CASES.map((x) => `<div class="ai" role="button" tabindex="0" data-id="${x.id}" aria-current="${x.id === cur}"><span class="ico ${x.warn ? 'warn' : ''}">${x.icon}</span><span><b>${x.title}</b><span class="s">${x.sub}</span></span></div>`).join('');
+  const x = CASES.find((y) => y.id === cur);
+  document.getElementById('panel').innerHTML = `<div class="row" style="justify-content:space-between"><div><h1>${x.head}</h1><div class="sub">What happened · in plain words</div></div><button class="btn">Close</button></div>
+    <div class="sec"><p class="plain">${x.plain}</p></div>
+    <div class="sec"><h3>Why it happened</h3><div class="why">${x.why}</div></div>
+    <div class="sec"><h3>${x.cards.length > 1 ? 'The bookings' : 'The booking'}</h3><div class="bk">${x.cards.map((c) => `<div class="card" style="border-left:4px solid ${c.c}"><div class="t"><span class="dot" style="background:${c.c}"></span>${c.ref}</div><div><b>${c.name}</b></div>${c.lines.map((l) => `<div class="quiet">${l}</div>`).join('')}</div>`).join('')}</div></div>
+    <div class="sec"><h3>What to do</h3><ol class="do">${x.todo.map((t) => `<li>${t}</li>`).join('')}</ol></div>
+    <div class="sec"><h3>What happened, in order</h3><ul class="tl">${x.tl.map((t) => `<li class="${t.key ? 'key' : ''}" style="--c:${t.c}"><span class="when">${t.at}</span><span class="src">${t.src}</span><div>${t.t}${t.b ? ` · <b>${t.b}</b>` : ''}</div></li>`).join('')}</ul>
+      <button class="btn" style="margin-top:4px">Show every mail</button></div>
+    <div class="clears">${x.clears}</div>`;
+}
+document.getElementById('list').addEventListener('click', (e) => { const b = e.target.closest('[data-id]'); if (b) { cur = b.dataset.id; render(); } });
+document.getElementById('theme').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return;
+  document.querySelectorAll('#theme button').forEach((x) => x.setAttribute('aria-pressed', x === b)); document.documentElement.dataset.theme = b.dataset.v === 'night' ? 'night' : ''; });
+render();
+</script>
+</body>
+</html>
