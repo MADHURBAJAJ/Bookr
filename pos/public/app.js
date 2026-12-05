@@ -2387,7 +2387,9 @@ function todayView() {
     const late = kind === 'out' && first.plan && first.plan < me.business.shiftDay;
     // Taken on this PC while offline and not sent yet (5 Dec 2026): already off "Owes", said here.
     const offP = (fd.offlinePaid ?? []).filter((p) => all.some((x) => x.accountId === p.accountId)).reduce((n, p) => n + p.amountPaise, 0);
-    const sub = `${left ? 'left the room · bill open, check out when paid' : late ? `was due out ${dayName(first.plan)} · no booking after that` : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`}${offP ? ` · ${rs(offP)} taken offline` : ''}`;
+    // More people in the room (5 Dec 2026).
+    const xp = all.reduce((n, x) => n + (x.extraPeople ?? 0), 0);
+    const sub = `${left ? 'left the room · bill open, check out when paid' : late ? `was due out ${dayName(first.plan)} · no booking after that` : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`}${xp ? ` · +${xp} extra` : ''}${offP ? ` · ${rs(offP)} taken offline` : ''}`;
     const tag = left ? html` <span class="status warn">Left room</span>` : late ? html` <span class="status bad">Overdue</span>` : all.some((x) => (fd.autoExtended ?? []).includes(x.id)) ? html` <span class="status ok">Extended by itself</span>` : '';
     // One tile per guest or party (27 Nov 2026): a group's beds or bills open inside its own tile.
     if (all.length === 1) return html`<div class="dtile ${left ? 'left' : ''}">${row(html`data-act="roomBill" data-id="${first.id}"`, html`<strong>${roomShow(first.room)} · ${first.guestName}${tag}</strong><small>${sub}</small>`, right)}</div>`;
@@ -2968,6 +2970,7 @@ function houseView() {
   const chip = (k, label, count) => html`<button type="button" class="chip sm" aria-pressed="${f === k}" data-act="pick" data-k="hkF" data-id="${k}">${label} <span class="quiet">${count}</span></button>`;
   return html`<div class="kpis">${kpi('Dirty', String(n('dirty')), '', n('dirty') ? 'bad' : '')}${kpi('Clean, not inspected', String(n('clean')), '', n('clean') ? 'warn' : '')}${kpi('Ready to sell', String(n('inspected')))}${kpi('Occupied', String(all.filter((r) => r.guest).length))}</div>
     ${errorBox()}
+    ${(h.extras ?? []).length ? html`<div class="msg warn" style="display:block"><strong>Extra beds today</strong>${h.extras.map((x) => html`<div>${x.kind === 'remove' ? '↩' : '+'} <b>${x.room}</b> · ${x.text}</div>`)}</div>` : ''}
     <div class="ctool"><div class="cfilt">${chip('', 'All', all.length)}${chip('dirty', 'Dirty', n('dirty'))}${chip('clean', 'Clean', n('clean'))}${chip('inspected', 'Ready', n('inspected'))}</div>
       <span class="small quiet grow">Tap rooms, shift-click to choose a run. Marked dirty at check-out and on a move.</span>
       ${n('dirty') ? html`<button type="button" class="btn sm" data-act="hkAll" data-s="dirty">Choose all dirty</button>` : ''}${n('clean') ? html`<button type="button" class="btn sm" data-act="hkAll" data-s="clean">Choose all clean</button>` : ''}</div>
@@ -2975,7 +2978,7 @@ function houseView() {
       const rooms = sec.rooms.filter((r) => !f || r.status === f);
       return rooms.length ? html`<section class="hkg"><div class="rph"><strong>${sec.name}</strong><span class="small quiet">${sec.rooms.filter((r) => r.status === 'inspected').length} of ${sec.rooms.length} ready</span></div>
         <div class="hkt">${rooms.map((r) => html`<button type="button" class="hkc s-${r.status} ${sel.has(r.room) ? 'on' : ''}" aria-pressed="${sel.has(r.room)}" data-act="hkPick" data-r="${r.room}" title="${r.by ? `${HK[r.status][1]} · ${r.by}` : HK[r.status][1]}">
-          <span class="hkn">${r.room}</span><span class="status ${HK[r.status][0]} ${r.status === 'dirty' ? 'dia' : ''}">${HK[r.status][1]}</span><small>${r.guest ?? 'vacant'}</small></button>`)}</div></section>` : '';
+          <span class="hkn">${r.room}</span><span class="status ${HK[r.status][0]} ${r.status === 'dirty' ? 'dia' : ''}">${HK[r.status][1]}</span><small>${r.guest ?? 'vacant'}</small>${r.extra ? html`<small class="status ${r.extra.kind === 'remove' ? 'info' : 'warn'}">${r.extra.kind === 'remove' ? 'Remove extra bed' : `+ ${r.extra.n > 1 ? `${r.extra.n} extra beds` : 'extra bed'}`}</small>` : ''}</button>`)}</div></section>` : '';
     })}
     ${f && !all.some((r) => r.status === f) ? html`<p class="empty">No rooms are ${HK[f][1].toLowerCase()} right now.</p>` : ''}
     <div class="hkbar"><span class="grow">${sel.size ? html`<strong>${plural(sel.size, 'room')} chosen</strong> <button type="button" class="btn ghost sm" data-act="hkClear">Clear</button>` : html`<span class="quiet">Choose rooms to mark them</span>`}</span>

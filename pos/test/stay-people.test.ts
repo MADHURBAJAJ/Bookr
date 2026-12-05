@@ -49,6 +49,28 @@ describe('extra person and extra bed', () => {
     expect(after.people[0].leftAt).toBeTruthy();
   });
 
+  it('tells housekeeping to set up and take away the extra bed, and shows "+1 extra" on the tile', async () => {
+    const s = await setupBusiness();
+    const B = s.B;
+    await s.owner.put(`${B}/tables`, { sections: SECTIONS });
+    const stay = (await s.counter.post(`${B}/stays`, { room: 'Room 102', guestName: 'Ms. Test Guest' })).json.id;
+    const today = (await s.counter.get(`${B}/stays/${stay}/bill`)).json.stay.checkIn;
+    await s.counter.post(`${B}/stays/${stay}/people`, { name: 'Ms. Extra Person', idDoc: { type: 'Aadhaar', last4: '1186' }, extraBed: true, nights: [{ night: today, price: '400' }] });
+    const hk = (await s.counter.get(`${B}/frontdesk/housekeeping`)).json;
+    expect(hk.extras).toEqual([expect.objectContaining({ room: 'Room 102', kind: 'set' })]);
+    expect(hk.sections.flatMap((x: any) => x.rooms).find((r: any) => r.room === 'Room 102').extra).toMatchObject({ kind: 'set', n: 1 });
+    const fd = (await s.counter.get(`${B}/frontdesk/today`)).json;
+    expect(fd.inHouse.find((x: any) => x.id === stay).extraPeople).toBe(1);
+    await s.counter.post(`${B}/debtors/${fd.inHouse.find((x: any) => x.id === stay).accountId}/receipts`, { kind: 'receipt', payments: [{ mode: 'cash', amount: '400' }] });
+    expect((await s.counter.post(`${B}/stays/${stay}/check-out`, { ...s.mgr })).status).toBe(200);
+    const hk2 = (await s.counter.get(`${B}/frontdesk/housekeeping`)).json;
+    expect(hk2.extras).toEqual([expect.objectContaining({ room: 'Room 102', kind: 'remove' })]);
+    // Once the room is inspected, the job is done.
+    await s.counter.post(`${B}/frontdesk/housekeeping`, { rooms: ['Room 102'], status: 'clean' });
+    await s.owner.post(`${B}/frontdesk/housekeeping`, { rooms: ['Room 102'], status: 'inspected' });
+    expect((await s.counter.get(`${B}/frontdesk/housekeeping`)).json.extras).toEqual([]);
+  });
+
   it('checks a guest in on an extra mattress in a full dorm', async () => {
     const s = await setupBusiness();
     const B = s.B;
