@@ -9,6 +9,9 @@
 //    then (payout mails) for a stay still in house or not arrived.
 // One line per booking per kind (advances and deposits one per payment). Sent as room_opening, once, and again whole when
 // corrected (the last one wins).
+// v2 (5 Dec 2026, for Bookr to tell which stays are over): each line also has checkIn and checkOut as the POS has them now
+// (the stay's, else the booking's, else the desk reservation's) and checkedOutOn, the day the stay checked out (null while
+// it has not). Sent once more whole with them.
 import { all, newId, now, one, stmt, type DB } from '../../src/db';
 import { otaOf } from './room-messages';
 import { paidOutBy } from './ota-payouts';
@@ -17,7 +20,9 @@ export const OPENING_AS_OF = '2026-11-30';
 
 export interface OpeningLine { bookingNo: string | null; stayId: string | null; room: string | null; ota: string | null; otaBookingId: string | null;
   status: 'in_house' | 'future' | 'invoiced'; kind: 'booking_team' | 'advance' | 'deposit' | 'room_balance' | 'ota_due'; amountPaise: number;
-  paymentId: string | null; paidOn: string | null; note: string | null }
+  paymentId: string | null; paidOn: string | null; note: string | null;
+  checkIn?: string | null; checkOut?: string | null; checkedOutOn?: string | null }
+export const OPENING_V = 2;
 
 const istDay = (ms: number) => new Date(ms + 330 * 60_000).toISOString().slice(0, 10);
 /** The room as the invoice shows it: without " (past stay)" or " (left room)" (as realRoom in routes/settings). */
@@ -183,7 +188,36 @@ export async function openingLines(db: DB, bid: string, asOf = OPENING_AS_OF, pa
     out.push({ bookingNo: b?.ext_ref ?? null, stayId: r.stay_id, room: r.room, ...o, status: 'invoiced', kind: 'ota_due', amountPaise: r.a, paymentId: null, paidOn: null,
       note: `invoice ${r.invoice_no}; no payout mail by ${asOf}` });
   }
+  await withDates(db, bid, out, byId);
   return out;
+}
+
+/** Each line's stay dates now: a stay's (a group from its first check-in to its last check-out), else its booking's (the Djubo
+ *  copy first), else the desk reservation's. checkedOutOn: the day (IST) the stay checked out, null while in house or not arrived. */
+async function withDates(db: DB, bid: string, out: OpeningLine[], byId: Map<string, { ext_ref: string; source: string; check_in: string | null; check_out: string | null }>) {
+  const stays = new Map<string, { in: string | null; out: string | null; outOn: string | null }>();
+  const stayOf = async (id: string) => {
+    if (stays.has(id)) return stays.get(id)!;
+    const rows = await all<{ check_in: string; check_out_plan: string | null; checked_out_at: number | null }>(db,
+      'SELECT check_in, check_out_plan, checked_out_at FROM stays WHERE business_id = ? AND (id = ?2 OR group_stay_id = ?2)', bid, id);
+    const ins = rows.map((r) => r.check_in).filter(Boolean).sort();
+    const outs = rows.map((r) => (r.checked_out_at ? istDay(r.checked_out_at) : r.check_out_plan)).filter((x): x is string => !!x).sort();
+    const done = rows.length > 0 && rows.every((r) => r.checked_out_at);
+    const v = { in: ins[0] ?? null, out: outs.at(-1) ?? null, outOn: done ? istDay(Math.max(...rows.map((r) => r.checked_out_at!))) : null };
+    stays.set(id, v);
+    return v;
+  };
+  const byRef = new Map<string, { check_in: string | null; check_out: string | null }>();
+  for (const b of [...byId.values()].sort((a, b) => (a.source === 'djubo' ? 1 : 0) - (b.source === 'djubo' ? 1 : 0))) byRef.set(b.ext_ref, b);   // Djubo wins
+  for (const l of out) {
+    const st = l.stayId ? await stayOf(l.stayId) : null;
+    const b = l.bookingNo ? byRef.get(l.bookingNo) ?? null : null;
+    const resId = !st?.in && !b && l.note?.startsWith('reservation ') ? l.note.slice(12) : null;
+    const res = resId ? await one<{ check_in: string; check_out: string }>(db, 'SELECT check_in, check_out FROM reservations WHERE id = ? AND business_id = ?', resId, bid) : null;
+    l.checkIn = st?.in ?? b?.check_in ?? res?.check_in ?? null;
+    l.checkOut = st?.out ?? b?.check_out ?? res?.check_out ?? null;
+    l.checkedOutOn = st?.outOn ?? null;
+  }
 }
 
 export function openingTotals(lines: OpeningLine[]) {
@@ -198,7 +232,7 @@ export function openingTotals(lines: OpeningLine[]) {
 /** Queues the opening for Bookr. One still waiting is replaced; once one has gone, a corrected one goes as a new message. */
 export async function queueOpening(db: DB, bid: string, asOf = OPENING_AS_OF) {
   const lines = await openingLines(db, bid, asOf);
-  const body = JSON.stringify({ v: 1, asOf, madeAt: now(), lines });
+  const body = JSON.stringify({ v: OPENING_V, asOf, madeAt: now(), lines });
   const waiting = await one<{ id: string }>(db, "SELECT id FROM outbox WHERE business_id = ? AND kind = 'room_opening' AND sent_at IS NULL ORDER BY created_at DESC LIMIT 1", bid);
   if (waiting) await stmt(db, 'UPDATE outbox SET body = ? WHERE id = ? AND sent_at IS NULL', body, waiting.id).run();
   else await stmt(db, "INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, 'room_opening', ?, ?)", newId(), bid, body, now()).run();
@@ -211,6 +245,11 @@ export async function openingAll(db: DB) {
     AND EXISTS (SELECT 1 FROM stays s WHERE s.business_id = b.id AND s.check_in <= ?)
     AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.business_id = b.id AND o.kind = 'room_opening')`, OPENING_AS_OF);
   for (const b of bs) await queueOpening(db, b.id).catch((e) => console.error('room opening', b.id, e));
+  // An opening sent in an older shape (v1 had no stay dates): sent once more whole, in the new one.
+  const old = await all<{ id: string }>(db, `SELECT DISTINCT o.business_id AS id FROM outbox o JOIN businesses b ON b.id = o.business_id
+    WHERE o.kind = 'room_opening' AND b.status = 'active' AND b.bookings_auto_from IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM outbox n WHERE n.business_id = o.business_id AND n.kind = 'room_opening' AND coalesce(json_extract(n.body, '$.v'), 1) >= ?)`, OPENING_V);
+  for (const b of old) await queueOpening(db, b.id).catch((e) => console.error('room opening', b.id, e));
   // A waiting opening made before the newest payout up to the opening day (its rebuild was cut short): rebuild it.
   const stale = await all<{ id: string }>(db, `SELECT o.business_id AS id FROM outbox o WHERE o.kind = 'room_opening' AND o.sent_at IS NULL
     AND json_extract(o.body, '$.madeAt') < (SELECT MAX(p.created_at) FROM outbox p WHERE p.business_id = o.business_id AND p.kind = 'ota_payout'

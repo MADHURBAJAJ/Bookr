@@ -125,6 +125,9 @@ describe('the opening for Bookr', () => {
       ['in_house', 'room_balance', 'DJ-1', 'XII', food.totalPaise - 30_000, null],
       ['future', 'booking_team', 'DJ-2', null, 70_000, null]]));
     expect(lines).toHaveLength(4);
+    // v2: each line has its stay's dates (in house: the stay's; not arrived: the booking's) and whether it checked out.
+    expect(lines.find((l) => l.kind === 'deposit')).toMatchObject({ checkIn: day, checkOut: plus(2), checkedOutOn: null });
+    expect(lines.find((l) => l.status === 'future')).toMatchObject({ checkIn: plus(3), checkOut: plus(4), checkedOutOn: null });
     expect(openingTotals(lines).booking_team).toEqual({ count: 2, paise: 170_000, plus: 170_000, minus: 0 });
   });
 });
@@ -135,7 +138,7 @@ describe('an opening left behind by a payout', () => {
     const ins = (kind: string, body: object, at: number) => env.DB.prepare('INSERT INTO outbox (id, business_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)')
       .bind(crypto.randomUUID(), s.businessId, kind, JSON.stringify(body), at).run();
     const madeAt = async () => JSON.parse((await q("SELECT body FROM outbox WHERE business_id = ? AND kind = 'room_opening'", s.businessId))[0].body).madeAt;
-    await ins('room_opening', { v: 1, asOf: '2026-11-30', madeAt: 1000, lines: [] }, 1000);
+    await ins('room_opening', { v: 2, asOf: '2026-11-30', madeAt: 1000, lines: [] }, 1000);
     await ins('ota_payout', { v: 1, ref: 'payout:LATER:MakeMyTrip', payoutDay: '2026-12-07', lines: [] }, 2000);   // after the opening day: no rebuild
     await openingAll(env.DB);
     expect(await madeAt()).toBe(1000);
@@ -143,6 +146,24 @@ describe('an opening left behind by a payout', () => {
     await openingAll(env.DB);
     expect(await madeAt()).toBeGreaterThan(3000);
     expect(await q("SELECT id FROM outbox WHERE business_id = ? AND kind = 'room_opening'", s.businessId)).toHaveLength(1);
+  });
+});
+
+describe('an opening sent before it had stay dates', () => {
+  it('is sent once more whole, with them', async () => {
+    const s = await setupBusiness();
+    await env.DB.prepare('UPDATE businesses SET bookings_auto_from = 1 WHERE id = ?').bind(s.businessId).run();
+    await env.DB.prepare("INSERT INTO stays (id, business_id, room, guest_name, check_in, created_at) VALUES (?, ?, 'XII', 'Sample Guest', '2026-11-20', 1)")
+      .bind(crypto.randomUUID(), s.businessId).run();
+    await env.DB.prepare("INSERT INTO outbox (id, business_id, kind, body, created_at, sent_at) VALUES (?, ?, 'room_opening', ?, 1000, 2000)")
+      .bind(crypto.randomUUID(), s.businessId, JSON.stringify({ v: 1, asOf: '2026-11-30', madeAt: 1000, lines: [] })).run();
+    await openingAll(env.DB);
+    const all = await q("SELECT body, sent_at FROM outbox WHERE business_id = ? AND kind = 'room_opening' ORDER BY created_at", s.businessId);
+    expect(all).toHaveLength(2);
+    expect(JSON.parse(all[1].body).v).toBe(2);
+    expect(all[1].sent_at).toBeNull();
+    await openingAll(env.DB);
+    expect(await q("SELECT id FROM outbox WHERE business_id = ? AND kind = 'room_opening'", s.businessId)).toHaveLength(2);   // once only
   });
 });
 
