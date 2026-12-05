@@ -49,6 +49,24 @@ class ApiError extends Error { constructor(message, status, code, data) { super(
 let approvalCreds = null;
 let drawerAddOk = false;   // a manager chose to add cash to the drawer of a holder who signed out (2 Dec 2026)
 let pendingCbForm = null;  // the Cash book form to open on arrival (hand over before signing out, take over)   // extra fields while a step is tried again: a manager's { approverId, approverPin }, or { guestChoice }
+// Saved again after each change (5 Dec 2026): a new order, items, a KOT, a bill or a payment made online saves the tables
+// list (and, for rooms, guests staying and Rooms › Today) on this PC within seconds, not only every 10 minutes, so an
+// order opened just before the internet drops still shows offline.
+let keepTimer = null;
+const keepWhat = new Set();
+function keepAfterChange(path) {
+  if (!me?.business || !offline.letter?.() || !offline.isOnline()) return;
+  const p = path.startsWith(`/businesses/${me.business.id}`) ? path.slice(`/businesses/${me.business.id}`.length) : null;
+  if (!p) return;
+  if (/^\/(orders|bills|settlements|offline)\b/.test(p)) keepWhat.add('/orders');
+  if (/^\/(debtors|stays|settlements|bookings|desk-advances|folio)\b/.test(p) || /\/(room|folio)/.test(p)) { keepWhat.add('/stays'); keepWhat.add('/frontdesk/today'); }
+  if (!keepWhat.size || keepTimer) return;
+  keepTimer = setTimeout(() => {
+    keepTimer = null;
+    const list = [...keepWhat]; keepWhat.clear();
+    for (const x of list) api('GET', B() + x).catch(() => {});
+  }, 1500);
+}
 async function api(method, path, body, extraHeaders = {}) {
   if (body === undefined && method !== 'GET') body = {};
   if (approvalCreds && method !== 'GET' && body && typeof body === 'object') body = { ...body, ...approvalCreds };
@@ -71,6 +89,7 @@ async function api(method, path, body, extraHeaders = {}) {
   // The slow-taps log (30 Nov 2026): this call's wait, and the server's own part of it.
   speed.call(sentAt, performance.now(), Number(/dur=([\d.]+)/.exec(res.headers.get('Server-Timing') ?? '')?.[1]), path);
   if (res.ok && method === 'GET') { offline.remember(path, data); return offline.merge(path, data); }
+  if (res.ok) keepAfterChange(path);
   if (res.status === 401 && !['/me', '/auth/login', '/auth/pin'].includes(path) && !path.startsWith('/admin') && !path.startsWith('/serve/')) { me = null; go('#/signin'); throw new ApiError('Please sign in.', 401, 'signin'); }
   if (!res.ok) throw new ApiError(data?.error ?? 'Something went wrong.', res.status, data?.code, data);
   return data;
