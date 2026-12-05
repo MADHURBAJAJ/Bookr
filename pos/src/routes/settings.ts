@@ -16,6 +16,7 @@ import { APPROVALS, isManagerOnly, NIGHT_FROM_HOUR, readApproves } from '../appr
 import { parsePaise } from '../../../src/money';
 import { queueRoomMessages } from '../room-messages';
 import { audit, clock, bizOf, dormWhole, loadBusiness, placeOf, SECTION_KINDS, sectionTables, tableLayout, tableList, type SectionKind } from '../util';
+import { closeExtras, leaveExtras, peopleOf } from './stay-people';
 import type { AppEnv } from '../types';
 
 export const settingsRoutes = new Hono<AppEnv>();
@@ -990,6 +991,9 @@ export const LEFT_ROOM = ' (left room)';
 /** A guest checked in before a room was free (28 Nov 2026, "room later"): their stay holds this placeholder, unique per
  *  stay, until Give room moves them in. Never a real room: nothing is marked dirty for it, and the day can't close with it. */
 export const WAITING_ROOM = 'Waiting for room · ';
+/** An extra mattress in a full dorm (5 Dec 2026): "XV · extra 1". */
+export const EXTRA_PLACE = ' · extra ';
+export const isExtraPlace = (room: string) => room.includes(EXTRA_PLACE);
 export const isWaiting = (room: string) => room.startsWith(WAITING_ROOM);
 export const realRoom = (room: string) => (room.endsWith(PAST_STAY) ? room.slice(0, -PAST_STAY.length) : room.endsWith(LEFT_ROOM) ? room.slice(0, -LEFT_ROOM.length) : room);
 
@@ -1025,7 +1029,17 @@ settingsRoutes.post(`${B}/stays`, requireAction('stays.edit'), async (c) => {
   };
   // Room later (28 Nov 2026): checked in now, the room given when one is free and clean (Rooms › Today, Give room).
   const later = data.roomLater === true && !past;
-  const room = later ? `${WAITING_ROOM}${guest.slice(0, 40)} #${crypto.randomUUID().slice(0, 4)}` : await checkRoom(text(data, 'room', 'Room', { max: 40 })!);
+  // An extra mattress in a dorm (5 Dec 2026): checked in properly, as "XV · extra 1", when no bed is free.
+  let extraIn: string | null = null;
+  if (typeof data.extraIn === 'string' && !later && !past) {
+    const dorm = (layout ?? []).flatMap((x) => (x.kind === 'dorms' ? x.dorms ?? [] : [])).find((d) => d.name.toLowerCase() === String(data.extraIn).toLowerCase());
+    if (!dorm) fail(400, 'Choose a dorm from the list for the extra mattress.');
+    const used = await all<{ room: string }>(c.env.DB, `SELECT room FROM stays WHERE business_id = ? AND checked_out_at IS NULL AND room LIKE ?`, bid, `${dorm.name}${EXTRA_PLACE}%`);
+    let n = 1;
+    while (used.some((u) => u.room.toLowerCase() === `${dorm.name}${EXTRA_PLACE}${n}`.toLowerCase())) n++;
+    extraIn = `${dorm.name}${EXTRA_PLACE}${n}`;
+  }
+  const room = later ? `${WAITING_ROOM}${guest.slice(0, 40)} #${crypto.randomUUID().slice(0, 4)}` : extraIn ?? await checkRoom(text(data, 'room', 'Room', { max: 40 })!);
   // One check-in for a booking of several rooms or beds (24 Nov 2026): the other rooms come in `rooms`; each becomes its
   // own stay in the group of the first, so it shows taken, while the rent, food and payments go on the first room's bill.
   const extraTyped = Array.isArray(data.rooms) && !later ? (data.rooms as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()).slice(0, 30) : [];
@@ -1150,7 +1164,7 @@ settingsRoutes.post(`${B}/stays`, requireAction('stays.edit'), async (c) => {
   return c.json({ id, rooms: [room, ...extra], grcNo: (await one<{ g: string }>(c.env.DB, 'SELECT grc_no AS g FROM stays WHERE id = ?', id))?.g ?? null }, 201);
 });
 
-const ID_TYPES = ['Aadhaar', 'Driving licence', 'Passport', 'Voter ID', 'PAN', 'Other'];
+export const ID_TYPES = ['Aadhaar', 'Driving licence', 'Passport', 'Voter ID', 'PAN', 'Other'];
 /** Check-in details as typed; an ID's number is kept only as its last 4 digits. */
 function readCheckIn(data: Record<string, unknown>) {
   const num = (k: string, label: string) => {
@@ -1235,7 +1249,7 @@ export async function stayBill(c: Context<AppEnv>, id: string) {
   // The whole group as one guest (1 Dec 2026): every bed's money lines and bookings, the first room's first.
   const beds = await groupBeds(db, s.id);
   const bedLines = await Promise.all(beds.filter((b) => b.accountId && !b.head).map(async (b) => (await folioLines(db, b.accountId!)).map((l) => ({ ...l, bed: b.room }))));
-  const [headLines, booking, invoice, group] = await Promise.all([
+  const [headLines, booking, invoice, group, extras] = await Promise.all([
     folioLines(db, s.account_id),
     one(db, `SELECT id, ext_ref AS extRef, source, guest_name AS guestName, channel, room_type AS roomType, room_labels AS roomLabels, rooms, guests, check_in AS checkIn, check_out AS checkOut,
         amount_paise AS amountPaise, paid_paise AS paidPaise, booked_at AS bookedAt, changed_at AS changedAt, meal_plan AS mealPlan, requests, ota_ref AS otaRef, pnr,
@@ -1243,6 +1257,8 @@ export async function stayBill(c: Context<AppEnv>, id: string) {
       FROM bookings WHERE stay_id = ? ORDER BY source = 'djubo' DESC, updated_at DESC LIMIT 1`, s.id),
     invoiceOut(c, s.id),
     groupOf(db, s.id),
+    // More people in the room and the extra bed nights (5 Dec 2026).
+    peopleOf(db, s.id),
   ]);
   const rawLines = [...headLines.map((l) => ({ ...l, bed: null as string | null })), ...bedLines.flat()];
   const bookings = await stayBookings(db, c.get('businessId'), beds);
@@ -1260,7 +1276,7 @@ export async function stayBill(c: Context<AppEnv>, id: string) {
     FROM stays s LEFT JOIN reservations r ON r.id = s.reservation_id WHERE s.id = ?`, s.id);
   return { stay: { id: s.id, room: s.room, guestName: s.guest_name, phone: s.phone, checkIn: s.check_in, checkedOutAt: s.checked_out_at, accountId: s.account_id,
       checkOutPlan: extra?.plan ?? null, foreign: !!extra?.foreign_info, formCAt: extra?.form_c_at ?? null, company: extra?.company ?? null, gstin: extra?.gstin ?? null, group },
-    booking, bookings, events, lines, invoice, balancePaise: lines.reduce((t, l) => t + l.amountPaise, 0), teamPendingPaise: -pendSum,
+    booking, bookings, events, lines, invoice, balancePaise: lines.reduce((t, l) => t + l.amountPaise, 0), teamPendingPaise: -pendSum, people: extras.people, extraBeds: extras.extraBeds,
     // Money reception marked in Djubo for this stay, waiting for how it was paid (26 Nov 2026).
     djubo: (await djuboPays(db, c.get('businessId'), bizOf(c).shift_start_hour)).pays.filter((x) => x.stayId && groupIds.has(x.stayId) && !x.settlementId),
     // Djubo money covered by POS receipts on this bill (28 Nov 2026): shown with the bill's balance to take, not asked about.
@@ -1334,6 +1350,8 @@ settingsRoutes.post(`${B}/stays/:id/check-out`, requireAction('stays.edit'), asy
   const bid = c.get('businessId');
   const id = c.req.param('id');
   const db = c.env.DB;
+  // Extra bed nights already begun go on the bill before the balance is checked (5 Dec 2026).
+  if (isUuid(id)) await closeExtras(db, bid, bizOf(c).shift_start_hour, id);
   const row = await one<{ balance: number; account_id: string; room: string; guest_name: string; phone: string | null; check_in: string; group_stay_id: string | null }>(db,
     `SELECT coalesce((SELECT sum(amount_paise) FROM debtor_entries e WHERE e.account_id = d.id), 0) AS balance, d.id AS account_id, s.room, s.guest_name, s.phone, s.check_in, s.group_stay_id
     FROM stays s JOIN debtor_accounts d ON d.stay_id = s.id WHERE s.id = ? AND s.business_id = ? AND s.checked_out_at IS NULL`, id, bid);
@@ -1357,13 +1375,14 @@ settingsRoutes.post(`${B}/stays/:id/check-out`, requireAction('stays.edit'), asy
   if (owing.length) fail(409, `${owing.map((m) => m.room).join(', ')} still ${owing.length === 1 ? 'has' : 'have'} money on ${owing.length === 1 ? 'its' : 'their'} own bill: move it to the first room's bill first (Move to another room).`);
   // A past stay's room (25 Nov 2026) takes its own name at check-out, and is not marked dirty: nobody left it today.
   // A guest who left the room earlier: it was marked dirty then, and someone else may be in it now.
-  const dirtyStmt = (room: string, at: number) => (room.endsWith(PAST_STAY) || room.endsWith(LEFT_ROOM) || isWaiting(room) ? [] : [stmt(db, `INSERT INTO room_status (business_id, room, status, by_staff, at) VALUES (?, ?, 'dirty', ?, ?)
+  const dirtyStmt = (room: string, at: number) => (room.endsWith(PAST_STAY) || room.endsWith(LEFT_ROOM) || isWaiting(room) || isExtraPlace(room) ? [] : [stmt(db, `INSERT INTO room_status (business_id, room, status, by_staff, at) VALUES (?, ?, 'dirty', ?, ?)
     ON CONFLICT (business_id, room) DO UPDATE SET status = 'dirty', note = NULL, by_staff = excluded.by_staff, at = excluded.at`, bid, room, c.get('staff').id, at)]);
   if (row.group_stay_id) {
     const t0 = now();
     await db.batch([
       stmt(db, 'UPDATE stays SET checked_out_at = ?, room = ? WHERE id = ?', t0, realRoom(row.room), id),
       ...dirtyStmt(row.room, t0),
+      ...leaveExtras(db, [id], t0),
       audit(db, bid, c.get('staff').id, 'stay.check_out', 'stays', id, null, { group: row.group_stay_id }),
     ]);
     return c.json({ ok: true, bill: await stayBill(c, id) });
@@ -1438,6 +1457,8 @@ settingsRoutes.post(`${B}/stays/:id/check-out`, requireAction('stays.edit'), asy
     ...batch,
     stmt(db, 'UPDATE stays SET checked_out_at = ?, room = ? WHERE id = ?', t, realRoom(row.room), id),
     ...members.map((m) => stmt(db, 'UPDATE stays SET checked_out_at = ?, room = ? WHERE id = ? AND checked_out_at IS NULL', t, realRoom(m.room), m.id)),
+    // Extra bed nights not begun are dropped, and the extra people leave with the guest (5 Dec 2026).
+    ...leaveExtras(db, [id, ...members.map((m) => m.id)], t),
     // Housekeeping (25 Nov 2026): the room is dirty until cleaned (each of a group's rooms and beds; not a past stay's).
     ...[row.room, ...members.map((m) => m.room)].flatMap((r) => dirtyStmt(r, t)),
     audit(db, bid, c.get('staff').id, 'stay.check_out', 'stays', id, null, total > 0 ? null : { noInvoice: rentUnknown ? 'rent not known (Djubo daily report)' : 'no room rent on the bill', ...(freeApprovedBy ? { approvedBy: freeApprovedBy } : {}) }),

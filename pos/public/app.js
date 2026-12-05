@@ -3010,7 +3010,8 @@ function registerView() {
     ${errorBox()}
     <section class="panel"><div class="scroll"><table class="t cards"><thead><tr><th>Card</th><th>Room</th><th>Guest</th><th>Arrived</th><th>Left</th><th>ID</th><th>From / address</th><th></th></tr></thead><tbody>
       ${r.stays.length ? r.stays.map((x) => html`<tr><td data-label="Card">${x.grcNo ?? '—'}</td><td data-label="Room">${x.room}</td>
-        <td data-label="Guest"><strong>${x.guestName}</strong><div class="small quiet">${x.phone ?? ''}${x.nationality ? ` · ${x.nationality}` : ''}${x.adults ? ` · ${x.adults} adult${x.adults === 1 ? '' : 's'}` : ''}</div></td>
+        <td data-label="Guest"><strong>${x.guestName}</strong><div class="small quiet">${x.phone ?? ''}${x.nationality ? ` · ${x.nationality}` : ''}${x.adults ? ` · ${x.adults} adult${x.adults === 1 ? '' : 's'}` : ''}</div>
+          ${(x.people ?? []).map((p) => html`<div class="small">+ ${p.name}${p.phoneLast4 ? ` · ••••${p.phoneLast4}` : ''}${(p.idDocs ?? []).map((d) => ` · ${d.type} ••${d.last4}`).join('')} · added ${dateTime(p.addedAt)}${p.leftAt ? ` · left ${dateTime(p.leftAt)}` : ''}</div>`)}</td>
         <td data-label="Arrived">${dateTime(x.arrivedAt)}</td><td data-label="Left">${x.leftAt ? dateTime(x.leftAt) : html`<span class="badge open">in house</span>`}</td>
         <td data-label="ID">${x.idDocs.map((d) => html`<div class="small">${d.type} ••${d.last4}${d.name ? ` · ${d.name}` : ''}</div>`)}${x.foreign ? html`<div class="small">Passport ••${x.foreign.passportLast4 ?? ''} · Form C ${x.formCAt || x.foreign.formC ? 'filed' : html`<strong style="color:var(--bad)">not filed</strong>`}</div>` : ''}</td>
         <td data-label="From">${x.comingFrom ?? ''}${x.address ? html`<div class="small quiet">${x.address}</div>` : ''}</td>
@@ -3124,6 +3125,8 @@ function djuboBar(who, hk) {
     ${reasons.length ? html`<span class="small">${reasons.join(' · ')}</span>` : ''}<span class="small">After check-in, move the guest in Djubo too.</span></div>`;
 }
 /** The room picker at check-in: search, only free (default), rooms and beds grouped by type with free counts and dirty marks. */
+const XB_PLACE = ' · extra mattress';
+actions.ciExtraIn = (d) => { ui.ciExtraIn = d.id; ui.room = `${d.id}${XB_PLACE}`; ui.ciMulti = false; ui.ciRooms = []; rerender(); };
 function roomPicker() {
   const who = (t) => cache.stays.find((x) => roomKeyOf(x.room) === roomKeyOf(t));
   const hk = Object.fromEntries((ui.hk?.sections ?? []).flatMap((x) => x.rooms).map((x) => [x.room, x.status]));
@@ -3147,6 +3150,18 @@ function roomPicker() {
       <button type="button" class="chip sm" aria-pressed="${!all}" data-act="pick" data-k="rpAll" data-id="${all ? '' : '1'}">Only free</button></div>
     <label class="tickline small"><input type="checkbox" data-act="ciMultiTog" ${ui.ciMulti ? 'checked' : ''}> Several rooms or beds for this guest${ui.ciMulti ? ': tap each one; the first holds the bill' : ''}</label>
     ${djuboBar(who, hk)}
+    ${(() => {
+      // A full dorm (5 Dec 2026): the guest is checked in on an extra mattress, as "XV · extra 1", not left out.
+      const full = ui.roomSecs.filter((x) => x.kind === 'dorms').flatMap((x) => x.dorms ?? []).filter((d) => {
+        const beds = Array.from({ length: d.beds }, (_, i) => bedName(d, i));
+        return beds.length && (who(`${d.name} · whole`) || beds.every((b) => who(b)));
+      });
+      if (!full.length) return '';
+      const chosen = ui.ciExtraIn && ui.room === `${ui.ciExtraIn}${XB_PLACE}`;
+      return html`<div class="msg ${chosen ? 'ok' : ''}" style="display:block"><span class="small">No bed free in ${full.map((d) => d.name).join(', ')}. Check in on an extra mattress:</span>
+        <div class="chips" style="margin-top:4px">${full.map((d) => html`<button type="button" class="chip" aria-pressed="${chosen && ui.ciExtraIn === d.name}" data-act="ciExtraIn" data-id="${d.name}">Extra mattress in ${d.name}</button>`)}</div>
+        ${chosen ? html`<div class="small" style="margin-top:4px">Checked in properly (name, ID, own bill) as "${ui.ciExtraIn} · extra". Rent comes from the booking as usual.</div>` : ''}</div>`;
+    })()}
     ${(ui.ciTaken ?? []).length ? html`<div class="msg warn">Djubo has ${ui.ciTaken.join(', ')} for this booking, but ${ui.ciTaken.length === 1 ? 'it is' : 'they are'} taken now. Choose ${ui.ciTaken.length === 1 ? 'another' : 'others'} below, or check the guest there out first.</div>` : ''}
     ${(ui.ciRooms ?? []).length ? html`<div class="msg ok">Checking in to <strong>${[ui.room, ...ui.ciRooms].join(', ')}</strong> · one bill, on ${ui.room}</div>` : ''}
     ${ui.bookingId && ui.room && (ui.ciBooked ?? 1) > 1 + (ui.ciMulti ? (ui.ciRooms ?? []).length : 0) ? html`<div class="msg warn" style="display:block"><strong>Booked for ${ui.ciBooked} rooms or beds, ${1 + (ui.ciMulti ? (ui.ciRooms ?? []).length : 0)} picked.</strong>
@@ -3578,6 +3593,123 @@ function roomBillMoney(r, djWait) {
       <div class="blrow tot"><span>${due < 0 ? 'Held for the guest (deposit or advance)' : 'To collect'}</span><span class="num">${rs(Math.abs(due))}</span></div></div>`;
 }
 
+// ---------- more people in a room and the extra bed (5 Dec 2026, from the Extra person and extra bed mock): each person
+// with name, phone and ID; the extra bed charged only here, one row per night with its own price.
+const xbDays = (from, to) => { const out = []; let d = from; while (d && to && d < to && out.length < 60) { out.push(d); d = addDays(d, 1); } return out.length ? out : from ? [from] : []; };
+const xbShort = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+/** The nights to charge, each with a tick and its own price (filled from the one price typed). */
+function xbRowsHtml(nights) {
+  return html`<div class="card" style="padding:0;overflow:hidden"><table class="t" style="margin:0"><thead><tr><th style="width:44px">Bed</th><th>Night</th><th>Price (₹)</th></tr></thead><tbody>
+    ${nights.map((n) => html`<tr><td><input type="checkbox" data-model="xbOn_${n}" ${ui[`xbOn_${n}`] === false ? '' : 'checked'} aria-label="Extra bed on ${xbShort(n)}"></td><td>${xbShort(n)}</td>
+      <td><input class="in" inputmode="decimal" style="max-width:140px" data-model="xbP_${n}" value="${ui[`xbP_${n}`] ?? ui.xbPrice ?? ''}" placeholder="${ui.xbPrice ?? 'price'}" aria-label="Price on ${xbShort(n)}"></td></tr>`)}
+  </tbody></table></div>`;
+}
+const xbChosen = (nights) => nights.filter((n) => ui[`xbOn_${n}`] !== false).map((n) => ({ night: n, price: String(ui[`xbP_${n}`] ?? ui.xbPrice ?? '').trim() }));
+const xbTotal = (nights) => xbChosen(nights).reduce((t, x) => t + (toPaise(x.price) ?? 0), 0);
+function xbClear() { for (const k of Object.keys(ui)) if (/^xb(On|P)_/.test(k)) delete ui[k]; ui.xbPrice = undefined; }
+/** The stay's nights from a day to its planned check-out (one night when no check-out is set). */
+const xbStayNights = (r, from) => xbDays(from, r.stay.checkOutPlan && r.stay.checkOutPlan > from ? r.stay.checkOutPlan : addDays(from, 1));
+function peopleBox(r) {
+  const st = r.stay;
+  const out = !!st.checkedOutAt;
+  const people = r.people ?? [];
+  const beds = r.extraBeds ?? [];
+  if (out && !people.length) return '';
+  const nightsOf = (pid) => beds.filter((b) => (b.personId ?? null) === pid);
+  const idTxt = (docs) => (docs ?? []).map((d) => `${d.type} ••${d.last4}`).join(', ');
+  // Stay extended past an extra bed (5 Dec 2026): keep it for the new nights?
+  const plan = st.checkOutPlan;
+  const asks = out || !plan ? [] : people.filter((p) => p.extraBed && !p.leftAt).map((p) => {
+    const ns = nightsOf(p.id);
+    const last = ns.length ? ns[ns.length - 1] : null;
+    const nextN = last ? addDays(last.night, 1) : null;
+    return last && nextN < plan && ui.xbNo?.[p.id] !== plan ? { p, nights: xbDays(nextN, plan), price: last.pricePaise } : null;
+  }).filter(Boolean);
+  const bedLine = (pid) => {
+    const ns = nightsOf(pid);
+    if (!ns.length) return '';
+    return html`<div class="small" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">${ns.map((n) => html`<span class="chip sm" style="cursor:default">${xbShort(n.night)} · ${rs(n.pricePaise)}${n.posted ? '' : ' · to come'}${out ? '' : html` <button class="btn sm ghost" type="button" data-act="xbOff" data-id="${n.id}" title="Take this night off (manager)" aria-label="Take ${xbShort(n.night)} off">×</button>`}</span>`)}</div>`;
+  };
+  return html`<div class="panel" style="margin-top:10px;padding:12px">
+    <div class="line" style="gap:8px;flex-wrap:wrap"><strong class="grow">People in this room · ${1 + people.filter((p) => !p.leftAt).length}</strong>
+      ${out ? '' : html`<button class="btn sm" type="button" data-act="rbForm" data-f="person">+ Add person</button><button class="btn sm ghost" type="button" data-act="rbForm" data-f="xbed">+ Extra bed</button>`}</div>
+    <div class="line" style="gap:10px;border-top:1px solid var(--line);padding-top:6px;margin-top:6px"><span class="grow"><b>${st.guestName}</b> · main guest</span><span class="small quiet">${st.phone ? `••••${String(st.phone).slice(-4)}` : ''}</span></div>
+    ${people.map((p) => html`<div style="border-top:1px solid var(--line);padding-top:6px;margin-top:6px"><div class="line" style="gap:10px;flex-wrap:wrap"><span class="grow">${p.name}${p.leftAt ? html` <span class="small quiet">· left ${dateTime(p.leftAt)}</span>` : html` <span class="small quiet">· from ${dayName(p.fromDay)}</span>`}</span>
+      <span class="small quiet">${p.phoneLast4 ? `••••${p.phoneLast4}` : 'no phone'}</span><span class="small quiet">${idTxt(p.idDocs)}</span>
+      ${p.extraBed ? html`<span class="status warn">extra bed</span>` : html`<span class="status info">sharing</span>`}
+      ${out || p.leftAt ? '' : html`<button class="btn sm ghost" type="button" data-act="xbLeave" data-id="${p.id}" data-n="${p.name}">Left</button>`}</div>${bedLine(p.id)}</div>`)}
+    ${nightsOf(null).length ? html`<div style="border-top:1px solid var(--line);padding-top:6px;margin-top:6px"><span>Extra bed (no extra person)</span>${bedLine(null)}</div>` : ''}
+    ${asks.map((a) => html`<form class="msg warn" style="display:block;margin-top:8px"><strong>Stay now till ${dayName(plan)}. ${a.p.name}'s extra bed ends ${dayName(addDays(a.nights[0], -1))}: keep it for the new nights?</strong>
+      ${(() => { ui.xbPrice ??= rupees(a.price); return xbRowsHtml(a.nights); })()}
+      <div class="row" style="margin-top:8px"><button class="btn pri" type="button" data-act="xbKeep" data-id="${a.p.id}" data-from="${a.nights[0]}">Keep extra bed · ${rs(xbTotal(a.nights))}</button>
+        <button class="btn" type="button" data-act="xbNo" data-id="${a.p.id}">No, it ends ${dayName(addDays(a.nights[0], -1))}</button></div></form>`)}
+  </div>`;
+}
+function personForm(r) {
+  const today = me.business.shiftDay;
+  const from = ui.xbFrom ?? today;
+  const nights = xbStayNights(r, from);
+  return html`<form class="panel" style="margin-top:10px"><h3>Add a person to this room</h3>
+    <div class="grid2"><label class="f">Name<input class="in" data-model="xbName" value="${ui.xbName ?? ''}" autofocus></label>
+      <label class="f">Phone (optional)<input class="in" inputmode="tel" data-model="xbPhone" value="${ui.xbPhone ?? ''}"></label>
+      <label class="f">ID type<select class="in" data-model="xbIdT">${ID_TYPES.map((t) => html`<option ${(ui.xbIdT ?? 'Aadhaar') === t ? 'selected' : ''}>${t}</option>`)}</select></label>
+      <label class="f">ID last 4<input class="in" data-model="xbIdN" value="${ui.xbIdN ?? ''}" maxlength="20"></label>
+      <label class="f">From<input class="in" type="date" data-model="xbFrom" data-live value="${from}"></label></div>
+    <label class="tickline" style="margin-top:8px"><input type="checkbox" data-model="xbBed" data-live ${ui.xbBed ? 'checked' : ''}> Needs an extra bed or mattress (charged per night)</label>
+    ${ui.xbBed ? html`<label class="f" style="margin-top:6px">Price per night (₹, GST included)<input class="in" inputmode="decimal" data-model="xbPrice" data-live value="${ui.xbPrice ?? ''}"></label>
+      <div class="small quiet" style="margin:4px 0">Change any night where the price differs; untick a night with no extra bed.</div>${xbRowsHtml(nights)}`
+      : html`<div class="small quiet" style="margin-top:4px">Not ticked: sharing a bed, no charge.</div>`}
+    <div class="row" style="margin-top:10px"><button class="btn pri" type="submit" data-act="xbPersonGo" data-submit>Add person${ui.xbBed ? ` · ${rs(xbTotal(nights))} for ${plural(xbChosen(nights).length, 'night')}` : ''}</button><button class="btn" type="button" data-act="rbFormNo">Cancel</button></div></form>`;
+}
+function xbedForm(r) {
+  const today = me.business.shiftDay;
+  const from = ui.xbFrom ?? today;
+  const nights = xbStayNights(r, from);
+  const people = (r.people ?? []).filter((p) => !p.leftAt);
+  return html`<form class="panel" style="margin-top:10px"><h3>Extra bed or mattress</h3>
+    ${people.length ? html`<div class="chips"><span class="small quiet">For</span>${people.map((p) => html`<button type="button" class="chip" aria-pressed="${ui.xbWho === p.id}" data-act="pick" data-k="xbWho" data-id="${p.id}">${p.name}</button>`)}<button type="button" class="chip" aria-pressed="${!ui.xbWho}" data-act="pick" data-k="xbWho" data-id="">No one added</button></div>` : ''}
+    <div class="grid2"><label class="f">From<input class="in" type="date" data-model="xbFrom" data-live value="${from}"></label>
+      <label class="f">Price per night (₹, GST included)<input class="in" inputmode="decimal" data-model="xbPrice" data-live value="${ui.xbPrice ?? ''}" autofocus></label></div>
+    <div class="small quiet" style="margin:4px 0">Change any night where the price differs; untick a night with no extra bed.</div>${xbRowsHtml(nights)}
+    <div class="row" style="margin-top:10px"><button class="btn pri" type="submit" data-act="xbBedGo" data-submit>Add extra bed · ${rs(xbTotal(nights))} for ${plural(xbChosen(nights).length, 'night')}</button><button class="btn" type="button" data-act="rbFormNo">Cancel</button></div></form>`;
+}
+actions.xbPersonGo = async () => {
+  const r = ui.roomBill;
+  const nights = ui.xbBed ? xbChosen(xbStayNights(r, ui.xbFrom ?? me.business.shiftDay)) : [];
+  ui.roomBill = await api('POST', `${B()}/stays/${r.stay.id}/people`, { name: ui.xbName ?? '', phone: ui.xbPhone || undefined, idDoc: { type: ui.xbIdT ?? 'Aadhaar', last4: ui.xbIdN ?? '' },
+    fromDay: ui.xbFrom ?? me.business.shiftDay, extraBed: !!ui.xbBed, nights });
+  flash = { kind: 'ok', text: `${ui.xbName} added to ${r.stay.room}${nights.length ? `, extra bed for ${plural(nights.length, 'night')}` : ''}.` };
+  ui.rbForm = null; ui.xbName = ui.xbPhone = ui.xbIdN = ui.xbFrom = undefined; ui.xbBed = false; xbClear(); rerender();
+};
+actions.xbBedGo = async () => {
+  const r = ui.roomBill;
+  const nights = xbChosen(xbStayNights(r, ui.xbFrom ?? me.business.shiftDay));
+  ui.roomBill = await api('POST', `${B()}/stays/${r.stay.id}/extra-beds`, { personId: ui.xbWho || undefined, nights });
+  flash = { kind: 'ok', text: `Extra bed added for ${plural(nights.length, 'night')}.` };
+  ui.rbForm = null; ui.xbWho = ui.xbFrom = undefined; xbClear(); rerender();
+};
+actions.xbKeep = async (d) => {
+  const r = ui.roomBill;
+  const nights = xbChosen(xbDays(d.from, r.stay.checkOutPlan));
+  ui.roomBill = await api('POST', `${B()}/stays/${r.stay.id}/extra-beds`, { personId: d.id, nights });
+  flash = { kind: 'ok', text: `Extra bed kept for ${plural(nights.length, 'more night')}.` }; xbClear(); rerender();
+};
+actions.xbNo = (d) => { ui.xbNo = { ...ui.xbNo, [d.id]: ui.roomBill.stay.checkOutPlan }; xbClear(); rerender(); };
+actions.xbOff = async (d) => {
+  // Kept, so a manager's PIN asked for by the server does not ask the reason again.
+  ui.xbWhy ??= {};
+  const why = ui.xbWhy[d.id] ?? prompt('Why is this extra bed night taken off? (a manager approves)');
+  if (!why) return;
+  ui.xbWhy[d.id] = why;
+  ui.roomBill = await api('POST', `${B()}/stays/${ui.roomBill.stay.id}/extra-beds/${d.id}/remove`, { reason: why });
+  delete ui.xbWhy[d.id];
+  flash = { kind: 'ok', text: 'Extra bed night taken off.' }; rerender();
+};
+actions.xbLeave = async (d) => {
+  if (!confirm(`${d.n} has left the room? Extra bed nights not begun are dropped.`)) return;
+  ui.roomBill = await api('POST', `${B()}/stays/${ui.roomBill.stay.id}/people/${d.id}/leave`, {});
+  flash = { kind: 'ok', text: `${d.n} has left.` }; rerender();
+};
 function roomBillPanel(r) {
   // Money reception marked in Djubo for this stay, waiting for its mode (26 Nov 2026): already taken, so not to collect.
   const djWait = r.djubo ?? [];
@@ -3591,6 +3723,8 @@ function roomBillPanel(r) {
   const inv = r.invoice;
   const stays = (cache.stays ?? []).filter((x) => x.id !== st.id);
   const form = () => {
+    if (f === 'person') return personForm(r);
+    if (f === 'xbed') return xbedForm(r);
     if (f === 'charge' || f === 'lower') return html`<form class="grid2" style="margin-top:10px"><label class="f">${f === 'lower' ? 'Take off (₹)' : 'Amount (₹, GST included)'}<input class="in" inputmode="decimal" data-model="rbAmt" value="${ui.rbAmt ?? ''}" autofocus></label>
       <label class="f">${f === 'lower' ? 'Why' : 'What for'}<input class="in" data-model="rbNote" value="${ui.rbNote ?? ''}" placeholder="${f === 'lower' ? 'e.g. Discount at the desk' : 'e.g. Room rent, Extra bed, Late check-out'}"></label>
       <div class="row" style="grid-column:1/-1"><button class="btn pri" type="submit" data-act="rbChargeGo" data-submit>${f === 'lower' ? 'Take off' : 'Add to the room bill'}</button><button class="btn" type="button" data-act="rbFormNo">Cancel</button></div></form>`;
@@ -3666,6 +3800,7 @@ function roomBillPanel(r) {
     })() : ''}
     ${!out && grp.length ? html`<div class="msg ok" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span style="flex:1 1 100%">One bill for ${st.room} and ${grp.map((g) => g.room).join(', ')}: food and payments of all of them come here. Checking out ${st.room} checks out all.</span>
       ${grp.map((g) => html`<button class="btn sm" type="button" data-act="bedOut" data-id="${g.id}" data-r="${g.room}">${g.room} leaves early</button>`)}</div>` : ''}
+    ${peopleBox(r)}
     ${!out && st.foreign && !st.formCAt ? html`<div class="msg warn" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="grow">Foreign guest: Form C is due within 24 hours of arrival.</span><button class="btn" type="button" data-act="formC" data-id="${st.id}">Form C filed</button></div>` : ''}
     ${r.booking?.fromReport && r.booking.amountPaise == null && !st.checkedOutAt ? html`<form class="msg warn" style="display:block;margin-top:8px"><strong>Total rent not known: check-out goes without a POS invoice</strong>
       <div class="small">This stay began before the POS: its booking came from Djubo's daily report, which has only what is still to collect (${rs(r.booking.reportDuePaise ?? 0)}), and that must be paid first. Djubo or the OTA has its invoice. To print a POS invoice instead, type the total rent from Djubo (optional).</div>
@@ -3715,6 +3850,7 @@ actions.rbClose = () => { ui.roomBill = null; ui.rbForm = null; rerender(); };
 /** Give a room to a guest checked in with "room later": their bill with Move room open. */
 actions.giveRoom = async (d) => { await actions.roomBill(d); await actions.rbForm({ f: 'move' }); rerender(); };
 actions.rbForm = async (d) => {
+  if (d.f === 'person' || d.f === 'xbed') { xbClear(); ui.xbFrom = ui.xbWho = undefined; ui.xbBed = false; }
   ui.rbForm = d.f; ui.rbAmt = ui.rbNote = undefined; ui.mvSwap = null; ui.mvCheck = null; ui.mvAtt = null; ui.mvRoom = ui.swWith = undefined; ui.error = null;
   if (d.f === 'transfer') await load('credit');
   // No room rent on the bill: a manager approves the check-out (25 Nov 2026).
@@ -4335,7 +4471,8 @@ actions.openStay = async (d = {}) => {
     .filter((x) => String(x.number).trim());
   const foreign = foreignGuest ? { passport: ui.fPass ?? '', visa: ui.fVisa ?? '', visaExpiry: ui.fVisaTo ?? '', arrivedOn: ui.fArr ?? '', formC: !!ui.fFormC } : undefined;
   const later = d.later === '1';
-  const r = await api('POST', B() + '/stays', { room: later ? undefined : ui.room, roomLater: later || undefined, rooms: later ? [] : ui.ciMulti ? ui.ciRooms ?? [] : [], guestName: ui.guest, phone: ui.gPhone || undefined, city: ui.gCity || undefined, bookingId: ui.bookingId || undefined,
+  const extraIn = !later && ui.ciExtraIn && ui.room === `${ui.ciExtraIn}${XB_PLACE}` ? ui.ciExtraIn : undefined;
+  const r = await api('POST', B() + '/stays', { room: later || extraIn ? undefined : ui.room, extraIn, roomLater: later || undefined, rooms: later ? [] : ui.ciMulti ? ui.ciRooms ?? [] : [], guestName: ui.guest, phone: ui.gPhone || undefined, city: ui.gCity || undefined, bookingId: ui.bookingId || undefined,
     reservationId: ui.resPicked?.id, dirtyOk: d.dirtyOk === '1' || undefined, adults,
     sharingBeds: ui.ciShare ? Math.max(0, (ui.ciBooked ?? 1) - 1 - (ui.ciMulti ? (ui.ciRooms ?? []).length : 0)) || undefined : undefined, children: Number(ui.ciKids) || 0, checkOutPlan: ui.ciOut ?? addDays(me.business.shiftDay, 1), idDocs, address: ui.ciAddr || undefined, comingFrom: ui.gCity || undefined,
     goingTo: ui.ciNext || undefined, nationality: ui.ciNat || undefined, foreign, past: !!(ui.ciLate && ui.ciLeft && ui.ciOutToo) || undefined, ...(ui.ciLate > 2 && !isMgr() ? { approverId: ui.apId, approverPin: ui.apPin } : {}) });

@@ -7,6 +7,7 @@ import { roomMessagesAll } from './room-messages';
 import { openingAll } from './room-opening';
 import { buildHistory, receiveMail } from './mail';
 import { autoCloseAll, sendMissedCloses } from './routes/shifts';
+import { extraBedsAll } from './routes/stay-people';
 import type { Env } from './types';
 
 // The POS Worker: /api/* here, the counter screens as static assets (see pos/wrangler.jsonc).
@@ -52,6 +53,8 @@ export default {
       // Room changes on arrival (2 Dec 2026): Djubo's No Show and the new Direct booking, before extensions are looked at.
       .then(() => upgradesAll(env)).catch((e) => console.error('upgrades', e))
       .then(() => autoExtendAll(env)).catch((e) => console.error('auto extend', e))
+      // Extra bed nights (5 Dec 2026): each night goes on the room bill when its shift begins.
+      .then(() => extraBedsAll(env.DB)).catch((e) => console.error('extra beds', e))
       // Each booking's mail history (26 Nov 2026): the mails kept before it began are added a batch at a time.
       .then(() => buildHistory(env)).catch((e) => console.error('mail history', e)));
   },
