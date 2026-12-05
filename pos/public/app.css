@@ -2108,3 +2108,5 @@ body.st-on .ca-qty input:focus { background: #fff; border-color: var(--pri); out
 body.st-on .ca-sec { text-transform: uppercase; letter-spacing: .05em; font-size: 12.5px; font-weight: 700; color: var(--quiet); }
 body.st-on .ca-item .btn.sm { border-radius: 10px; min-height: 36px; }
 body.st-on .sv-kot { background: var(--panel); border: 0; box-shadow: 0 1px 2px rgba(0,0,0,.05); border-radius: 18px; }
+/* Stock › Recipes: items that look like they take no stock (5 Dec 2026). */
+.rc-hint { border: 1px solid var(--warn-line); background: var(--warn-tint); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; display: flex; gap: 6px 12px; align-items: center; flex-wrap: wrap; }

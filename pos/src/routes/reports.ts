@@ -629,8 +629,8 @@ reportRoutes.get(`${B}/reports/profit`, requireAction('reports.view'), async (c)
   const from = date({ d: c.req.query('from') ?? '' }, 'd', 'From');
   const to = date({ d: c.req.query('to') ?? '' }, 'd', 'To');
   if (from > to) fail(400, 'From must be on or before To.');
-  const rows = await all<{ id: string | null; name: string; category: string; station: string; qty: number; salesPaise: number; unitCost: number | null }>(db, `
-    SELECT l.item_id AS id, max(l.name) AS name, coalesce(m.category, '') AS category, coalesce(m.station, 'kitchen') AS station,
+  const rows = await all<{ id: string | null; name: string; category: string; station: string; noStock: number; qty: number; salesPaise: number; unitCost: number | null }>(db, `
+    SELECT l.item_id AS id, max(l.name) AS name, coalesce(m.category, '') AS category, coalesce(m.station, 'kitchen') AS station, coalesce(max(m.no_stock), 0) AS noStock,
       sum(l.qty) AS qty, sum(l.amount_paise - l.discount_paise) AS salesPaise,
       (SELECT sum(r.qty * i.cost_per_pack_paise * 1.0 / i.pack_size) FROM recipes r JOIN stock_items i ON i.id = r.stock_item_id WHERE r.menu_item_id = l.item_id) AS unitCost
     FROM bill_lines l JOIN bills b ON b.id = l.bill_id LEFT JOIN menu_items m ON m.id = l.item_id
@@ -641,7 +641,7 @@ reportRoutes.get(`${B}/reports/profit`, requireAction('reports.view'), async (c)
   const dishes = rows.map((r) => {
     const costed = r.unitCost != null;
     const costPaise = costed ? Math.round(r.unitCost! * r.qty) : null;
-    return { id: r.id, name: r.name, category: r.category, station: r.station === 'bar' ? 'bar' : 'kitchen', qty: r.qty, salesPaise: r.salesPaise,
+    return { id: r.id, name: r.name, category: r.category, station: r.station === 'bar' ? 'bar' : 'kitchen', noStock: !!r.noStock, qty: r.qty, salesPaise: r.salesPaise,
       costPaise, profitPaise: costed ? r.salesPaise - costPaise! : null, costPct: costed && r.salesPaise ? Math.round((costPaise! * 1000) / r.salesPaise) / 10 : null,
       group: null as null | 'best' | 'popular' | 'profitable' | 'weak' };
   });
@@ -661,7 +661,7 @@ reportRoutes.get(`${B}/reports/profit`, requireAction('reports.view'), async (c)
     }
     const allSales = all_.reduce((t, d) => t + d.salesPaise, 0);
     return { station: st, salesPaise: allSales, costedSalesPaise: sales, costPaise: cost, profitPaise: profit,
-      costPct: sales ? Math.round((cost * 1000) / sales) / 10 : null, notCosted: all_.length - costed.length, avgProfitPaise: Math.round(avgProfit) };
+      costPct: sales ? Math.round((cost * 1000) / sales) / 10 : null, notCosted: all_.filter((d) => !d.noStock && !(d.costPaise != null && d.qty > 0)).length, avgProfitPaise: Math.round(avgProfit) };
   });
   return c.json({ from, to, discountPaise: discount, stations, dishes });
 });

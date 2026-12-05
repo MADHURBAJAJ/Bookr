@@ -159,8 +159,40 @@ stockRoutes.put(`${B}/stock/recipes/:menuItemId`, requireAction('stock.edit'), a
   const before = await all(db, 'SELECT stock_item_id, qty FROM recipes WHERE menu_item_id = ?', menuItemId);
   await db.batch([
     stmt(db, 'DELETE FROM recipes WHERE menu_item_id = ?', menuItemId),
+    // A recipe means the item takes stock after all.
+    ...(lines.length ? [stmt(db, 'UPDATE menu_items SET no_stock = 0 WHERE id = ? AND business_id = ?', menuItemId, bid)] : []),
     ...lines.map((l) => stmt(db, 'INSERT INTO recipes (menu_item_id, stock_item_id, business_id, qty) VALUES (?, ?, ?, ?)', menuItemId, l.stockItemId, bid, l.qty)),
     audit(db, bid, c.get('staff').id, 'recipe.set', 'recipes', menuItemId, before, lines),
+  ]);
+  return c.json({ ok: true });
+});
+
+// For the Recipes lists: each active menu item, whether it is marked "No stock needed", and how many sold in the last 30 shifts.
+stockRoutes.get(`${B}/stock/recipes/menu`, requireAction('stock.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const { shiftDay } = clock(bizOf(c));
+  const from = new Date(Date.parse(`${shiftDay}T00:00:00Z`) - 29 * 86400000).toISOString().slice(0, 10);
+  const rows = await all<{ id: string; no_stock: number; sold: number }>(c.env.DB, `SELECT m.id, m.no_stock,
+      coalesce((SELECT sum(l.qty) FROM bill_lines l JOIN bills b ON b.id = l.bill_id WHERE l.item_id = m.id AND b.business_id = m.business_id
+        AND b.status <> 'void' AND b.shift_day BETWEEN ? AND ?), 0) AS sold
+    FROM menu_items m WHERE m.business_id = ? AND m.active = 1`, from, shiftDay, bid);
+  return c.json({ from, to: shiftDay, items: rows.map((r) => ({ id: r.id, noStock: !!r.no_stock, sold: r.sold })) });
+});
+
+// "No stock needed" on a menu item without a recipe (or taken off again): it leaves the No recipe yet list and Make recipes.
+stockRoutes.put(`${B}/stock/recipes/:menuItemId/no-stock`, requireAction('stock.edit'), async (c) => {
+  const bid = c.get('businessId');
+  const db = c.env.DB;
+  const id = c.req.param('menuItemId');
+  const m = await one<{ name: string; no_stock: number }>(db, 'SELECT name, no_stock FROM menu_items WHERE id = ? AND business_id = ?', id, bid);
+  if (!m) fail(404, 'Menu item not found.');
+  const data = await body(c);
+  if (typeof data.noStock !== 'boolean') fail(400, 'Say whether the item needs stock.');
+  if (data.noStock && (await one(db, 'SELECT 1 FROM recipes WHERE menu_item_id = ? LIMIT 1', id))) fail(400, `${m!.name} has a recipe. Delete the recipe first.`);
+  const v = data.noStock ? 1 : 0;
+  if (v !== m!.no_stock) await db.batch([
+    stmt(db, 'UPDATE menu_items SET no_stock = ? WHERE id = ? AND business_id = ?', v, id, bid),
+    audit(db, bid, c.get('staff').id, 'menu.no_stock', 'menu_items', id, { noStock: !!m!.no_stock }, { noStock: !!v }),
   ]);
   return c.json({ ok: true });
 });
@@ -224,7 +256,7 @@ async function fillWithClaude(env: AppEnv['Bindings'], ask: Proposal[], stock: S
 // The menu sections with items still without a recipe, for the Make recipes screen: bar or kitchen by most of their items.
 stockRoutes.get(`${B}/stock/recipes/sections`, requireAction('stock.edit'), async (c) => {
   const rows = await all<{ category: string; n: number; bar: number }>(c.env.DB, `SELECT category, count(*) AS n, sum(station = 'bar') AS bar FROM menu_items m
-    WHERE business_id = ? AND active = 1 AND NOT EXISTS (SELECT 1 FROM recipes r WHERE r.menu_item_id = m.id) GROUP BY category ORDER BY category`, c.get('businessId'));
+    WHERE business_id = ? AND active = 1 AND no_stock = 0 AND NOT EXISTS (SELECT 1 FROM recipes r WHERE r.menu_item_id = m.id) GROUP BY category ORDER BY category`, c.get('businessId'));
   return c.json({ sections: rows.map((r) => ({ category: r.category, n: r.n, bar: r.bar * 2 >= r.n })) });
 });
 
@@ -238,7 +270,7 @@ stockRoutes.post(`${B}/stock/recipes/suggest`, requireAction('stock.edit'), asyn
   const cats = Array.isArray(data.categories) ? (data.categories as unknown[]).filter((x): x is string => typeof x === 'string').slice(0, 200) : null;
   const [menu, stock] = await Promise.all([
     all<{ id: string; name: string; category: string; open_price: number; station: string }>(db, `SELECT id, name, category, open_price, station FROM menu_items m
-      WHERE business_id = ? AND active = 1 AND NOT EXISTS (SELECT 1 FROM recipes r WHERE r.menu_item_id = m.id)
+      WHERE business_id = ? AND active = 1 AND no_stock = 0 AND NOT EXISTS (SELECT 1 FROM recipes r WHERE r.menu_item_id = m.id)
         AND ${cats ? 'category IN (SELECT value FROM json_each(?))' : "station = 'bar' AND ? IS NULL"} ORDER BY category, name`, bid, cats ? JSON.stringify(cats) : null),
     loadStock(db, bid),
   ]);

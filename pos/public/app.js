@@ -5816,8 +5816,8 @@ async function profitTab(head, from, to) {
   ui.pfSt ??= 'kitchen'; ui.pfG ??= '';
   rerender = () => {
     const st = r.stations.find((x) => x.station === ui.pfSt);
-    const list = r.dishes.filter((d) => d.station === ui.pfSt && (!ui.pfG || (ui.pfG === 'none' ? d.costPaise == null : d.group === ui.pfG)));
-    const count = (g) => r.dishes.filter((d) => d.station === ui.pfSt && (g === 'none' ? d.costPaise == null : d.group === g)).length;
+    const list = r.dishes.filter((d) => d.station === ui.pfSt && (!ui.pfG || (ui.pfG === 'none' ? d.costPaise == null && !d.noStock : d.group === ui.pfG)));
+    const count = (g) => r.dishes.filter((d) => d.station === ui.pfSt && (g === 'none' ? d.costPaise == null && !d.noStock : d.group === g)).length;
     const word = ui.pfSt === 'bar' ? 'Drink' : 'Food';
     paint(shell('#/reports', html`${head}
       <section class="panel"><h2>Profit · ${title}</h2>
@@ -6203,7 +6203,8 @@ async function stockScreen(tab = 'hand') {
   if (tab === 'count') await countLoad();
   if (tab === 'handover' && ui.hStore) ui.handovers = await api('GET', `${B()}/stock/handovers?from=${ui.hFrom}&to=${ui.hTo}&storeId=${ui.hStore}`);
   if (tab === 'recipes') {
-    ui.mkSections = (await api('GET', `${B()}/stock/recipes/sections`)).sections;
+    const [secs, rm] = await Promise.all([api('GET', `${B()}/stock/recipes/sections`), api('GET', `${B()}/stock/recipes/menu`)]);
+    ui.mkSections = secs.sections; ui.rcMenu = rm.items;
     ui.mkCats ??= ui.mkSections.filter((x) => x.bar).map((x) => x.category);
     if (!st.recipes.length) ui.mkOpen = true;      // nothing yet: start with Make recipes
   }
@@ -6460,7 +6461,7 @@ function recipesTab() {
   ui.mkDetail ??= 'major'; ui.newPool ??= []; ui.mkNew ??= {}; ui.mkSel ??= [];
   const withRecipe = [...new Set(st.recipes.map((r) => r.menuItemId))];
   const without = (ui.mkSections ?? []).reduce((t, x) => t + x.n, 0);
-  const top = html`<section class="panel"><div class="counts"><span class="big">${withRecipe.length}</span><span>${withRecipe.length === 1 ? 'item has' : 'items have'} a recipe</span><span class="quiet">·</span><span class="big">${without}</span><span>${without === 1 ? "doesn't" : "don't"} yet</span>
+  const top = html`<section class="panel"><div class="counts"><span class="big">${withRecipe.length}</span><span>${withRecipe.length === 1 ? 'item has' : 'items have'} a recipe</span><span class="quiet">·</span><span class="big">${without}</span><span>${without === 1 ? "doesn't" : "don't"} yet</span>${(ui.rcMenu ?? []).some((x) => x.noStock) ? html`<span class="quiet">·</span><span class="quiet">${(ui.rcMenu ?? []).filter((x) => x.noStock).length} hidden</span>` : ''}
       <span class="counts-act"><button class="btn ${ui.mkOpen ? '' : 'pri'}" type="button" data-act="rcMakeToggle" ${without ? '' : 'disabled'}>${ui.mkOpen ? 'Hide Make recipes' : `Make recipes for the ${without}…`}</button>
       <button class="btn" type="button" data-act="rdNew" ${without ? '' : 'disabled'}>+ Add a recipe</button></span></div>
     <p class="small quiet" style="margin-top:6px">Make recipes works out many at once: bar drinks from their names, cocktails and kitchen dishes by AI suggestion. Add a recipe does one item, by hand or with an AI suggestion. Only item and stock item names are sent to the AI (Claude).</p></section>`;
@@ -6487,40 +6488,134 @@ function recipesTab() {
         <div class="costline"><span class="quiet">Cost per serving</span>${costText(x.lines, m?.openPrice ? 0 : m?.pricePaise)}</div>` : ''}
       <div class="row" style="margin-top:12px"><button class="btn pri" type="button" data-act="rdSave" ${x.menuItemId && x.lines.length ? '' : 'disabled'}>Save recipe</button><button class="btn ghost" type="button" data-act="rdCancel">Cancel</button></div></section>`;
   }
-  // Saved recipes, by menu section, with cost per serving; one can be edited in its row.
-  ui.rsQ ??= ''; ui.rsCat ??= '';
+  // Three lists (owner, 5 Dec 2026): No recipe yet (most sold first, with Add, Copy recipe from and Hide), With recipe, Hidden.
+  // Search, Section and Bar/Kitchen/Sold filter all three.
+  ui.rsQ ??= ''; ui.rsCat ??= ''; ui.rcList ??= 'none'; ui.rcF ??= '';
+  const info = new Map((ui.rcMenu ?? []).map((x) => [x.id, x]));
+  const sold = (id) => info.get(id)?.sold ?? 0;
+  const active = cache.menu.filter((m) => m.active);
+  const noneAll = active.filter((m) => !withRecipe.includes(m.id) && !info.get(m.id)?.noStock);
+  const hiddenAll = active.filter((m) => !withRecipe.includes(m.id) && info.get(m.id)?.noStock);
   const words = ui.rsQ.toLowerCase().split(/\s+/).filter(Boolean);
-  const rows = withRecipe.map((id) => {
-    const m = cache.menu.find((y) => y.id === id);
-    const lines = st.recipes.filter((r) => r.menuItemId === id).map((r) => ({ stockItemId: r.stockItemId, qty: r.qty }));
-    return { id, name: m?.name ?? st.recipes.find((r) => r.menuItemId === id).menuItem, category: m?.category ?? 'Other', pricePaise: m && !m.openPrice ? m.pricePaise : 0, openPrice: !!m?.openPrice, lines };
-  }).filter((r) => (!ui.rsCat || r.category === ui.rsCat) && words.every((w) => r.name.toLowerCase().includes(w) || r.lines.some((l) => lineName(l).toLowerCase().includes(w))))
-    .sort((a, b) => (a.category === b.category ? (a.name < b.name ? -1 : 1) : a.category < b.category ? -1 : 1));
-  const cats = [...new Set(withRecipe.map((id) => cache.menu.find((y) => y.id === id)?.category ?? 'Other'))].sort();
-  let lastCat = null;
-  const saved = html`<section class="panel"><h2>Saved recipes</h2>${ui.rd?.mode === 'edit' ? errorBox() : ''}
-    ${withRecipe.length ? html`<div class="toolbar"><input class="in" type="search" data-model="rsQ" data-live value="${ui.rsQ}" placeholder="Search items or ingredients" aria-label="Search recipes">
-      <select class="in" data-model="rsCat" aria-label="Section"><option value="">All sections</option>${cats.map((c) => html`<option ${ui.rsCat === c ? 'selected' : ''}>${c}</option>`)}</select></div>
-    ${rows.length ? html`<div class="scroll"><table class="t cards"><thead><tr><th>Item</th><th>Takes from stock (one serving)</th><th class="num">Cost per serving</th><th></th></tr></thead><tbody>
+  const keep = (m, lines = []) => (!ui.rsCat || m.category === ui.rsCat)
+    && (ui.rcF === 'bar' ? m.station === 'bar' : ui.rcF === 'kitchen' ? m.station !== 'bar' : ui.rcF === 'sold' ? sold(m.id) > 0 : true)
+    && words.every((w) => `${m.name} ${m.category}`.toLowerCase().includes(w) || lines.some((l) => lineName(l).toLowerCase().includes(w)));
+  const byCat = (a, b) => (a.category === b.category ? (a.name < b.name ? -1 : 1) : a.category < b.category ? -1 : 1);
+  const sells = (m) => (m.openPrice ? 'Priced at billing' : `Sells at ${rs(m.pricePaise)}`);
+  const linesOf = (id) => st.recipes.filter((r) => r.menuItemId === id).map((r) => ({ stockItemId: r.stockItemId, qty: r.qty }));
+  const cats = [...new Set(active.map((m) => m.category))].sort();
+  const tabs = [['none', `No recipe yet (${noneAll.length})`], ['with', `With recipe (${withRecipe.length})`], ['hidden', `Hidden (${hiddenAll.length})`]];
+  const tools = html`<div class="segs" role="group" aria-label="List">${tabs.map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.rcList === k}" data-act="rcList" data-k="${k}">${t}</button>`)}</div>
+    <div class="toolbar" style="margin-top:10px"><input class="in" type="search" data-model="rsQ" data-live value="${ui.rsQ}" placeholder="Search items or ingredients" aria-label="Search">
+      <select class="in" data-model="rsCat" aria-label="Section"><option value="">All sections</option>${cats.map((c) => html`<option ${ui.rsCat === c ? 'selected' : ''}>${c}</option>`)}</select>
+      <div class="chips" role="group" aria-label="Show">${[['', 'All'], ['bar', 'Bar'], ['kitchen', 'Kitchen'], ['sold', 'Sold in 30 days']].map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.rcF === k}" data-act="rcF" data-k="${k}">${t}</button>`)}</div></div>`;
+  let list = '';
+  if (ui.rcList === 'none') {
+    const rows = noneAll.filter((m) => keep(m)).sort((a, b) => sold(b.id) - sold(a.id) || byCat(a, b));
+    list = rows.length ? html`<div class="scroll"><table class="t cards"><thead><tr><th>Item</th><th>Section</th><th class="num">Sold, 30 days</th><th></th><th>No stock needed</th></tr></thead><tbody>
+      ${rows.map((m) => html`<tr><td data-label="Item"><strong>${m.name}</strong><div class="small quiet">${sells(m)}${NO_STOCK_RE.test(m.name) ? html` · <span class="tag-check">Looks like no stock</span>` : ''}</div>${ui.rcCopy === m.id ? copyBox(m) : ''}</td>
+        <td data-label="Section">${m.category}</td><td data-label="Sold, 30 days" class="num">${sold(m.id)}</td>
+        <td class="act"><div class="row" style="justify-content:flex-end"><button class="btn sm" type="button" data-act="rcAddFor" data-id="${m.id}">Add recipe</button>
+          <button class="btn sm" type="button" data-act="rcCopy" data-id="${m.id}" ${withRecipe.length ? '' : 'disabled'}>Copy recipe from…</button></div></td>
+        <td data-label="No stock needed"><label class="tickline"><input type="checkbox" data-act-change="rcHide" data-id="${m.id}"> Hide</label></td></tr>`)}</tbody></table></div>
+      <p class="small quiet">Most sold first: these throw stock off the most. Tick Hide for items that never take stock (cover charge, delivery). Hidden items sell as usual; they leave this list, the count and Make recipes, and are under Hidden.</p>`
+      : html`<p class="quiet">${noneAll.length ? 'No item matches.' : 'Every menu item has a recipe or is hidden.'}</p>`;
+  } else if (ui.rcList === 'hidden') {
+    const rows = hiddenAll.filter((m) => keep(m)).sort(byCat);
+    list = rows.length ? html`<div class="scroll"><table class="t cards"><thead><tr><th>Item</th><th>Section</th><th class="num">Sold, 30 days</th><th></th></tr></thead><tbody>
+      ${rows.map((m) => html`<tr><td data-label="Item"><strong>${m.name}</strong><div class="small quiet">${sells(m)}</div></td><td data-label="Section">${m.category}</td>
+        <td data-label="Sold, 30 days" class="num">${sold(m.id)}</td><td class="act"><button class="btn sm" type="button" data-act="rcUnhide" data-id="${m.id}">Show again</button></td></tr>`)}</tbody></table></div>
+      <p class="small quiet">Hidden items sell as usual. They take no stock and are left out of “don't yet” and the profit report's No recipe count.</p>`
+      : html`<p class="quiet">${hiddenAll.length ? 'No item matches.' : 'Nothing hidden.'}</p>`;
+  } else {
+    // With recipe: by menu section, with cost per serving and sales; one can be edited in its row.
+    const rows = withRecipe.map((id) => {
+      const m = cache.menu.find((y) => y.id === id);
+      return { id, name: m?.name ?? st.recipes.find((r) => r.menuItemId === id).menuItem, category: m?.category ?? 'Other', station: m?.station, pricePaise: m && !m.openPrice ? m.pricePaise : 0, openPrice: !!m?.openPrice, lines: linesOf(id) };
+    }).filter((r) => keep(r, r.lines)).sort(byCat);
+    let lastCat = null;
+    list = rows.length ? html`${ui.rd?.mode === 'edit' ? errorBox() : ''}<div class="scroll"><table class="t cards"><thead><tr><th>Item</th><th>Takes from stock (one serving)</th><th class="num">Cost per serving</th><th class="num">Sold, 30 days</th><th></th></tr></thead><tbody>
       ${rows.map((r) => {
-        const head = r.category !== lastCat ? html`<tr class="sechead"><td colspan="4">${r.category}</td></tr>` : '';
+        const head = r.category !== lastCat ? html`<tr class="sechead"><td colspan="5">${r.category}</td></tr>` : '';
         lastCat = r.category;
-        const sells = r.openPrice ? 'Priced at billing' : `Sells at ${rs(r.pricePaise)}`;
         if (ui.rd?.mode === 'edit' && ui.rd.menuItemId === r.id) {
-          return html`${head}<tr class="editing"><td data-label="Item"><strong>${r.name}</strong><div class="small quiet">${sells} · editing</div></td>
+          return html`${head}<tr class="editing"><td data-label="Item"><strong>${r.name}</strong><div class="small quiet">${sells(r)} · editing</div></td>
             <td data-label="Takes from stock">${aiBox(ui.rd)}${lineEditor(ui.rd, 'rd')}${newNote(ui.rd)}</td>
-            <td data-label="Cost per serving" class="num">${costText(ui.rd.lines, r.pricePaise)}</td>
+            <td data-label="Cost per serving" class="num">${costText(ui.rd.lines, r.pricePaise)}</td><td data-label="Sold, 30 days" class="num">${sold(r.id)}</td>
             <td class="act"><div class="row" style="justify-content:flex-end"><button class="btn pri" type="button" data-act="rdSave" ${ui.rd.lines.length ? '' : 'disabled'}>Save</button><button class="btn ghost" type="button" data-act="rdCancel">Cancel</button></div></td></tr>`;
         }
-        return html`${head}<tr><td data-label="Item"><strong>${r.name}</strong><div class="small quiet">${sells}</div></td>
+        return html`${head}<tr><td data-label="Item"><strong>${r.name}</strong><div class="small quiet">${sells(r)}</div></td>
           <td data-label="Takes from stock" class="ing">${r.lines.map((l) => html`<div>${l.qty} ${lineUnit(l)} ${lineName(l)}</div>`)}</td>
-          <td data-label="Cost per serving" class="num">${costText(r.lines, r.pricePaise)}</td>
+          <td data-label="Cost per serving" class="num">${costText(r.lines, r.pricePaise)}</td><td data-label="Sold, 30 days" class="num">${sold(r.id)}</td>
           <td class="act"><div class="irow">${iconBtn('rcEdit', r.id, 'edit', `Edit recipe for ${r.name}`)}${iconBtn('rcDel', r.id, 'trash', `Delete recipe for ${r.name}`, 'danger')}</div></td></tr>`;
       })}</tbody></table></div>
       <p class="small quiet">Cost is at the last price paid per pack. “+” means some ingredients have no price yet: it fills in when you receive them with a price.</p>`
-      : html`<p class="quiet">No saved recipe matches.</p>`}` : html`<p class="quiet">No recipes yet. Use Make recipes above to start, or Add a recipe for one item.</p>`}</section>`;
-  return html`${top}${add}${ui.mkOpen ? makePanel() : ''}${saved}`;
+      : html`<p class="quiet">${withRecipe.length ? 'No item matches.' : 'No recipes yet. Use Make recipes above to start, or Add a recipe for one item.'}</p>`;
+  }
+  const looks = noneAll.filter((m) => NO_STOCK_RE.test(m.name));
+  const hint = looks.length && ui.rcList === 'none' ? html`<p class="rc-hint small">${plural(looks.length, 'item')} look${looks.length === 1 ? 's' : ''} like ${looks.length === 1 ? 'it never takes' : 'they never take'} stock: ${looks.slice(0, 6).map((m) => m.name).join(', ')}${looks.length > 6 ? '…' : ''}.
+    <button class="btn sm" type="button" data-act="rcHideLooks">Hide ${looks.length === 1 ? 'it' : `all ${looks.length}`}</button></p>` : '';
+  const saved = html`<section class="panel">${tools}${list}</section>`;
+  return html`${top}${add}${ui.mkOpen ? makePanel() : ''}${hint}${saved}`;
 }
+/** Names that usually take no stock: charges and services, not food or drink. A hint only; nothing is hidden without a tick. */
+const NO_STOCK_RE = /\b(cover|charges?|delivery|corkage|service|entry|mattress|extra bed|laundry|tips?|donation|packing|parcel charge|outside|room rent|hookah|sheesha|shisha|game|pool table)\b/i;
+/** Copy recipe from…: an item that has a recipe, its lines and cost shown before saving. A copy: later edits to either stay apart. */
+function copyBox(m) {
+  const st = ui.st;
+  const have = [...new Set(st.recipes.map((r) => r.menuItemId))].map((id) => cache.menu.find((y) => y.id === id)).filter(Boolean).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.category < b.category ? -1 : 1));
+  const src = have.find((y) => y.id === ui.rcSrc);
+  const lines = src ? st.recipes.filter((r) => r.menuItemId === src.id).map((r) => ({ stockItemId: r.stockItemId, qty: r.qty })) : [];
+  return html`<div class="panel" style="margin:8px 0 0;background:var(--soft)">${errorBox()}
+    <label class="f">Copy from<select class="in" data-model="rcSrc" aria-label="Copy the recipe from"><option value="">Choose an item with a recipe…</option>${have.map((y) => html`<option value="${y.id}" ${ui.rcSrc === y.id ? 'selected' : ''}>${y.name} · ${y.category}</option>`)}</select></label>
+    ${src ? html`<div class="small" style="margin-top:8px"><strong>${m.name} will take, per serving:</strong>${lines.map((l) => html`<div>${l.qty} ${lineUnit(l)} ${lineName(l)}</div>`)}
+      <div style="margin-top:4px">Cost ${costText(lines, m.openPrice ? 0 : m.pricePaise)}</div><div class="quiet">A copy: you can change it after saving, and later changes to ${src.name} don't change it.</div></div>` : ''}
+    <div class="row" style="margin-top:10px"><button class="btn pri" type="button" data-act="rcCopySave" data-id="${m.id}" ${src ? '' : 'disabled'}>Save recipe</button><button class="btn ghost" type="button" data-act="rcCopyCancel">Cancel</button></div></div>`;
+}
+actions.rcList = (d) => { ui.rcList = d.k; ui.rcCopy = null; rerender(); };
+actions.rcF = (d) => { ui.rcF = d.k; rerender(); };
+actions.rcAddFor = (d) => { ui.rdQ = ''; ui.rcCopy = null; actions.rdPick(d, { value: d.id }); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+actions.rcCopy = (d) => {
+  // The same name in another section (an Event copy of a bar drink) is chosen for you.
+  const m = cache.menu.find((y) => y.id === d.id);
+  const key = (t) => String(t ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const twin = [...new Set(ui.st.recipes.map((r) => r.menuItemId))].find((id) => id !== d.id && key(cache.menu.find((y) => y.id === id)?.name) === key(m?.name));
+  ui.rcCopy = d.id; ui.rcSrc = twin ?? ''; ui.error = null; rerender();
+};
+actions.rcCopyCancel = () => { ui.rcCopy = null; ui.error = null; rerender(); };
+actions.rcCopySave = async (d) => {
+  const src = cache.menu.find((y) => y.id === ui.rcSrc);
+  const lines = ui.st.recipes.filter((r) => r.menuItemId === ui.rcSrc).map((r) => ({ stockItemId: r.stockItemId, qty: r.qty }));
+  if (!src || !lines.length) throw new Error('Choose an item with a recipe to copy.');
+  await api('PUT', `${B()}/stock/recipes/${d.id}`, { lines });
+  const name = cache.menu.find((y) => y.id === d.id)?.name ?? 'the item';
+  ui.rcCopy = null; ui.error = null;
+  flash = { kind: 'ok', text: `Recipe for ${name} saved, copied from ${src.name} (${src.category}).` };
+  await refreshRecipes();
+};
+async function rcSetNoStock(ids, noStock) {
+  for (const id of ids) await api('PUT', `${B()}/stock/recipes/${id}/no-stock`, { noStock });
+}
+actions.rcHide = async (d) => {
+  await rcSetNoStock([d.id], true);
+  const name = cache.menu.find((y) => y.id === d.id)?.name ?? 'Item';
+  flash = { kind: 'ok', text: `${name} hidden: no stock needed. It is under Hidden if you need it back.` };
+  await refreshRecipes();
+};
+actions.rcHideLooks = async () => {
+  const info = new Map((ui.rcMenu ?? []).map((x) => [x.id, x]));
+  const withRecipe = new Set(ui.st.recipes.map((r) => r.menuItemId));
+  const ids = cache.menu.filter((m) => m.active && !withRecipe.has(m.id) && !info.get(m.id)?.noStock && NO_STOCK_RE.test(m.name)).map((m) => m.id);
+  await rcSetNoStock(ids, true);
+  flash = { kind: 'ok', text: `${plural(ids.length, 'item')} hidden. They are under Hidden if you need them back.` };
+  await refreshRecipes();
+};
+actions.rcUnhide = async (d) => {
+  await rcSetNoStock([d.id], false);
+  const name = cache.menu.find((y) => y.id === d.id)?.name ?? 'Item';
+  flash = { kind: 'ok', text: `${name} is back on No recipe yet.` };
+  await refreshRecipes();
+};
 actions.rcMakeToggle = () => { ui.mkOpen = !ui.mkOpen; ui.error = null; rerender(); };
 actions.rdNew = () => { ui.rdQ = ''; ui.rd = { mode: 'add', menuItemId: '', menuItem: '', category: '', lines: [] }; ui.mkAdd = null; ui.error = null; rerender(); };
 /** Items whose text has every typed word in it, anywhere (accents, case and punctuation ignored); the ones starting with it first. */
@@ -6565,9 +6660,9 @@ actions.rdAsk = async () => {
 actions.rdSave = async () => { await mkSave([ui.rd]); };
 /** After saving or deleting a recipe: fresh recipes and counts, keeping what is open on the screen. */
 async function refreshRecipes() {
-  const [st, secs] = await Promise.all([api('GET', `${B()}/stock`), api('GET', `${B()}/stock/recipes/sections`)]);
+  const [st, secs, rm] = await Promise.all([api('GET', `${B()}/stock`), api('GET', `${B()}/stock/recipes/sections`), api('GET', `${B()}/stock/recipes/menu`)]);
   Object.assign(ui.st, st);
-  ui.mkSections = secs.sections;
+  ui.mkSections = secs.sections; ui.rcMenu = rm.items;
   rerender();
 }
 
