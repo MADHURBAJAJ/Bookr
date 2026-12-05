@@ -371,6 +371,7 @@ async function route() {
     // A number's history (30 Nov 2026): the top bar's search, then what happened to the bill, receipt or invoice.
     if (path === 'find') return await findScreen(decodeURIComponent(a ?? ''));
     if (path === 'history') return await historyScreen(a, b);
+    if (path === 'guest') return await guestScreen(a);
     if (path === 'shift') return a === 'takings' ? await pastTakingsScreen(b) : await shiftScreen();
     if (path === 'serving') return await servingScreen();
     // The drawer's handover and counts are in the Cash book (2 Dec 2026).
@@ -3013,7 +3014,7 @@ function registerView() {
         <td data-label="Arrived">${dateTime(x.arrivedAt)}</td><td data-label="Left">${x.leftAt ? dateTime(x.leftAt) : html`<span class="badge open">in house</span>`}</td>
         <td data-label="ID">${x.idDocs.map((d) => html`<div class="small">${d.type} ••${d.last4}${d.name ? ` · ${d.name}` : ''}</div>`)}${x.foreign ? html`<div class="small">Passport ••${x.foreign.passportLast4 ?? ''} · Form C ${x.formCAt || x.foreign.formC ? 'filed' : html`<strong style="color:var(--bad)">not filed</strong>`}</div>` : ''}</td>
         <td data-label="From">${x.comingFrom ?? ''}${x.address ? html`<div class="small quiet">${x.address}</div>` : ''}</td>
-        <td class="act"><div class="row"><button class="btn" type="button" data-act="roomBill" data-id="${x.id}">${x.invoiceNo ? `Bill · ${x.invoiceNo}` : 'Room bill'}</button><button class="btn ghost" type="button" data-act="rbGrc" data-id="${x.id}">Card</button></div></td></tr>`)
+        <td class="act"><div class="row"><button class="btn" type="button" data-act="roomBill" data-id="${x.id}">${x.invoiceNo ? `Bill · ${x.invoiceNo}` : 'Room bill'}</button><button class="btn ghost" type="button" data-act="rbGrc" data-id="${x.id}">Card</button><a class="btn" href="#/guest/${x.id}">Guest history</a></div></td></tr>`)
         : html`<tr><td colspan="8" class="quiet">No stays in these dates.</td></tr>`}
     </tbody></table></div></section>`;
 }
@@ -3654,7 +3655,7 @@ function roomBillPanel(r) {
     return '';
   };
   return html`<section class="panel" style="margin-bottom:16px;max-width:820px;border-color:var(--pri-line)">
-    <div class="line"><h2 class="grow" style="margin:0">${name}${out ? html` <span class="badge bad">checked out ${dateTime(st.checkedOutAt)}</span>` : ''}</h2><button class="btn ghost" type="button" data-act="rbClose">Close</button></div>${ui.recv || ui.refund || ui.adv ? '' : errorBox()}
+    <div class="line"><h2 class="grow" style="margin:0">${name}${out ? html` <span class="badge bad">checked out ${dateTime(st.checkedOutAt)}</span>` : ''}</h2>${can('stays.edit') ? html`<a class="btn ghost" href="#/guest/${st.id}" title="Every stay, food and payment of this guest">Guest history</a>` : ''}<button class="btn ghost" type="button" data-act="rbClose">Close</button></div>${ui.recv || ui.refund || ui.adv ? '' : errorBox()}
     ${offline.ready() && !offline.isOnline() ? (() => {
       // Offline (5 Dec 2026): when this bill was saved here, and what was taken on this PC since and not sent yet.
       const at = offline.savedAt(`${B()}/stays/${st.id}/bill`);
@@ -3965,20 +3966,120 @@ actions.findGo = () => {
   const h = `#/find/${encodeURIComponent(q)}`;
   if (location.hash === h) route(); else location.hash = h;
 };
+// ---------- a guest's history (5 Dec 2026, from the Guest history mock): every stay of one guest, newest first, each
+// with its bookings (an extension stays in its stay), room moves, rent, food, payments and invoice.
+const GH_KIND = { room_rent: 'Room rent', prepaid: 'Paid before arrival', charge: 'Food bill', receipt: 'Payment', advance: 'Advance', deposit: 'Deposit',
+  refund: 'Refund', credit_note: 'Credit note', transfer: 'Moved', advance_used: 'Advance used' };
+const GH_FILTERS = [['all', 'Everything'], ['stay', 'Stays'], ['food', 'Food'], ['pay', 'Payments'], ['book', 'Bookings and emails']];
+const ghNights = (a, b) => (a && b ? Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000)) : 0);
+function ghRows(st) {
+  const rows = [];
+  const live = st.bookings.filter((k) => k.status !== 'cancelled' && !k.noShowAt);
+  st.bookings.forEach((k) => {
+    const cancelled = k.status === 'cancelled' || !!k.noShowAt;
+    const ext = live.indexOf(k) > 0;
+    rows.push({ at: k.at, f: 'book', type: cancelled ? (k.noShowAt ? 'No show' : 'Booking cancelled') : ext ? 'Extended' : 'Booking', strong: ext && !cancelled, grey: cancelled,
+      detail: `${k.source === 'mmt' ? 'MakeMyTrip' : 'Djubo'} ${k.extRef}${k.channel ? ` · ${k.channel}` : ''} · ${dayName(k.checkIn)} → ${dayName(k.checkOut)}${ext && !cancelled ? ' · joined this stay, rent on the same bill' : ''}${k.enteredBy && k.enteredBy !== 'System' ? ` · booked by ${k.enteredBy}` : ''}`,
+      room: k.roomLabels ?? '', amount: k.amountPaise ?? null });
+  });
+  for (const l of st.lines) {
+    const pay = ['receipt', 'advance', 'deposit', 'refund', 'prepaid'].includes(l.kind);
+    const detail = l.kind === 'charge' ? `${l.items ?? ''}${l.items ? ' · ' : ''}put on room`
+      : l.kind === 'room_rent' ? `${l.bookingRef ? `Djubo ${l.bookingRef}` : l.note ?? 'Room charge'}`
+      : `${l.mode ? MODE_NAME[l.mode] ?? l.mode : ''}${l.byName ? `${l.mode ? ' · ' : ''}taken by ${l.byName}` : ''}${l.offline ? ' · taken offline on the billing PC' : ''}${l.note ? ` · ${l.note}` : ''}${l.cancelled ? ' · CANCELLED' : ''}`;
+    const num = l.receiptNo ? html`<a href="#/history/receipt/${l.settlementId}">${l.receiptNo}</a>` : l.billNo ? html`<a href="#/billno/${encodeURIComponent(l.billNo)}">${l.billNo}</a>` : '';
+    rows.push({ at: l.at, f: l.kind === 'charge' ? 'food' : pay ? 'pay' : 'stay', type: GH_KIND[l.kind] ?? l.kind, detail, room: l.room, amount: l.amountPaise, num, grey: !!l.cancelled, green: l.amountPaise < 0 });
+  }
+  for (const m of st.moves) {
+    if (m.action === 'stay.continue') continue;   // the extension's booking says it
+    const a = m.after ?? {}; const b = m.before ?? {};
+    const detail = m.action === 'stay.add_beds' ? `Beds added: ${(a.rooms ?? []).join(', ')}` : m.action === 'stay.left_room' ? 'Left the room, bill open'
+      : m.action === 'stay.transfer' ? `Moved ${rs(a.amountPaise ?? 0)} off this bill to ${a.to ?? ''}` : `${b.room ?? ''} → ${a.room ?? ''}${a.reason ? ` · ${a.reason}` : ''}`;
+    rows.push({ at: m.at, f: 'stay', type: m.action === 'stay.add_beds' ? 'Beds added' : m.action === 'stay.transfer' ? 'Moved off bill' : m.action === 'stay.left_room' ? 'Left room' : 'Room moved',
+      detail: `${detail}${m.by ? ` · by ${m.by}` : ''}`, room: a.room ?? '', amount: null });
+  }
+  for (const o of st.dropped) rows.push({ at: o.at, f: 'food', type: o.voidBill ? 'Bill voided' : 'Food order cancelled', grey: true,
+    detail: `${o.items ?? ''}${o.voidBill ? ` · ${o.voidBill}${o.voidReason ? `: ${o.voidReason}` : ''}` : ''}`, room: o.place, amount: null });
+  if (st.invoice) rows.push({ at: st.invoice.at, f: 'stay', type: 'Room invoice', detail: 'printed at check-out', room: st.room, amount: st.invoice.totalPaise,
+    num: html`<a href="#/history/invoice/${st.invoice.id}">${st.invoice.invoiceNo}</a>` });
+  return rows.sort((x, y) => y.at - x.at);
+}
+async function guestScreen(stayId) {
+  const r = await api('GET', `${B()}/guests/history?stay=${encodeURIComponent(stayId ?? '')}`);
+  ui.ghF ??= 'all'; ui.ghOpen = {};
+  const all = r.stays.flatMap((s) => s.lines);
+  const sum = (kinds) => all.filter((l) => kinds.includes(l.kind)).reduce((t, l) => t + l.amountPaise, 0);
+  const rent = sum(['room_rent']); const food = sum(['charge']);
+  const payLines = all.filter((l) => ['receipt', 'advance', 'deposit'].includes(l.kind) && !l.cancelled);
+  const paid = -sum(['receipt', 'advance', 'deposit', 'prepaid']) - sum(['refund']);
+  const owes = all.reduce((t, l) => t + l.amountPaise, 0);
+  const nights = r.stays.reduce((t, s) => {
+    const live = s.bookings.filter((k) => k.status !== 'cancelled' && !k.noShowAt);
+    return t + (live.length ? live.reduce((n, k) => n + ghNights(k.checkIn, k.checkOut), 0) : ghNights(s.checkIn, s.leftAt ? new Date(s.leftAt + 19_800_000).toISOString().slice(0, 10) : me.business.shiftDay));
+  }, 0);
+  const rooms = new Set(r.stays.flatMap((s) => [s.room, ...s.beds, ...s.moves.map((m) => m.after?.room).filter(Boolean)]));
+  const firstDay = r.stays.length ? r.stays[r.stays.length - 1].checkIn : null;
+  const lastDay = r.stays.length ? r.stays.flatMap((s) => [s.checkIn, ...s.bookings.map((k) => k.checkOut)]).sort().pop() : null;
+  const foodBills = new Set(all.filter((l) => l.kind === 'charge').map((l) => l.billNo)).size;
+  const dropped = r.stays.reduce((n, s) => n + s.dropped.length, 0);
+  const kpiBox = (label, value, sub, good) => html`<div class="kpi ${good ? 'ok' : ''}" style="display:flex;flex-direction:column;gap:2px"><span class="small quiet">${label}</span><strong style="font-size:20px">${value}</strong><span class="small quiet">${sub}</span></div>`;
+  rerender = () => {
+    const band = (s, i) => {
+      const rows = ghRows(s).filter((x) => ui.ghF === 'all' || x.f === ui.ghF);
+      const live = s.bookings.filter((k) => k.status !== 'cancelled' && !k.noShowAt);
+      const end = [s.checkIn, ...live.map((k) => k.checkOut)].sort().pop();
+      const moved = s.moves.filter((m) => ['stay.move', 'stay.swap', 'stay.give_room'].includes(m.action));
+      const roomTxt = moved.length ? `${moved[0].before?.room ?? s.room} → ${moved[moved.length - 1].after?.room ?? s.room} from ${dayName(new Date(moved[moved.length - 1].at + 19_800_000).toISOString().slice(0, 10))}` : [s.room, ...s.beds].join(', ');
+      const open = i < 2 || ui.ghOpen[s.id];
+      const no = r.stays.length - i;
+      return html`<div class="line" style="background:var(--soft,#eaeef2);padding:8px 12px;font-weight:700;flex-wrap:wrap;gap:8px"><span>Stay ${no} · ${roomTxt} · ${dayName(s.checkIn)} → ${dayName(end)}</span>
+        <span class="small quiet" style="font-weight:400">${s.leftAt ? `checked out ${dateTime(s.leftAt)}` : 'in house'}${live.length > 1 ? ` · ${live.length} bookings, extended` : ''}${s.invoice ? ` · invoice ${s.invoice.invoiceNo}` : ''}</span>
+        <span class="grow"></span>${open ? html`<button class="btn sm ghost" type="button" data-act="roomBill" data-id="${s.id}">Open room bill</button>` : html`<button class="btn sm ghost" type="button" data-act="ghTog" data-id="${s.id}">Show ${plural(rows.length, 'line')}</button>`}</div>
+        ${open ? (rows.length ? html`<div class="scroll"><table class="t" style="margin:0"><tbody>${rows.map((x) => html`<tr style="${x.grey ? 'color:var(--quiet,#6e7781);text-decoration:line-through' : ''}"><td>${dateTime(x.at)}</td><td>${x.strong ? html`<b>${x.type}</b>` : x.type}</td><td>${x.detail}</td><td>${x.room}</td>
+          <td class="num" style="${x.green ? 'color:var(--ok,#1a5c2a)' : ''}">${x.amount == null ? '' : x.amount < 0 ? `− ${rs(-x.amount)}` : rs(x.amount)}</td><td>${x.num ?? ''}</td></tr>`)}</tbody></table></div>`
+          : html`<p class="small quiet" style="padding:6px 12px">Nothing of this kind in this stay.</p>`) : ''}`;
+    };
+    paint(shell('#/rooms', html`${pageHead(r.guest.name, [r.guest.phoneLast4 ? `Phone ••••${r.guest.phoneLast4}` : 'No phone', r.guest.idLast4 ? `ID ••${r.guest.idLast4}` : null, r.guest.from ? `From ${r.guest.from}` : null, r.stays.length > 1 ? 'Returning guest' : null].filter(Boolean).join(' · '),
+        html`<div class="row"><button class="btn" type="button" data-act="ghPrint">Print statement</button><button class="btn" type="button" data-act="ghCsv">Download (CSV)</button></div>`)}
+      ${r.others.length ? html`<div class="msg" style="display:block">Also on this phone, kept apart: ${r.others.map((o, i) => html`${i ? ' · ' : ''}<a href="#/guest/${o.stayId}">${o.guestName} (${plural(o.n, 'stay')})</a>`)}</div>` : ''}
+      <div class="kpis">${kpiBox('Stays', String(r.stays.length), firstDay ? `${dayName(firstDay)} → ${dayName(lastDay)}` : '')}${kpiBox('Nights', String(nights), plural(rooms.size, 'room') + ' used')}
+        ${kpiBox('Rent', rs(rent), plural(r.stays.reduce((n, s) => n + s.bookings.length, 0), 'booking'))}${kpiBox('Food', rs(food), `${plural(foodBills, 'bill')}${dropped ? ` · ${dropped} cancelled` : ''}`)}
+        ${kpiBox('Paid', rs(paid), `${plural(payLines.length, 'receipt')}${payLines.some((l) => l.offline) ? ` · ${payLines.filter((l) => l.offline).length} offline` : ''}`)}${kpiBox('Owes now', rs(Math.max(0, owes)), owes > 0 ? 'to collect' : owes < 0 ? `holds ${rs(-owes)}` : 'all settled', owes <= 0)}</div>
+      <div class="chips">${GH_FILTERS.map(([k, t]) => html`<button type="button" class="chip" aria-pressed="${ui.ghF === k}" data-act="pick" data-k="ghF" data-id="${k}">${t}</button>`)}</div>
+      <section class="panel" style="padding:0;overflow:hidden">${r.stays.length ? r.stays.map(band) : html`<p class="empty">No stays found.</p>`}</section>
+      <p class="small quiet">Newest first. Each stay is a band; older stays open with "Show". Numbers open the bill, receipt or invoice. Cancelled and voided items are struck through.</p>`));
+  };
+  actions.ghCsv = () => downloadCsv(`guest-history-${(r.guest.name ?? 'guest').replace(/[^A-Za-z0-9]+/g, '-')}.csv`, [
+    ['Stay', 'When', 'Type', 'Detail', 'Room', 'Amount (₹)', 'Number'],
+    ...r.stays.flatMap((s, i) => ghRows(s).map((x) => [String(r.stays.length - i), dateTime(x.at), x.type, x.detail, x.room, x.amount == null ? '' : (x.amount / 100).toFixed(2), x.num ? asHtml(x.num).replace(/<[^>]+>/g, '') : ''])),
+  ]);
+  rerender();
+}
+actions.ghTog = (d) => { ui.ghOpen = { ...ui.ghOpen, [d.id]: true }; rerender(); };
+actions.ghPrint = () => window.print();
 const HIST_KIND = { bill: 'Food bill', receipt: 'Receipt', invoice: 'Room invoice' };
 async function findScreen(q) {
   // One search (front mock, 4 Dec 2026): numbers of bills, receipts and invoices, and also guests, phones, rooms and
   // tables with what is open or paid for them.
-  const [r, s] = await Promise.all([api('GET', `${B()}/history/search?q=${encodeURIComponent(q)}`),
-    can('bills.print') ? api('GET', `${B()}/search?q=${encodeURIComponent(q)}`).catch(() => null) : null]);
+  const [r, s, g] = await Promise.all([api('GET', `${B()}/history/search?q=${encodeURIComponent(q)}`),
+    can('bills.print') ? api('GET', `${B()}/search?q=${encodeURIComponent(q)}`).catch(() => null) : null,
+    // Guests (5 Dec 2026): each guest once, newest stay first, opening their Guest history.
+    can('stays.edit') && (q.replace(/\d/g, '').trim().length >= 2 || q.replace(/\D/g, '').length >= 4) ? api('GET', `${B()}/frontdesk/register?q=${encodeURIComponent(q)}`).catch(() => null) : null]);
+  const guests = [];
+  for (const x of g?.stays ?? []) {
+    const k = `${(x.phone ?? '').slice(-10)}|${String(x.guestName).toLowerCase().replace(/\b(mr|mrs|ms|miss|dr)\b\.?/g, '').replace(/[^a-z]/g, '')}`;
+    const hit = guests.find((y) => y.k === k);
+    if (hit) hit.n++; else guests.push({ k, id: x.id, name: x.guestName, phone: x.phone, n: 1 });
+  }
   const hits = r.hits;
-  const others = s ? s.open.length + s.bills.length : 0;
+  const others = (s ? s.open.length + s.bills.length : 0) + guests.length;
   const up = q.toUpperCase().replace(/\s+/g, '');
   const exact = hits.filter((x) => x.no === up || x.via === up);
   // One answer, or the one number typed in full: open it at once.
   if (exact.length === 1 || (hits.length === 1 && !others)) { const h = exact[0] ?? hits[0]; location.replace(`#/history/${h.kind}/${h.id}`); return; }
-  ui.findQ = q; ui.found = others ? s : null;
+  ui.findQ = q; ui.found = s && s.open.length + s.bills.length ? s : null;
   rerender = () => paint(shell('#/find', html`${pageHead(`Search “${q}”`, hits.length || others ? `${plural(hits.length + others, 'result')}` : null)}
+    ${guests.length ? html`<h2 style="margin-top:16px">Guests</h2><div class="card"><table class="t"><tbody>${guests.slice(0, 20).map((x) => html`<tr><td><a href="#/guest/${x.id}"><b>${x.name}</b></a></td><td>${x.phone ? `••••${String(x.phone).slice(-4)}` : ''}</td><td>${plural(x.n, 'stay')}</td><td class="num"><a class="btn sm" href="#/guest/${x.id}">Guest history</a></td></tr>`)}</tbody></table></div>` : ''}
     ${ui.found ? searchResults(ui.found) : ''}
     ${hits.length ? html`<h2 style="margin-top:16px">Numbers</h2><div class="card"><table class="t"><tbody>${hits.map((x) => html`<tr><td><a href="#/history/${x.kind}/${x.id}"><b>${x.no}</b></a></td>
       <td>${x.via ? `Credit note ${x.via}` : HIST_KIND[x.kind]}</td><td>${x.via ? '' : x.label ?? ''}</td><td class="small quiet">${dateTime(x.at)}</td><td class="num">${x.totalPaise ? rs(x.totalPaise) : ''}</td></tr>`)}</tbody></table></div>`
