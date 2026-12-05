@@ -24,13 +24,35 @@ const CACHE = 'bookr.off.get:';
 const KEEP_GET = [/^\/me$/, /^\/businesses\/[^/]+\/(orders|menu|reasons|entities|pay-accounts|stays|credit-accounts|event-mode\/now|kot-picks|offline\/device)$/,
   /^\/businesses\/[^/]+\/orders\/[0-9a-f-]{36}$/, /^\/businesses\/[^/]+\/bills\/[0-9a-f-]{36}$/, /^\/businesses\/[^/]+\/stays\/[0-9a-f-]{36}\/bill$/,
   /^\/businesses\/[^/]+\/frontdesk\/(today|audit|chart\?.*)$/, /^\/businesses\/[^/]+\/bookings(\/arrivals)?$/];
+// A copy that could not be saved (5 Dec 2026): the screen said nothing and kept an older copy, so offline it showed
+// tables and payments as they were before. Now the last such failure is kept and shown.
+let saveProblem = null;
+export const saveTrouble = () => saveProblem;
+/** Room bills of guests not opened for a day are dropped first when this PC's storage is full. */
+function makeRoom() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (!k?.startsWith(CACHE) || !/\/stays\/[0-9a-f-]{36}\/bill$/.test(k)) continue;
+      const v = store.get(k);
+      if (!v || Date.now() - v.at > DAY) localStorage.removeItem(k);
+    }
+  } catch { /* nothing to drop */ }
+}
 export function remember(path, data) {
   if (!KEEP_GET.some((re) => re.test(path))) return;
   const text = JSON.stringify({ at: Date.now(), data });
-  if (text.length > 400_000) return;
-  try { localStorage.setItem(CACHE + path, text); } catch { /* full: the screen still works online */ }
+  if (text.length > 400_000) { saveProblem = { path, at: Date.now(), why: 'too big' }; return; }
+  try { localStorage.setItem(CACHE + path, text); }
+  catch {
+    makeRoom();
+    try { localStorage.setItem(CACHE + path, text); } catch { saveProblem = { path, at: Date.now(), why: 'full' }; return; }
+  }
+  if (saveProblem?.path === path) saveProblem = null;
 }
 const saved = (path) => store.get(CACHE + path);
+/** When a screen's copy was last saved on this PC (null: never). */
+export const savedAt = (path) => saved(path)?.at ?? null;
 
 // ---------- this counter's offline state, per business
 
@@ -236,6 +258,16 @@ function getLocal(path) {
   if (path === `${b}/stays`) {
     const st = saved(path)?.data ?? { stays: [] };
     return { stays: st.stays.map((x) => ({ ...x, balancePaise: x.balancePaise + roomChange(x.accountId) })) };
+  }
+  // Rooms › Today (5 Dec 2026): payments taken here while offline come off "Owes" and off the Djubo money waiting, and
+  // are listed, so nobody takes them a second time before the internet is back.
+  if (path === `${b}/frontdesk/today` && saved(path)) {
+    const d = saved(path).data;
+    const paidOff = (accountId) => -live().filter((x) => x.room?.accountId === accountId && x.room.amountPaise < 0).reduce((t, x) => t + x.room.amountPaise, 0);
+    const adj = (x) => ({ ...x, balancePaise: x.balancePaise + roomChange(x.accountId), djuboPaise: Math.max(0, (x.djuboPaise ?? 0) - paidOff(x.accountId)) });
+    const offlinePaid = live().filter((x) => x.room && x.room.amountPaise < 0)
+      .map((x) => ({ accountId: x.room.accountId, room: x.room.room, guestName: x.room.guest, amountPaise: -x.room.amountPaise, at: x.at, receiptNo: x.receiptNo ?? null }));
+    return { ...d, inHouse: (d.inHouse ?? []).map(adj), leaving: (d.leaving ?? []).map(adj), offlinePaid, savedAt: saved(path).at };
   }
   if ((m = /\/stays\/([0-9a-f-]{36})\/bill$/.exec(path)) && saved(path)) {
     const d = saved(path).data;
@@ -576,10 +608,26 @@ export async function sync() {
       const open = new Set(live().map((x) => x.orderId));
       for (const id of Object.keys(s.orders)) if (!open.has(id)) delete s.orders[id];
     }
+    // Fresh copies straight away (5 Dec 2026): orders made offline and sent up were dropped from this PC, so if the
+    // internet went off again before the tables list was saved anew, they vanished from the screen.
+    if (online) refreshSaved();
   } finally {
     syncing = false;
     changed();
   }
+}
+
+/** Saves the server's tables, guests staying and Rooms › Today on this PC now. */
+async function refreshSaved() {
+  if (!me) return;
+  const b = B();
+  for (const p of ['/orders', '/stays', '/frontdesk/today']) {
+    try {
+      const r = await fetch(`/api${b}${p}`, { credentials: 'same-origin', cache: 'no-store' });
+      if (r.ok) remember(b + p, await r.json());
+    } catch { return; }
+  }
+  changed();
 }
 
 async function send(x) {

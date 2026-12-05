@@ -2145,7 +2145,10 @@ function moneyForms() {
         <button type="button" class="chip" aria-pressed="${ui.recvKind === 'advance'}" data-act="pick" data-k="recvKind" data-id="advance">Advance</button>
         ${ui.recv.room ? html`<button type="button" class="chip" aria-pressed="${ui.recvKind === 'deposit'}" data-act="pick" data-k="recvKind" data-id="deposit">Deposit (refundable)</button>` : ''}</div>
       ${payFields()}
-      <div class="row"><button class="btn pri" type="submit" data-act="recvGo" data-submit>Take payment</button><button class="btn" type="button" data-act="recvNo">Cancel</button></div></form>` : ''}
+      ${ui.recvDup ? html`<div class="msg warn" role="alert" style="display:block"><strong>${rs(ui.recvDup.amountPaise)} was already taken from ${ui.recv.name} ${new Date(ui.recvDup.at).toDateString() === new Date().toDateString() ? 'today' : 'yesterday'} at ${time(ui.recvDup.at)}${ui.recvDup.mode ? ` by ${MODE_NAME[ui.recvDup.mode] ?? ui.recvDup.mode}` : ''}${ui.recvDup.receiptNo ? ` (${ui.recvDup.receiptNo})` : ''}${ui.recvDup.offline ? ', on this PC while offline' : ''}.</strong>
+        <div>Check the guest is really paying again, and for what.</div>
+        <div class="row" style="margin-top:8px"><button class="btn pri" type="button" data-act="recvDupNo">Go back</button><button class="btn" type="button" data-act="recvDupGo">Yes, take it again</button></div></div>`
+      : html`<div class="row"><button class="btn pri" type="submit" data-act="recvGo" data-submit>Take payment</button><button class="btn" type="button" data-act="recvNo">Cancel</button></div>`}</form>` : ''}
     ${ui.adv ? advanceForm() : ''}`;
 }
 /** Cash, UPI or card, and the amount. */
@@ -2313,7 +2316,20 @@ function todayView() {
       sub: `Booked ${x.booked}, ${x.have} in the POS${x.sharing ? ` (+${x.sharing} sharing)` : ''}. Assign ${x.missing} more, or mark as sharing`, act: 'bedsPanel', id: x.stayId })),
     ...((fd.held ?? []).length ? [{ tone: fd.held.some((x) => x.reason?.startsWith('Cancelled')) ? 'bad' : 'warn', icon: '!', title: `${plural(fd.held.length, 'booking change')} to check before applying`,
       sub: fd.held.slice(0, 3).map((x) => `${x.room ?? x.extRef} · ${x.guestName ?? ''}: ${x.reason}`).join(' · '), act: 'heldPanel' }] : []),
-    ...(fd.alerts.djuboToMode ? [{ tone: 'warn', icon: '₹', title: `${plural(fd.alerts.djuboToMode, 'payment')} taken in Djubo · ${rs(fd.djubo.open.reduce((t, x) => t + x.amountPaise, 0))}`, sub: 'Counted on the day marked. Pick Cash, UPI or Card for each', act: 'djPanel' }] : []),
+    // Offline (5 Dec 2026): payments taken on this PC and not sent yet are listed, and a Djubo payment of the same room
+    // stops asking, so it is not taken a second time; when the internet is back it is linked with "Already taken in the POS".
+    ...(() => {
+      const offPaid = fd.offlinePaid ?? [];
+      const offAcc = new Set(offPaid.map((x) => x.accountId));
+      const accOf = new Map([...(fd.inHouse ?? []), ...(fd.leaving ?? [])].map((x) => [x.id, x.accountId]));
+      const djOpen = (fd.djubo?.open ?? []).filter((x) => !offAcc.has(accOf.get(x.stayId)));
+      const djHeld = (fd.djubo?.open ?? []).length - djOpen.length;
+      return [
+        ...(offPaid.length ? [{ tone: 'info', icon: '✓', title: `Taken offline, waiting to go up · ${rs(offPaid.reduce((t, x) => t + x.amountPaise, 0))}`,
+          sub: `${offPaid.map((x) => `${x.room} · ${x.guestName} · ${rs(x.amountPaise)} at ${time(x.at)}`).join(' · ')}${djHeld ? `. Not asked again: ${plural(djHeld, 'Djubo payment')} of these rooms. When the internet is back, link it with "Already taken in the POS"` : ''}`, act: 'goTo', href: '#/offline' }] : []),
+        ...(djOpen.length ? [{ tone: 'warn', icon: '₹', title: `${plural(djOpen.length, 'payment')} taken in Djubo · ${rs(djOpen.reduce((t, x) => t + x.amountPaise, 0))}`, sub: 'Counted on the day marked. Pick Cash, UPI or Card for each', act: 'djPanel' }] : []),
+      ];
+    })(),
     ...(fd.alerts.djuboLowered ? [{ tone: 'bad', icon: '₹', title: `Djubo lowered ${plural(fd.alerts.djuboLowered, 'payment')} after its receipt`, sub: 'Refund it, or correct it in Djubo', act: 'djPanel' }] : []),
     ...(fd.alerts.rentTwice ?? []).map((x) => ({ tone: 'bad', icon: '₹', title: `Rent may be counted twice: ${x.room} · ${x.guestName}`, sub: `extra night added by hand, and Djubo sent ${x.refs} for it. Take the hand-added night off`, act: 'roomBill', id: x.stayId })),
     ...(fd.alerts.deskToTake ? [{ tone: 'warn', icon: '₹', title: `${plural(fd.alerts.deskToTake, 'payment')} entered in Djubo by reception`, sub: 'Take it here so a receipt prints', act: 'deskPanel' }] : []),
@@ -2349,7 +2365,9 @@ function todayView() {
     const left = all.some((x) => String(x.room).endsWith(' (left room)'));
     // Past the check-out date (4 Dec 2026): a guest due out on an earlier day shows as overdue, not as leaving today.
     const late = kind === 'out' && first.plan && first.plan < me.business.shiftDay;
-    const sub = left ? 'left the room · bill open, check out when paid' : late ? `was due out ${dayName(first.plan)} · no booking after that` : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`;
+    // Taken on this PC while offline and not sent yet (5 Dec 2026): already off "Owes", said here.
+    const offP = (fd.offlinePaid ?? []).filter((p) => all.some((x) => x.accountId === p.accountId)).reduce((n, p) => n + p.amountPaise, 0);
+    const sub = `${left ? 'left the room · bill open, check out when paid' : late ? `was due out ${dayName(first.plan)} · no booking after that` : kind === 'out' ? 'check-out 11 am' : `${first.plan ? `till ${dayName(first.plan)}` : 'no check-out date'}${dj ? ' · Djubo payment: pick how paid' : ''}`}${offP ? ` · ${rs(offP)} taken offline` : ''}`;
     const tag = left ? html` <span class="status warn">Left room</span>` : late ? html` <span class="status bad">Overdue</span>` : all.some((x) => (fd.autoExtended ?? []).includes(x.id)) ? html` <span class="status ok">Extended by itself</span>` : '';
     // One tile per guest or party (27 Nov 2026): a group's beds or bills open inside its own tile.
     if (all.length === 1) return html`<div class="dtile ${left ? 'left' : ''}">${row(html`data-act="roomBill" data-id="${first.id}"`, html`<strong>${roomShow(first.room)} · ${first.guestName}${tag}</strong><small>${sub}</small>`, right)}</div>`;
@@ -3618,6 +3636,14 @@ function roomBillPanel(r) {
   };
   return html`<section class="panel" style="margin-bottom:16px;max-width:820px;border-color:var(--pri-line)">
     <div class="line"><h2 class="grow" style="margin:0">${name}${out ? html` <span class="badge bad">checked out ${dateTime(st.checkedOutAt)}</span>` : ''}</h2><button class="btn ghost" type="button" data-act="rbClose">Close</button></div>${ui.recv || ui.refund || ui.adv ? '' : errorBox()}
+    ${offline.ready() && !offline.isOnline() ? (() => {
+      // Offline (5 Dec 2026): when this bill was saved here, and what was taken on this PC since and not sent yet.
+      const at = offline.savedAt(`${B()}/stays/${st.id}/bill`);
+      const mine = offline.roomSteps().filter((x) => x.room.accountId === st.accountId);
+      return html`<div class="msg warn" style="display:block"><strong>No internet · this bill as saved on this PC${at ? ` at ${time(at)}` : ''}${at && Date.now() - at > 15 * 60_000 ? ` (${Math.round((Date.now() - at) / 60_000)} min ago)` : ''}.</strong>
+        Payments taken on another PC or phone after that are not shown. Ask the guest for their last receipt if unsure.
+        ${mine.length ? html`<div style="margin-top:4px">Taken on this PC, not sent yet: ${mine.map((x) => `${x.room.amountPaise > 0 ? 'food' : 'payment'} ${rs(Math.abs(x.room.amountPaise))} at ${time(x.at)}${x.receiptNo ? ` (${x.receiptNo})` : ''}`).join(' · ')}. Already counted in "To collect".</div>` : ''}</div>`;
+    })() : ''}
     ${!out && grp.length ? html`<div class="msg ok" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span style="flex:1 1 100%">One bill for ${st.room} and ${grp.map((g) => g.room).join(', ')}: food and payments of all of them come here. Checking out ${st.room} checks out all.</span>
       ${grp.map((g) => html`<button class="btn sm" type="button" data-act="bedOut" data-id="${g.id}" data-r="${g.room}">${g.room} leaves early</button>`)}</div>` : ''}
     ${!out && st.foreign && !st.formCAt ? html`<div class="msg warn" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="grow">Foreign guest: Form C is due within 24 hours of arrival.</span><button class="btn" type="button" data-act="formC" data-id="${st.id}">Form C filed</button></div>` : ''}
@@ -4653,7 +4679,7 @@ actions.checkOut = async (d) => {
   ui.roomBill = null;
   flash = { kind: 'ok', text: `Checked out.${r.bill?.invoice ? ` Invoice ${r.bill.invoice.invoiceNo} printed.` : ''}` }; route();
 };
-actions.recv = (d) => { ui.recv = { id: d.id, name: d.n, room: !!d.room }; ui.refund = null; ui.recvMode = 'cash'; ui.recvKind = d.kind ?? 'receipt'; ui.recvAmount = d.amount ?? undefined; ui.error = null; rerender(); scrollTo(0, 0); };
+actions.recv = (d) => { ui.recv = { id: d.id, name: d.n, room: !!d.room }; ui.recvDup = null; ui.recvDupOk = false; ui.refund = null; ui.recvMode = 'cash'; ui.recvKind = d.kind ?? 'receipt'; ui.recvAmount = d.amount ?? undefined; ui.error = null; rerender(); scrollTo(0, 0); };
 actions.recvNo = () => { ui.recv = null; rerender(); };
 actions.refundAsk = (d) => { ui.refund = { id: d.id, name: d.n, max: Number(d.max) }; ui.recv = null; ui.refundAmount = undefined; ui.refundMode = 'cash'; ui.error = null; rerender(); };
 actions.refundNo = () => { ui.refund = null; rerender(); };
@@ -4662,8 +4688,26 @@ actions.refundGo = async () => {
   reopenStay = ui.roomBill?.stay.id ?? null;
   flash = { kind: 'ok', text: `Refunded. ${ui.refund.name} now ${r.balancePaise < 0 ? 'holds ' + rs(-r.balancePaise) + ' of advance' : 'owes ' + rs(r.balancePaise)}.` }; route();
 };
+/** The same amount already taken on this room or account in the last 24 hours (5 Dec 2026), on its bill as shown or on
+ *  this PC while offline: a payment taken twice by mistake is asked about first. Online and offline. */
+function sameTaken(accountId, paise) {
+  if (!paise) return null;
+  const since = Date.now() - 86_400_000;
+  const bill = ui.roomBill && ui.roomBill.stay?.accountId === accountId ? ui.roomBill : null;
+  const onBill = (bill?.lines ?? []).find((l) => ['receipt', 'advance', 'deposit'].includes(l.kind) && !l.cancelled && -l.amountPaise === paise && l.at >= since);
+  if (onBill) return { at: onBill.at, mode: onBill.mode, receiptNo: onBill.receiptNo };
+  const here = offline.ready() ? offline.roomSteps().find((x) => x.room.accountId === accountId && -x.room.amountPaise === paise && x.at >= since) : null;
+  return here ? { at: here.at, mode: null, receiptNo: here.receiptNo ?? null, offline: true } : null;
+}
+actions.recvDupNo = () => { ui.recvDup = null; rerender(); };
+actions.recvDupGo = () => { ui.recvDup = null; ui.recvDupOk = true; return actions.recvGo(); };
 actions.recvGo = async () => {
   const p = { mode: ui.recvMode ?? 'cash', amount: ui.recvAmount ?? '', payAccountId: ui.payAccountId, cardApproval: ui.cardApproval, cardLast4: ui.cardLast4 };
+  if (!ui.recvDupOk) {
+    const dup = sameTaken(ui.recv.id, toPaise(p.amount));
+    if (dup) { ui.recvDup = { ...dup, amountPaise: toPaise(p.amount) }; rerender(); return; }
+  }
+  ui.recvDupOk = false;
   const r = await api('POST', `${B()}/debtors/${ui.recv.id}/receipts`, { kind: ui.recvKind ?? 'receipt', payments: [p] });
   // Every payment on a room or account gets its numbered receipt (24 Nov 2026).
   if (r.receipt) printJobs([{ kind: 'bill', html: asHtml(receiptSlip(r.receipt)) }]);
@@ -11154,7 +11198,7 @@ function offlineReady() {
 function keepForOffline() {
   if (!offline.letter() || !offline.isOnline() || Date.now() - lastKeep < 10 * 60_000) return;
   lastKeep = Date.now();
-  for (const p of ['/menu', '/reasons', '/entities', '/pay-accounts', '/credit-accounts', '/orders']) api('GET', B() + p).catch(() => {});
+  for (const p of ['/menu', '/reasons', '/entities', '/pay-accounts', '/credit-accounts', '/orders', '/frontdesk/today']) api('GET', B() + p).catch(() => {});
   // Each guest staying, with their room bill, so a payment can be taken offline.
   api('GET', B() + '/stays').then((r) => { for (const st of r.stays ?? []) api('GET', `${B()}/stays/${st.id}/bill`).catch(() => {}); }).catch(() => {});
 }
@@ -11173,12 +11217,17 @@ function netBand(active) {
   const n = shown(offline.waiting()).length;
   const rooms = active === '#/rooms' ? offline.roomSteps() : [];
   const roomLine = rooms.length ? html`<div>Not sent yet: ${rooms.map((x) => `Room ${x.room.room} ${x.room.amountPaise > 0 ? 'food' : 'payment'} ${rs(Math.abs(x.room.amountPaise))}`).join(' · ')}.</div>` : '';
+  // When the screen's copy was saved (5 Dec 2026): anything done after that on another PC or phone is not in it.
+  const copyPath = active === '#/rooms' ? `${B()}/frontdesk/today` : active === '#/' ? `${B()}/orders` : null;
+  const copyAt = copyPath ? offline.savedAt(copyPath) : null;
+  const trouble = offline.saveTrouble();
+  const savedLine = html`${copyAt ? html`<div>${active === '#/rooms' ? 'Rooms' : 'Tables'} saved on this PC at ${time(copyAt)}${Date.now() - copyAt > 15 * 60_000 ? html` <b>(${Math.round((Date.now() - copyAt) / 60_000)} min ago)</b>` : ''}: anything done after that on another PC or phone is not shown.</div>` : ''}${trouble ? html`<div><b>This PC could not save its latest copy at ${time(trouble.at)}${trouble.why === 'full' ? ' (its storage is full)' : ''}.</b> What you see may be older.</div>` : ''}`;
   if (!offline.isOnline()) {
     return html`<div id="netband" class="netband off" role="status"><div><b>No internet since ${offSince()}.</b> ${offline.letter()
       ? (active === '#/rooms' ? 'Rooms shows who is staying as saved when the internet went off. Food can still go to a room, and payments from guests staying can be taken. Check-ins, check-outs and refunds wait.'
         : 'Keep taking orders: KOTs and bills print on this PC and go up when the internet is back.')
       : 'This device is not turned on for offline, so it can only show what it saved. The owner turns it on in Settings, Counter devices.'}
-      ${n ? html` <a href="#/offline">See the ${n} not sent</a>` : ''}</div>${roomLine}</div>`;
+      ${n ? html` <a href="#/offline">See the ${n} not sent</a>` : ''}</div>${roomLine}${savedLine}</div>`;
   }
   if (offline.isSyncing()) return html`<div id="netband" class="netband sync" role="status"><b>Internet is back.</b> Sending what was done offline: ${n} left. You can keep working.</div>`;
   if (offline.problems().length) return html`<div id="netband" class="netband look" role="alert"><b>${plural(shown(offline.problems()).length || 1, 'step', 'steps')} made offline could not be sent.</b> A manager checks them. <a href="#/offline">See what and why</a>${active === '#/shift' ? html`<div>Close the day only after this PC shows everything sent.</div>` : ''}</div>`;
