@@ -283,7 +283,11 @@ roomDeskRoutes.get(`${B}/frontdesk/register`, requireAction('stays.edit'), async
       AND (? <> '' AND (lower(s.guest_name) LIKE ? OR lower(s.room) = ? OR lower(coalesce(s.grc_no, '')) LIKE ? OR (? <> '' AND s.phone LIKE ?))
         OR ? = '' AND s.check_in <= ? AND (s.checked_out_at IS NULL OR s.check_in >= ? OR s.checked_out_at >= ?))
     ORDER BY s.created_at DESC LIMIT 500`, b.id, q, `%${q}%`, q, `%${q}%`, digits, `%${digits}%`, q, to, from, Date.parse(from) - 19_800_000);
-  return c.json({ from, to, stays: rows.map(({ id_docs, foreign_info, ...r }) => ({ ...r, idDocs: id_docs ? JSON.parse(id_docs) : [], foreign: foreign_info ? JSON.parse(foreign_info) : null })) });
+  // More people in the room (5 Dec 2026): each with their own ID line in the register.
+  const people = rows.length ? await all<{ stay_id: string; name: string; phone: string | null; id_docs: string | null; left_at: number | null; added_at: number }>(c.env.DB,
+    'SELECT stay_id, name, phone, id_docs, left_at, added_at FROM stay_people WHERE business_id = ? AND stay_id IN (SELECT value FROM json_each(?)) ORDER BY added_at', b.id, JSON.stringify(rows.map((r) => r.id))) : [];
+  return c.json({ from, to, stays: rows.map(({ id_docs, foreign_info, ...r }) => ({ ...r, idDocs: id_docs ? JSON.parse(id_docs) : [], foreign: foreign_info ? JSON.parse(foreign_info) : null,
+    people: people.filter((p) => p.stay_id === r.id).map((p) => ({ name: p.name, phoneLast4: p.phone ? p.phone.slice(-4) : null, idDocs: p.id_docs ? JSON.parse(p.id_docs) : [], addedAt: p.added_at, leftAt: p.left_at })) })) });
 });
 
 // ---------- 11: housekeeping
