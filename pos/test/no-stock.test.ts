@@ -14,8 +14,8 @@ describe('no stock needed', () => {
     await billed(s, [['Beer 650 ml', 2], ['Sample Cover Charge', 1]]);
 
     const menu = await ok(owner.get(`${B}/stock/recipes/menu`));
-    expect(menu.items.find((x: any) => x.id === items['Beer 650 ml'])).toEqual({ id: items['Beer 650 ml'], noStock: false, sold: 2 });
-    expect(menu.items.find((x: any) => x.id === cover)).toEqual({ id: cover, noStock: false, sold: 1 });
+    expect(menu.items.find((x: any) => x.id === items['Beer 650 ml'])).toEqual({ id: items['Beer 650 ml'], noStock: false, copiedFrom: null, sold: 2 });
+    expect(menu.items.find((x: any) => x.id === cover)).toEqual({ id: cover, noStock: false, copiedFrom: null, sold: 1 });
     const day = menu.to;
     const barNoRecipe = async () => (await ok(owner.get(`${B}/reports/profit?from=${day}&to=${day}`))).stations.find((x: any) => x.station === 'bar').notCosted;
     expect(await barNoRecipe()).toBe(2);
@@ -49,5 +49,28 @@ describe('no stock needed', () => {
     await ok(owner.put(`${B}/stock/recipes/${cover}/no-stock`, { noStock: true }));
     await ok(owner.put(`${B}/stock/recipes/${cover}`, { lines: [{ stockItemId: beer, qty: 1 }] }));
     expect((await q('SELECT no_stock FROM menu_items WHERE id = ?', cover))[0].no_stock).toBe(0);
+  });
+
+  it('remembers where a copied recipe came from until it is changed', async () => {
+    const s = await setupBusiness();
+    const { B, owner, ok, items } = s;
+    const event = (await ok(owner.post(`${B}/menu`, { name: 'Beer 650 ml', category: 'Event', station: 'bar', price: '250' }))).id;
+    const beer = (await ok(owner.post(`${B}/stock/items`, { name: 'Sample Beer 650 ml', unit: 'pcs', packSize: 1 }))).id;
+    await ok(owner.put(`${B}/stock/recipes/${items['Beer 650 ml']}`, { lines: [{ stockItemId: beer, qty: 1 }] }));
+    const from = async () => (await ok(owner.get(`${B}/stock/recipes/menu`))).items.find((x: any) => x.id === event).copiedFrom;
+
+    // The lines must match the source's; another business's item or a stale copy is refused.
+    expect((await owner.put(`${B}/stock/recipes/${event}`, { lines: [{ stockItemId: beer, qty: 2 }], copiedFrom: items['Beer 650 ml'] })).status).toBe(400);
+    const other = await setupBusiness();
+    expect((await owner.put(`${B}/stock/recipes/${event}`, { lines: [{ stockItemId: beer, qty: 1 }], copiedFrom: other.items['Beer 650 ml'] })).status).toBe(400);
+    await ok(owner.put(`${B}/stock/recipes/${event}`, { lines: [{ stockItemId: beer, qty: 1 }], copiedFrom: items['Beer 650 ml'] }));
+    expect(await from()).toBe(items['Beer 650 ml']);
+
+    // A change to the source leaves the copy alone; a change to the copy clears the note.
+    await ok(owner.put(`${B}/stock/recipes/${items['Beer 650 ml']}`, { lines: [{ stockItemId: beer, qty: 2 }] }));
+    expect((await q('SELECT qty FROM recipes WHERE menu_item_id = ?', event))[0].qty).toBe(1);
+    expect(await from()).toBe(items['Beer 650 ml']);
+    await ok(owner.put(`${B}/stock/recipes/${event}`, { lines: [{ stockItemId: beer, qty: 1 }] }));
+    expect(await from()).toBeNull();
   });
 });

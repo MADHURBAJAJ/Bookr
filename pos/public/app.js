@@ -6544,7 +6544,8 @@ function recipesTab() {
             <td data-label="Cost per serving" class="num">${costText(ui.rd.lines, r.pricePaise)}</td><td data-label="Sold, 30 days" class="num">${sold(r.id)}</td>
             <td class="act"><div class="row" style="justify-content:flex-end"><button class="btn pri" type="button" data-act="rdSave" ${ui.rd.lines.length ? '' : 'disabled'}>Save</button><button class="btn ghost" type="button" data-act="rdCancel">Cancel</button></div></td></tr>`;
         }
-        return html`${head}<tr><td data-label="Item"><strong>${r.name}</strong><div class="small quiet">${sells(r)}</div></td>
+        const from = cache.menu.find((y) => y.id === info.get(r.id)?.copiedFrom);
+        return html`${head}<tr><td data-label="Item"><strong>${r.name}</strong><div class="small quiet">${sells(r)}${from ? ` · copied from ${from.name} (${from.category})` : ''}</div></td>
           <td data-label="Takes from stock" class="ing">${r.lines.map((l) => html`<div>${l.qty} ${lineUnit(l)} ${lineName(l)}</div>`)}</td>
           <td data-label="Cost per serving" class="num">${costText(r.lines, r.pricePaise)}</td><td data-label="Sold, 30 days" class="num">${sold(r.id)}</td>
           <td class="act"><div class="irow">${iconBtn('rcEdit', r.id, 'edit', `Edit recipe for ${r.name}`)}${iconBtn('rcDel', r.id, 'trash', `Delete recipe for ${r.name}`, 'danger')}</div></td></tr>`;
@@ -6569,7 +6570,7 @@ function copyBox(m) {
   return html`<div class="panel" style="margin:8px 0 0;background:var(--soft)">${errorBox()}
     <label class="f">Copy from<select class="in" data-model="rcSrc" aria-label="Copy the recipe from"><option value="">Choose an item with a recipe…</option>${have.map((y) => html`<option value="${y.id}" ${ui.rcSrc === y.id ? 'selected' : ''}>${y.name} · ${y.category}</option>`)}</select></label>
     ${src ? html`<div class="small" style="margin-top:8px"><strong>${m.name} will take, per serving:</strong>${lines.map((l) => html`<div>${l.qty} ${lineUnit(l)} ${lineName(l)}</div>`)}
-      <div style="margin-top:4px">Cost ${costText(lines, m.openPrice ? 0 : m.pricePaise)}</div><div class="quiet">A copy: you can change it after saving, and later changes to ${src.name} don't change it.</div></div>` : ''}
+      <div style="margin-top:4px">Cost ${costText(lines, m.openPrice ? 0 : m.pricePaise)}</div><div class="quiet">A copy: it shows “copied from ${src.name}” until you change it, and later changes to ${src.name} don't change it.</div></div>` : ''}
     <div class="row" style="margin-top:10px"><button class="btn pri" type="button" data-act="rcCopySave" data-id="${m.id}" ${src ? '' : 'disabled'}>Save recipe</button><button class="btn ghost" type="button" data-act="rcCopyCancel">Cancel</button></div></div>`;
 }
 actions.rcList = (d) => { ui.rcList = d.k; ui.rcCopy = null; rerender(); };
@@ -6587,7 +6588,7 @@ actions.rcCopySave = async (d) => {
   const src = cache.menu.find((y) => y.id === ui.rcSrc);
   const lines = ui.st.recipes.filter((r) => r.menuItemId === ui.rcSrc).map((r) => ({ stockItemId: r.stockItemId, qty: r.qty }));
   if (!src || !lines.length) throw new Error('Choose an item with a recipe to copy.');
-  await api('PUT', `${B()}/stock/recipes/${d.id}`, { lines });
+  await api('PUT', `${B()}/stock/recipes/${d.id}`, { lines, copiedFrom: src.id });
   const name = cache.menu.find((y) => y.id === d.id)?.name ?? 'the item';
   ui.rcCopy = null; ui.error = null;
   flash = { kind: 'ok', text: `Recipe for ${name} saved, copied from ${src.name} (${src.category}).` };

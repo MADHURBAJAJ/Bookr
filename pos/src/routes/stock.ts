@@ -156,13 +156,23 @@ stockRoutes.put(`${B}/stock/recipes/:menuItemId`, requireAction('stock.edit'), a
     if (lines.some((l) => l.stockItemId === i.id)) fail(400, `${i.name} is in the recipe twice.`);
     lines.push({ stockItemId: i.id, qty: whole(r.qty, `Quantity of ${i.name}`) });
   }
+  // Copy recipe from…: the source must be this business's item, with exactly these lines; any other save clears the note.
+  let from: string | null = null;
+  if (data.copiedFrom != null) {
+    if (typeof data.copiedFrom !== 'string' || data.copiedFrom === menuItemId) fail(400, 'Choose another item to copy from.');
+    const src = await all<{ stock_item_id: string; qty: number }>(db, `SELECT r.stock_item_id, r.qty FROM recipes r JOIN menu_items m ON m.id = r.menu_item_id
+      WHERE r.menu_item_id = ? AND m.business_id = ?`, data.copiedFrom, bid);
+    const same = src.length === lines.length && lines.every((l) => src.some((x) => x.stock_item_id === l.stockItemId && x.qty === l.qty));
+    if (!same) fail(400, 'That recipe has changed. Choose it again.');
+    from = data.copiedFrom as string;
+  }
   const before = await all(db, 'SELECT stock_item_id, qty FROM recipes WHERE menu_item_id = ?', menuItemId);
   await db.batch([
     stmt(db, 'DELETE FROM recipes WHERE menu_item_id = ?', menuItemId),
     // A recipe means the item takes stock after all.
-    ...(lines.length ? [stmt(db, 'UPDATE menu_items SET no_stock = 0 WHERE id = ? AND business_id = ?', menuItemId, bid)] : []),
+    stmt(db, `UPDATE menu_items SET recipe_from = ?${lines.length ? ', no_stock = 0' : ''} WHERE id = ? AND business_id = ?`, lines.length ? from : null, menuItemId, bid),
     ...lines.map((l) => stmt(db, 'INSERT INTO recipes (menu_item_id, stock_item_id, business_id, qty) VALUES (?, ?, ?, ?)', menuItemId, l.stockItemId, bid, l.qty)),
-    audit(db, bid, c.get('staff').id, 'recipe.set', 'recipes', menuItemId, before, lines),
+    audit(db, bid, c.get('staff').id, 'recipe.set', 'recipes', menuItemId, before, from ? { lines, copiedFrom: from } : lines),
   ]);
   return c.json({ ok: true });
 });
@@ -172,11 +182,11 @@ stockRoutes.get(`${B}/stock/recipes/menu`, requireAction('stock.edit'), async (c
   const bid = c.get('businessId');
   const { shiftDay } = clock(bizOf(c));
   const from = new Date(Date.parse(`${shiftDay}T00:00:00Z`) - 29 * 86400000).toISOString().slice(0, 10);
-  const rows = await all<{ id: string; no_stock: number; sold: number }>(c.env.DB, `SELECT m.id, m.no_stock,
+  const rows = await all<{ id: string; no_stock: number; recipe_from: string | null; sold: number }>(c.env.DB, `SELECT m.id, m.no_stock, m.recipe_from,
       coalesce((SELECT sum(l.qty) FROM bill_lines l JOIN bills b ON b.id = l.bill_id WHERE l.item_id = m.id AND b.business_id = m.business_id
         AND b.status <> 'void' AND b.shift_day BETWEEN ? AND ?), 0) AS sold
     FROM menu_items m WHERE m.business_id = ? AND m.active = 1`, from, shiftDay, bid);
-  return c.json({ from, to: shiftDay, items: rows.map((r) => ({ id: r.id, noStock: !!r.no_stock, sold: r.sold })) });
+  return c.json({ from, to: shiftDay, items: rows.map((r) => ({ id: r.id, noStock: !!r.no_stock, copiedFrom: r.recipe_from, sold: r.sold })) });
 });
 
 // "No stock needed" on a menu item without a recipe (or taken off again): it leaves the No recipe yet list and Make recipes.
@@ -390,6 +400,7 @@ stockRoutes.post(`${B}/stock/recipes/apply`, requireAction('stock.edit'), async 
     ...creates,
     ...sets.flatMap((s) => [
       stmt(db, 'DELETE FROM recipes WHERE menu_item_id = ?', s.menuItemId),
+      stmt(db, 'UPDATE menu_items SET recipe_from = NULL WHERE id = ? AND business_id = ?', s.menuItemId, bid),
       ...s.lines.map((l) => stmt(db, 'INSERT INTO recipes (menu_item_id, stock_item_id, business_id, qty) VALUES (?, ?, ?, ?)', s.menuItemId, l.stockItemId, bid, l.qty)),
     ]),
     audit(db, bid, c.get('staff').id, 'recipe.auto', 'recipes', `${sets.length} drinks`, null, { stockItemsCreated: createdList, recipes: sets }),
