@@ -9,7 +9,7 @@ vi.mock('../src/claude', async (importOriginal) => {
 import { readWithClaude } from '../src/claude';
 import { cardPdfLines, type CardPdfReading } from '../src/cardPdf';
 import { readCardFile } from '../src/cardsettlement';
-import { importCardLines } from '../src/cards';
+import { importCardLines, settlementCosts, type CardPayment } from '../src/cards';
 import { fileCardReport } from '../src/cardPos';
 import { syncCardFolder } from '../src/cardDrive';
 import { Client } from './helpers';
@@ -56,6 +56,37 @@ describe('card report as a PDF', () => {
     expect(bad.lines).toEqual([]);
     expect(bad.problems[0]).toMatch(/not the net amount/);
     expect(cardPdfLines(reading({ isMerchantPaymentReport: false })).problems).toEqual(['This PDF is not a Merchant Payment Report.']);
+  });
+
+  it('charge rows (rental, service fee, settlement charge): no RRN, kept as charges, counted in the Grand Total; the Excel one later is the same charge', async () => {
+    const charge = (txnType: string, amount: string, gst: string, net: string) => ({ ...row('', amount, '0.00', net, '01-DEC-26'),
+      rrn: null, batchNo: null, payMode: null, scheme: null, cardCategory: null, cardNumber: null, gst, txnType });
+    const r = cardPdfLines(reading({ mprDate: '01-12-2026', rows: [
+      charge('EDC RENTAL', '-400.00', '-72.00', '-472.00'), charge('MONTHLY SERVICE FEE', '-40.00', '-7.20', '-47.20'),
+      charge('SETTLEMEN T  CHARGE', '-20.00', '-3.60', '-23.60'),
+      row('600000000011', '700.00', '-12.00', '688.00', '30-NOV-26'), row('600000000012', '900.00', '-16.00', '884.00', '30-NOV-26')],
+      grandTotal: { amount: '1,140.00', charges: '-28.00', gst: '-82.80', net: '1,029.20' } }));
+    expect(r.problems).toEqual([]);
+    expect(r.lines.map((l) => [l.txnId, l.txnType, l.rrn, l.amountPaise, l.gstPaise, l.netPaise])).toEqual([
+      ['pdfc:2026-12-01:TT000001:EDCRENTAL:-40000', 'EDC RENTAL', null, -40000, 7200, -47200],
+      ['pdfc:2026-12-01:TT000001:MONTHLYSERVICEFEE:-4000', 'MONTHLY SERVICE FEE', null, -4000, 720, -4720],
+      ['pdfc:2026-12-01:TT000001:SETTLEMENTCHARGE:-2000', 'SETTLEMEN T CHARGE', null, -2000, 360, -2360],
+      ['pdf:600000000011', 'PURCHASE', '600000000011', 70000, 0, 68800], ['pdf:600000000012', 'PURCHASE', '600000000012', 90000, 0, 88400]]);
+    // A row with no RRN that is not a charge still fails the report.
+    expect(cardPdfLines(reading({ rows: [row('', '314.00', '-1.26', '312.74')], grandTotal: { amount: '314.00', charges: '-1.26', gst: '0.00', net: '312.74' } })).problems[0])
+      .toBe('Row 1 could not be read.');
+
+    const { bid } = await businessWithAllRoles();
+    expect(await importCardLines(db, bid, 'r.zip', null, r.lines)).toMatchObject({ added: 5 });
+    const stored = await sql`SELECT * FROM card_settlements WHERE business_id = ${bid}`;
+    // What the settlement books: fee = MDR + the charges, GST on the charges; the gross is the card sales only.
+    expect(settlementCosts(stored.map((x) => ({ ...x, amount_paise: Number(x.amount_paise), fee_paise: Number(x.fee_paise), gst_paise: Number(x.gst_paise) })) as unknown as CardPayment[]))
+      .toEqual({ fee: 2800 + 46000, gst: 8280, gross: 160000 });
+    // The Excel for the same day: its charge is the one already in (it takes the Excel's ID); nothing is added twice.
+    const xl = { ...r.lines[1], txnId: 'TT000001_00077', txnType: 'MONTHLY SERVICE FEE' };
+    expect(await importCardLines(db, bid, 'r.xlsx', null, [xl])).toMatchObject({ added: 0, timed: 1 });
+    expect((await sql`SELECT count(*) AS n FROM card_settlements WHERE business_id = ${bid} AND txn_id = 'TT000001_00077'`)[0].n).toBe(1);
+    expect(await importCardLines(db, bid, 'r.zip', null, r.lines)).toMatchObject({ added: 0, skipped: 5 });
   });
 
   it('opens the zip, reads the PDF inside, and an Excel row for the same RRN later gives it its time', async () => {

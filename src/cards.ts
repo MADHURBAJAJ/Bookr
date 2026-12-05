@@ -14,19 +14,25 @@ import { addDays, shiftDayOf, shiftWindow } from './time';
 /**
  * Adds the payments not already stored (the card company's Transaction ID is unique). A payment from a PDF report
  * (txn_id 'pdf:<RRN>', no time) is skipped when its RRN is in already; a payment from the Excel whose RRN came first from
- * a PDF gives that row its real Transaction ID, time and auth code.
+ * a PDF gives that row its real Transaction ID, time and auth code. A charge (no RRN) is the same charge when its
+ * settlement day, terminal, kind and amount are: a PDF's ('pdfc:') is skipped after the Excel's, and upgraded by it.
  */
 export async function importCardLines(db: DB, businessId: string, fileName: string, mailId: string | null, lines: CardLine[]) {
-  const rows = await all<{ id: string; txn_id: string; rrn: string | null; amount_paise: number }>(db, 'SELECT id, txn_id, rrn, amount_paise FROM card_settlements WHERE business_id = ?', businessId);
+  const rows = await all<{ id: string; txn_id: string; rrn: string | null; amount_paise: number; settled_on: string; terminal_id: string; txn_type: string }>(db,
+    'SELECT id, txn_id, rrn, amount_paise, settled_on, terminal_id, txn_type FROM card_settlements WHERE business_id = ?', businessId);
   const have = new Set(rows.map((r) => r.txn_id));
   const key = (rrn: string | null, amount: number) => `${rrn ?? ''}|${amount}`;
   const byRrn = new Map(rows.filter((r) => r.rrn).map((r) => [key(r.rrn, r.amount_paise), r]));
+  const chargeKey = (day: string, tid: string, type: string, amount: number) => `${day}|${tid.trim()}|${type.replace(/\s+/g, '').toUpperCase()}|${amount}`;
+  const byCharge = new Map(rows.filter((r) => !r.rrn && isCardCharge(r)).map((r) => [chargeKey(r.settled_on, r.terminal_id, r.txn_type, r.amount_paise), r]));
+  const fromPdf = (txnId: string) => txnId.startsWith('pdf:') || txnId.startsWith('pdfc:');
   const upgrade: { id: string; l: CardLine }[] = [];
   const fresh = lines.filter((l) => {
     if (have.has(l.txnId)) return false;
-    const old = l.rrn ? byRrn.get(key(l.rrn, l.amountPaise)) : undefined;
+    const old = l.rrn ? byRrn.get(key(l.rrn, l.amountPaise))
+      : isCardCharge({ txn_type: l.txnType, amount_paise: l.amountPaise }) ? byCharge.get(chargeKey(l.settledOn, l.terminalId, l.txnType, l.amountPaise)) : undefined;
     if (!old) return true;
-    if (old.txn_id.startsWith('pdf:') && !l.txnId.startsWith('pdf:')) upgrade.push({ id: old.id, l });
+    if (fromPdf(old.txn_id) && !fromPdf(l.txnId)) upgrade.push({ id: old.id, l });
     return false;
   });
   if (upgrade.length) await db.batch(upgrade.map(({ id, l }) => stmt(db, 'UPDATE card_settlements SET txn_id = ?, paid_at = ?, auth_code = ? WHERE id = ? AND business_id = ?',
