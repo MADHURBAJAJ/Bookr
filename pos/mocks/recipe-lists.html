@@ -72,7 +72,7 @@ label.hide{display:inline-flex;gap:6px;align-items:center;font-size:13px;white-s
 <body>
 <div class="mockbar" role="region" aria-label="Mock controls"><b>MOCK</b>
   <span>Screen <span class="seg" id="theme"><button aria-pressed="true" data-v="day">Day</button><button aria-pressed="false" data-v="night">Night</button></span></span>
-  <span class="small">Try: tick "No stock needed", "Copy recipe from…" on an Event item, and the three lists.</span>
+  <span class="small">Try: the Section filter, tick "No stock needed", "Copy recipe from…" on an Event item, and the three lists.</span>
 </div>
 <div class="top"><b>XOXO Hostel</b><span>Counter</span><span>Tables</span><span>Rooms</span><span>Payments</span><span>Day close</span><span>Reports</span><span class="on">Stock</span><span>Settings</span></div>
 <main id="app"></main>
@@ -104,13 +104,14 @@ const M = [
   { id: 40, name: 'Corkage', cat: 'Others', bar: false, price: 300, sold: 5, hidden: true },
   { id: 41, name: 'Extra mattress', cat: 'Others', bar: false, price: 200, sold: 9, hidden: true },
 ];
-const S = { list: 'none', f: '', q: '', copy: null, src: null, flash: '' };
+const S = { list: 'none', f: '', cat: '', q: '', copy: null, src: null, flash: '' };
 const rs = (n) => '₹' + n.toLocaleString('en-IN');
 const cost = (m) => m.lines.reduce((t, l) => t + l[3], 0);
 const withR = () => M.filter((m) => m.lines && !m.hidden), noR = () => M.filter((m) => !m.lines && !m.hidden), hid = () => M.filter((m) => m.hidden);
-const filt = (xs) => xs.filter((m) => (S.f === 'bar' ? m.bar : S.f === 'kitchen' ? !m.bar : S.f === 'sold' ? m.sold > 0 : true)
+const filt = (xs) => xs.filter((m) => (!S.cat || m.cat === S.cat) && (S.f === 'bar' ? m.bar : S.f === 'kitchen' ? !m.bar : S.f === 'sold' ? m.sold > 0 : true)
   && (!S.q || `${m.name} ${m.cat} ${(m.lines || []).map((l) => l[2]).join(' ')}`.toLowerCase().includes(S.q.toLowerCase())));
 const tools = () => `<div class="toolbar"><input class="in" type="search" id="q" value="${S.q}" placeholder="Search items or ingredients" aria-label="Search">
+  <select class="in" id="cat" aria-label="Section"><option value="">All sections</option>${[...new Set(M.map((m) => m.cat))].sort().map((c) => `<option ${S.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
   <span class="chips" role="group" aria-label="Show">${[['', 'All'], ['bar', 'Bar'], ['kitchen', 'Kitchen'], ['sold', 'Sold in 30 days']].map(([k, t]) => `<button data-act="f" data-v="${k}" aria-pressed="${S.f === k}">${t}</button>`).join('')}</span></div>`;
 
 function noneList() {
@@ -171,7 +172,7 @@ app.addEventListener('click', (e) => { const b = e.target.closest('[data-act]');
   if (a === 'unhide') { m.hidden = false; S.flash = `${m.name} is back on No recipe yet.`; }
   if (a === 'hideSugg') { const xs = noR().filter((x) => x.sugg); xs.forEach((x) => { x.hidden = true; }); S.flash = `${xs.length} items hidden. They are under Hidden if you need them back.`; }
   render(); });
-app.addEventListener('change', (e) => { if (e.target.id === 'src') { S.src = +e.target.value || null; render(); } });
+app.addEventListener('change', (e) => { if (e.target.id === 'cat') { S.cat = e.target.value; render(); return; } if (e.target.id === 'src') { S.src = +e.target.value || null; render(); } });
 app.addEventListener('input', (e) => { if (e.target.id === 'q') { S.q = e.target.value; render(); const q = document.getElementById('q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); } });
 document.getElementById('theme').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return;
   document.querySelectorAll('#theme button').forEach((x) => x.setAttribute('aria-pressed', x === b)); document.documentElement.dataset.theme = b.dataset.v === 'night' ? 'night' : ''; });
